@@ -29,7 +29,7 @@ function agentRoot() {
   }
   if (path === "~") return homedir();
   if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))) return join(homedir(), path.slice(2));
-  return /^file:\/\//.test(path) ? fileURLToPath(path) : resolve(path);
+  return path.startsWith("file://") ? fileURLToPath(path) : resolve(path);
 }
 
 function discoveryError(code) { return Object.assign(new Error(code), { code }); }

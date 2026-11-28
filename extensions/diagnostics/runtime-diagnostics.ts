@@ -296,6 +296,7 @@ export function createRuntimeDiagnostics(snapshot: () => unknown, options: { max
     if (!current()) return "运行黑匣子：项目、会话或分支已变化，未读取诊断。";
     const grouped = new Map<string, { label: string; count: number }>();
     for (const row of latest.values()) {
+      // oxlint-disable-next-line no-control-regex
       const label = [row.category, row.code, row.toolName].filter(value => typeof value === "string").join(" / ").replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 200);
       const item = grouped.get(String(row.id)) ?? { label, count: 0 };
       item.count += Number(row.count); grouped.set(String(row.id), item);

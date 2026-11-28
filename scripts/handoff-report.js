@@ -188,7 +188,7 @@ export function analyzeHandoffLog(input) {
       errors: tools.filter(call => call.error).length, missingResults: tools.filter(call => !call.result).length,
       sdkDurationMs: tools.reduce((total, call) => total + (call.durationMs ?? 0), 0) },
     runs: runSummaries, sameRoleSwitches, handoffs,
-    repeatedReads: [...reads.values()].filter(read => read.overlapLines > 0).map(({ ranges, ...read }) => read),
+    repeatedReads: [...reads.values()].filter(read => read.overlapLines > 0).map(({ ranges: _ranges, ...read }) => read),
     warnings,
     caveats: ["statusLoops 只标识同一状态输出的连续查询候选，不自动判定错误或修改工作流。context 字节是序列化消息估算，不含宿主管理的 system/tool schema，不是精确 token 数或账单节省。",
       "Provider 事件仅反映公开 hook 观察；旧日志 available=false 不代表没有网络错误。HTTP 状态与 assistant 错误可属于同一请求，不能相加当失败请求数；不推断重试或网络根因。复用组次数为各次模型视图累计，不是节省的读取次数。",
@@ -237,5 +237,5 @@ function findStatusLoops(rows) {
     streak.elapsedMs = Math.max(0, Date.parse(row.timestamp) - Date.parse(streak.startedAt));
     if (streak.count === 3) loops.push(streak);
   }
-  return loops.map(({ key, ...streak }) => streak);
+  return loops.map(({ key: _key, ...streak }) => streak);
 }

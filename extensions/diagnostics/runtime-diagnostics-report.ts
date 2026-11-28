@@ -6,6 +6,7 @@ export function normalizeProfile(value: unknown): RuntimeProfile | undefined {
   const result: Data = {};
   for (const key of ["provider", "model", "role", "thinkingLevel"]) {
     const item = source[key];
+    // oxlint-disable-next-line no-control-regex
     if (typeof item !== "string" || !item.trim() || item.length > 128 || /[\x00-\x1f\x7f]/.test(item)) return undefined;
     result[key] = item;
   }
@@ -119,6 +120,7 @@ export function formatCacheObservations(records: Data[]) {
     if (row.rawReadState === "positive" && Number(row.rawReadTokens) > 0) positive++;
     if (row.rawReadState === "zero" && row.rawReadTokens === 0) zero++;
   }
+  // oxlint-disable-next-line no-control-regex
   const label = (value: unknown) => typeof value === "number" ? String(value) : typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 128) : "未知";
   const lines = ["缓存请求诊断：" + requests.size + "；原始读字段正值：" + positive + "；显式零：" + zero + "；未知：" + (requests.size - positive - zero)];
   for (const row of [...requests.values()].slice(-6)) {
