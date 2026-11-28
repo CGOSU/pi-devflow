@@ -530,3 +530,117 @@ test("stop, continue and restore keep the workflow stop timer in line with the s
     assert.deepEqual(calls, [true, false, true, true]);
   });
 });
+
+test("暂停态自然语言恢复经轻量分类器解除暂停，提问保持暂停，快路径与显式问答不调模型", async () => {
+  await withTempDirectory(async cwd => {
+    const replies = [];
+    const calls = [];
+    const h = await runningHarness(cwd, {
+      availableModels: [{ provider: "test-provider", id: "session-default" }],
+      streamSimple(model, context, options) {
+        calls.push({ model, context, options });
+        assert.ok(replies.length > 0, "未预期的恢复意图分类调用");
+        return { result: async () => replies.shift() };
+      },
+    });
+    await writeFile(join(cwd, ".pi", "role-models.json"), JSON.stringify({
+      schemaVersion: 2,
+      mode: "auto",
+      workflowMode: "on",
+      roleModels: {
+        architect: { provider: "test-provider", id: "session-default", model: "session-default", thinkingLevel: "max" },
+      },
+    }));
+    try {
+      // Simulate clean provider quota hold (before_provider_request -> error -> settled)
+      const holdProvider = async () => {
+        await emitExtensionEvent(h, "before_provider_request", {});
+        await emitExtensionEvent(h, "message_end", {
+          message: { role: "assistant", content: [], stopReason: "error", errorMessage: "The usage limit has been reached", timestamp: Date.now(), provider: "test-provider", model: "session-default" },
+        });
+        await emitExtensionEvent(h, "agent_end");
+        await emitExtensionEvent(h, "agent_settled", { aborted: false });
+        assert.equal(lastStop(h).stopped, true);
+      };
+
+      await holdProvider();
+      // 1. Explicit question prefix bypasses classifier and stays paused
+      const explicit = await emitExtensionEvent(h, "input", { source: "interactive", text: "问答：刚才改到哪了" });
+      assert.equal(explicit.action, "transform");
+      assert.equal(explicit.text, "刚才改到哪了");
+      assert.equal(calls.length, 0);
+      assert.equal(lastStop(h).stopped, true);
+
+      // 2. Natural-language question classified as resume=false stays paused
+      replies.push({ stopReason: "stop", content: [{ type: "text", text: '{"resume":false}' }] });
+      assert.deepEqual(await emitExtensionEvent(h, "input", { source: "interactive", text: "刚才改到哪了？" }), { action: "continue" });
+      assert.equal(calls.length, 1);
+      assert.equal(lastStop(h).stopped, true);
+      assert.equal((await emitExtensionEvent(h, "tool_call", { toolName: "bash", toolCallId: "still-paused", input: {} })).block, true);
+
+      // 3. Natural-language resume ("继续完成") classified as resume=true lifts pause without triggering a second classifier call
+      replies.push({ stopReason: "stop", content: [{ type: "text", text: '{"resume":true}' }] });
+      assert.deepEqual(await emitExtensionEvent(h, "input", { source: "interactive", text: "继续完成" }), { action: "continue" });
+      assert.equal(calls.length, 2);
+      assert.equal(lastStop(h).stopped, false);
+      assert.equal(await emitExtensionEvent(h, "tool_call", { toolName: "bash", toolCallId: "resumed", input: {} }), undefined);
+
+      // 4. Fast-path "继续" bypasses classifier completely
+      await emitExtensionEvent(h, "agent_start");
+      await holdProvider();
+      assert.deepEqual(await emitExtensionEvent(h, "input", { source: "interactive", text: "继续" }), { action: "continue" });
+      assert.equal(calls.length, 2);
+      assert.equal(lastStop(h).stopped, false);
+    } finally { await emitExtensionEvent(h, "session_shutdown"); }
+  });
+});
+
+test("暂停态恢复分类失败时在交互模式下弹窗确认兜底，确认期间状态变化拒绝解除", async () => {
+  for (const decision of ["confirm", "cancel", "stale"]) {
+    await withTempDirectory(async cwd => {
+      let confirmCount = 0;
+      let h;
+      h = await runningHarness(cwd, {
+        availableModels: [{ provider: "test-provider", id: "session-default" }],
+        streamSimple() {
+          return { result: async () => ({ stopReason: "error", content: [], errorMessage: "The usage limit has been reached" }) };
+        },
+        async confirm() {
+          confirmCount++;
+          if (decision === "stale") await emitExtensionEvent(h, "input", { source: "interactive", text: "停止工作" });
+          return decision !== "cancel";
+        },
+      });
+      await writeFile(join(cwd, ".pi", "role-models.json"), JSON.stringify({
+        schemaVersion: 2,
+        mode: "auto",
+        workflowMode: "on",
+        roleModels: {
+          architect: { provider: "test-provider", model: "session-default", thinkingLevel: "max" },
+        },
+      }));
+      try {
+        await emitExtensionEvent(h, "before_provider_request", {});
+        await emitExtensionEvent(h, "message_end", {
+          message: { role: "assistant", content: [], stopReason: "error", errorMessage: "The usage limit has been reached", timestamp: Date.now(), provider: "test-provider", model: "session-default" },
+        });
+        await emitExtensionEvent(h, "agent_end");
+        await emitExtensionEvent(h, "agent_settled", { aborted: false });
+        assert.equal(lastStop(h).stopped, true);
+
+        const res = await emitExtensionEvent(h, "input", { source: "interactive", text: "额度好了接着弄" });
+        assert.equal(confirmCount, 1, decision);
+        if (decision === "confirm") {
+          assert.deepEqual(res, { action: "continue" });
+          assert.equal(lastStop(h).stopped, false);
+        } else if (decision === "cancel") {
+          assert.deepEqual(res, { action: "continue" });
+          assert.equal(lastStop(h).stopped, true);
+        } else {
+          assert.deepEqual(res, { action: "handled" });
+          assert.equal(lastStop(h).stopped, true);
+        }
+      } finally { await emitExtensionEvent(h, "session_shutdown"); }
+    });
+  }
+});

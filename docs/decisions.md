@@ -8,6 +8,12 @@
 
 ## 已确认决策
 
+### 2026-11-29：暂停态自然语言恢复意图分类与交互确认兜底
+
+- 决定：当会话处于 `userStopRequested` 暂停态且工作流尚未进入终态、`paused` 或 `outcomeUnknown` 时，保留 `isWorkflowContinuationInput`（如「继续」）作为零延迟快路径，显式 `问答：` / `讨论：` 前缀与 `重规划：` 仍直通不调模型；其余自然语言输入交给 `extensions/role/architect-direction-model.ts` 新增的无工具轻量分类器 `classifyResumeIntent`（复用架构/Auto 固定模型、`low` 推理档位、30 秒超时、严格单字段 JSON `{"resume":boolean}`）。判定为 `resume: true` 时经既有 `resume(ctx)` 解除暂停并跳过重复的方向分类；判定为 `resume: false` 时保持暂停仅作只读观察；分类失败、超时或未配置时，在交互 UI 下通过 `ctx.ui.confirm` 兜底确认（确认前后均核对代次与会话/分支状态），取消或非交互来源保持暂停（fail-closed），记录去敏 `workflow.resume_classified` 诊断。
+- 原因：仅靠固定短语白名单无法覆盖「继续完成」「额度好了接着弄」等自然表达，在限额恢复后容易意外保持 `[pi-init-user-stop]` 拦截；改为轻量 AI 判断 + 确认框兜底，同时保住安全边界与零延迟快路径。
+- 约束：不绕过 `continuationGuard`、`outcomeUnknown` 或终态新任务保护；不在工作流已 `paused` / `outcomeUnknown` 时发额外分类请求；分类与确认均不自动重试或修改工作流计划。
+
 ### 2026-11-22：移除大文件结构审阅子系统与行数检查脚本
 
 - 决定：完整移除大文件结构审阅子系统 `extensions/file-review/`（`file_review` 工具、`/large` 命令、`session_start`/`session_tree`/`agent_settled` 全仓后台扫描及 `tool_result` 覆盖率监听）、`src/*review*.ts`、`scripts/check-line-count.js` 及对应的专属测试与公共 Skill 条款。
