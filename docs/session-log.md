@@ -4,7 +4,7 @@
 
 ### 2026-11-11：按当前运行时测量审计后续并统一验证
 
-- 范围：以 027aaac 为实现起点，按维护者确认收紧支持基线到当前 Pi SDK 1.5.0，不兼容/测试旧版；Peer 下限 `^1.5.0`，Node engines `>=22.19.0`，本机 Node v26.13.0 / Darwin arm64。不增加 GitHub Actions/CI，不做真实 Windows、真实 Pi reload/TUI 或真实业务数据迁移。初始化单项目输出链接检查、诊断显式恢复/统一跨进程锁、结构化验证、运行时模块拆分均已完成；细节和限制见[全项目审计](project-audit.md)。
+- 范围：以 027aaac 为实现起点，按维护者确认收紧支持基线到当前 Pi SDK 1.5.0，不兼容/测试旧版；Peer 下限 `^1.5.0`，Node engines `>=22.19.0`，本机 Node v26.13.0 / Darwin arm64。不增加 GitHub Actions/CI，不做真实 Windows、真实 Pi reload/TUI 或真实业务数据迁移。初始化单项目输出链接检查、诊断显式恢复/统一跨进程锁、结构化验证、运行时模块拆分均已完成。
 - 指纹基准方法：运行 `node --expose-gc /tmp/pi-init-fingerprint-benchmark.mjs`。以临时隔离目录和合成 payload 调用真实摘要函数、缓存观察器和 handoff handler；10 次预热、9 批，每批 80 次（缓存请求 40 次、1 MiB handler 24 次），每项另记录 CPU。每批前 GC、计时区间外 flush handler 写队列；采样每项墙钟/CPU 用时，9 个 batch mean 排序后的中位数和最近秩 p95（n=9 因而等于最大 batch mean）。无真实 Provider、会话或生产日志。合成命令/结果文本为 1 KiB、64 KiB、1 MiB；文件 stat 读取临时 1 行 fixture；缓存场景 system 约 1.9 KiB，context 分别为 4×1 KiB、16×4 KiB、32×40 KiB messages；handler 比较 automatic/verbose 下 1 MiB 结果。
 - 测量结果（每操作墙钟中位数）：输入摘要 2.66/73.15/1126.28 μs；结果摘要（无哈希）0.37/0.36/0.32 μs；完整哈希 1.65/36.54/563.40 μs（以上均为 1/64/1024 KiB）；文件 stat 13.38 μs；缓存 small/medium/large-partial 37.02/141.54/679.89 μs；1 MiB handler automatic/verbose 3.94/568.70 μs。该合成测量只表示指定宿主/负载，不代表 Provider 端到端延迟或单事件尾延迟。
 - 优化决定：试验逐段 HMAC 合批，对照命令为 `node --expose-gc /tmp/pi-init-fingerprint-parity.mjs`，相同 VM、固定合成 key、交替配对批次，22 个边界/状态对照（预算、循环、Unicode、getter、可变输入）输出一致。small/medium/40 KiB/节点预算分别约快 7.1%/0.9%、慢 1.7%、快 16.3%；收益不一致且需要额外临时缓冲，已撤回。生产源码与试验前逐字节一致，不声明优化或提速。临时脚本及 JSON 原始结果仅存 `/tmp`，上述负载、命令和数值是长期证据，不依赖该临时文件存在。
@@ -20,7 +20,7 @@
 
 ### 2026-11-06：保留上下文投影中的system历史边界
 
-- 完成：按用户授权修复调查已复现的问题，职责恢复与完成报告使用SDK公开的保留system事件，原上下文处理和恢复守卫继续复用。具体变化及生效限制统一见[缓存审计后续修复](flclash-cache-audit-2026-11-06.md#后续修复)；未改写此前只读调查的历史结论。
+- 完成：按用户授权修复调查已复现的问题，职责恢复与完成报告使用SDK公开的保留system事件，原上下文处理和恢复守卫继续复用；未改写此前只读调查的历史结论。
 - 失败复现：新增真实SDK `ExtensionRunner` 集成回归，修复前 **1通过、3失败**，修复后 **4/4通过**；覆盖system delta顺序、工具新增/删除、section删除、源历史不变及无变化路径。
 - 相关选测：执行 `npm test -- test/role-recovery.test.js test/role-context-view.test.js test/role-context-waiting.test.js test/workflow-delivery.test.js test/role-context-budget.test.js test/role-context-capacity.test.js test/task-memory-runtime.test.js`，**97项中96通过、1失败**。唯一失败是旧公开hook对system消息的预期不再适用；保留内部view防御断言并调整新公开hook预期后，执行 `npm test -- test/context-system-preservation.test.js test/role-context-view.test.js`，**28/28通过**。其余73项对应源码、测试和配置未再变化，复用前批通过结果；最终共 **101项不重复的相关回归通过**，不把重叠选测重复累计。
 - 其他检查：`npm run typecheck` 与 `git diff --check` 退出0；未运行全量、模型请求或在线缓存A/B。
@@ -28,7 +28,7 @@
 
 ### 2026-11-06：调查FlClash会话缓存Miss与近期改动的关系
 
-- 完成：只读对齐用户指定session的请求用量、告警、system section变化与实际实例加载身份；固定审计范围、金额口径、诊断证据和归因限制统一维护在[缓存审计记录](flclash-cache-audit-2026-11-06.md)。
+- 完成：只读对齐用户指定session的请求用量、告警、system section变化与实际实例加载身份，整理了固定审计范围、金额口径、诊断证据和归因限制。
 - 实际验证：执行JSONL统计、原始与归一化usage比对、相关源码和提交差异核对；以实际安装SDK和pi-init恢复handler进行零网络离线复现，4项断言通过，命令与边界见审计记录。未运行模型在线A/B、全量测试、类型检查或构建。
 - 边界：本次只增加调查记录，未改写源会话或运行时代码，未安装/同步本机Pi副本、reload或push。连续低命中多轮后才恢复的原因仍待完整请求证据确认。
 
@@ -41,14 +41,14 @@
 
 ### 2026-11-06：按行为等价性分组合并重复实现
 
-- 在 `codex/merge-equivalent-implementations` 分支先比对来源、边界和调用方，再逐组保留唯一实现；公开入口、独立安装路径及有细微差异的业务逻辑继续保留。合并清单、调用索引与净行数统一见[审计报告](duplication-audit.md)。
-- 每批修改后独立执行全量测试，类型检查按实际源码变化运行或复用，并核对打包文件；首次菜单用例失败、隔离和重跑结果如实记录，未声称修复未复现的失败。具体结果见[逐组验证](duplication-audit.md#逐组验证)。
+- 在 `codex/merge-equivalent-implementations` 分支先比对来源、边界和调用方，再逐组保留唯一实现；公开入口、独立安装路径及有细微差异的业务逻辑继续保留。
+- 每批修改后独立执行全量测试，类型检查按实际源码变化运行或复用，并核对打包文件；首次菜单用例失败、隔离和重跑结果如实记录，未声称修复未复现的失败。
 - 未推送、合并、安装或同步本机 Pi；没有新增构建层。
 
 ### 2026-11-06：按引用证据分批清理未使用代码
 
-- 在 `codex/remove-proven-unused-code` 分支先记录全仓搜索、入口可达性、测试与动态/公开接口边界，再分两批清理。删除清单、精确数量及保留项统一见[审计报告](dead-code-audit.md)。
-- 基线及每批删除后均完成全量测试、类型检查、包清单预演和差异检查，无需回滚；第二批补充前后输出等价比对，未新增或删除仓库测试。具体命令、结果及“源码直载无build命令”的验证限制见[验证记录](dead-code-audit.md#验证与回滚)。
+- 在 `codex/remove-proven-unused-code` 分支先记录全仓搜索、入口可达性、测试与动态/公开接口边界，再分两批清理。
+- 基线及每批删除后均完成全量测试、类型检查、包清单预演和差异检查，无需回滚；第二批补充前后输出等价比对，未新增或删除仓库测试。
 - 未推送、合并、安装或同步本机 Pi；不将未知外部调用、类型导出、平台路径或恢复保护当作死代码删除。
 
 ### 2026-11-06：识别长任务阶段进展并减少例行重规划
@@ -103,7 +103,7 @@
 
 ### 2026-11-04：审计FlClash最新Pi会话的规划与工具失败
 
-- 完成：只读核对最新两个会话、项目诊断日志及pi-init/pi-graph源码，定向追溯更早graph超时；事实与改进建议统一保存在[审计记录](flclash-session-audit-2026-11-04.md)，未调整策略、工具或FlClash代码。
+- 完成：只读核对最新两个会话、项目诊断日志及pi-init/pi-graph源码，定向追溯更早graph超时，未调整策略、工具或FlClash代码。
 - 验证：Python离线解析并统计冻结JSONL、逐项核对错误及内层退出码、比对安装/运行身份；文档链接与`git diff --check`静态检查通过。未运行测试、重放历史命令、重建索引、reload或请求Provider。
 - 边界：最新窗口截至22:07:13，第569行测试调用尚未返回；本次不宣称业务最终通过或发现项已修复。原session与运行日志未改写，快照不纳入仓库。
 
