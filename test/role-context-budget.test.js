@@ -202,3 +202,36 @@ test("live executing task uses SDK token budget instead of repeatedly discarding
   pipeline.context({ type: "context", messages: source }, ctx);
   assert.notEqual(observations.at(-1).data.reason, "sdk-token-budget");
 });
+
+test("completed or cancelled workflow leaves ordinary sessions on SDK token budget even with historical task memory", () => {
+  for (const status of ["completed", "cancelled", undefined]) {
+    const state = createExtensionRuntimeState();
+    if (status) {
+      state.workflowState = {
+        workflowId: "wf-old", planVersion: 0, sessionId: "s", recoveryGeneration: 0,
+        status, tasks: [{ id: "t1", role: "developer-test", status: "completed" }],
+      };
+    }
+    const traces = [];
+    state.traceHandoff = (_ctx, event, data) => traces.push({ event, data });
+    const memory = { suspend() { assert.fail("historical task memory must not suspend ordinary session"); } };
+    const pipeline = createRoleContextPipeline({ on() {} }, state, { contextView: () => undefined, taskMemory: memory });
+    const summary = boundaryMessage();
+    const messages = [
+      { role: "user", content: "old task", timestamp: 0 },
+      summary,
+      ...Array.from({ length: 120 }, (_, i) => pair(i, "x".repeat(3000))).flat(),
+      { role: "user", content: "new ordinary task", timestamp: 200 },
+    ];
+    // Normal turn: no projection at all, full conversation prefix preserved for prompt cache.
+    assert.equal(pipeline.context({ type: "context", messages }, { model: { contextWindow: 272000 } }), undefined, String(status));
+    assert.equal(traces.length, 0, String(status));
+    // Recovery turn (e.g. after reload): appends recovery notice without cropping history to 192KB.
+    state.roleRecoveryPending = true;
+    const recovered = pipeline.context({ type: "context", messages }, { model: { contextWindow: 272000 } });
+    assert.equal(recovered.messages.length, messages.length + 1, String(status));
+    assert.equal(recovered.messages.some(message => message.customType === "pi-init-context-checkpoint"), false, String(status));
+    assert.equal(traces.at(-1).data.reason, "sdk-token-budget", String(status));
+    assert.equal(traces.at(-1).data.budgetBytes, null, String(status));
+  }
+});
