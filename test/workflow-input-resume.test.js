@@ -68,17 +68,17 @@ async function makeHarness(directory, options = {}, config = {}) {
   return harness;
 }
 
-test("只将明确的继续/恢复短句识别为恢复意图", () => {
-  for (const value of ["继续", "继续吧。", "继续当前工作流", "恢复工作流", "continue", "Resume workflow"]) {
+test("只将极简快路径短词识别为续跑，显式重规划只认明确前缀", () => {
+  for (const value of ["继续", "继续。", "恢复", "continue", "Resume!"]) {
     assert.equal(isWorkflowContinuationInput(value), true, value);
   }
-  for (const value of ["把当前任务改成异步", "新增一个缓存目标", "继续并改成另一种方案", "请调查这个新问题"]) {
+  for (const value of ["继续完成", "继续当前工作流", "把当前任务改成异步", "新增一个缓存目标", "继续并改成另一种方案", "请调查这个新问题"]) {
     assert.equal(isWorkflowContinuationInput(value), false, value);
   }
-  for (const value of ["重规划：把第二步拆开", "修改当前计划，先完成数据校验", "replan workflow: retain the first task"]) {
+  for (const value of ["重规划：把第二步拆开", "追加任务：补测试", "replan: retain the first task"]) {
     assert.equal(isExplicitWorkflowReplanInput(value), true, value);
   }
-  for (const value of ["新增一个缓存目标", "请调查这个新问题"]) {
+  for (const value of ["修改当前计划，先完成数据校验", "新增一个缓存目标", "请调查这个新问题"]) {
     assert.equal(isExplicitWorkflowReplanInput(value), false, value);
   }
 });
@@ -280,7 +280,7 @@ test("普通会话、未信任项目、显式入口不调用架构模型", async
     assert.deepEqual(latestWorkflow(h), before);
     h.context.isProjectTrusted = () => true;
     assert.equal((await input(h, "/pi-init status")).action, "continue");
-    assert.equal((await input(h, "继续原计划")).action, "continue");
+    assert.equal((await input(h, "继续")).action, "continue");
     assert.equal((await input(h, "重规划：只验证本地查询")).action, "handled");
     assert.equal(latestWorkflow(h).pendingRevision.reviewRequired, true);
     assert.equal(architectModel.calls.length, 0);
@@ -480,11 +480,11 @@ test("讨论和纠正不被自动吞成子流程，待规划期间也不污染�
       await emitExtensionEvent(harness, "input", { text, source: "interactive" });
       assert.deepEqual(latestWorkflow(harness), initial, "讨论和纠正不改变当前工作流，也不自动创建子流程");
     }
-    await emitExtensionEvent(harness, "input", { text: "子流程：独立检查部署环境", source: "interactive" });
+    await emitExtensionEvent(harness, "input", { text: "插入目标：独立检查部署环境", source: "interactive" });
     const pending = structuredClone(latestWorkflow(harness));
     assert.equal(pending.pendingRevision.kind, "goal");
     await emitExtensionEvent(harness, "input", { text: "这个设计合理吗？", source: "interactive" });
-    assert.deepEqual(latestWorkflow(harness), pending, "待规划期间的讨论不污染显式子流程请求");
+    assert.deepEqual(latestWorkflow(harness), pending, "待规划期间的讨论不污染显式目标插入请求");
     await emitExtensionEvent(harness, "input", { text: "追加任务：补测试", source: "interactive" });
     assert.equal(latestWorkflow(harness).workflowId, pending.workflowId);
     assert.equal(latestWorkflow(harness).pendingRevision.kind, "replan");
