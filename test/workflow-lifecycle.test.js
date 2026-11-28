@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createWorkflowActions } from "../extensions/workflow/workflow-actions.ts";
 import { createExtensionRuntimeState } from "../extensions/runtime-state.ts";
-import { createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, ensureWorkflowReplanHandoff, workflowReplanIdentity } from "../src/workflow.ts";
+import { createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, workflowReplanIdentity } from "../src/workflow.ts";
 import { transitionWorkflowDispatch, transitionWorkflowLifecycle } from "../src/workflow-orchestrator.ts";
 
 function plan(summary, id) { return { summary, tasks: [{ id, task: summary, role: "developer-test", files: ["src"], acceptanceCriteria: ["测试通过"] }] }; }
@@ -76,7 +76,7 @@ function completionEvent(state) {
 }
 
 function completionParams(state) {
-  const { type, identity, ...result } = completionEvent(state);
+  const { type: _type, identity, ...result } = completionEvent(state);
   return { action: "complete", ...identity, ...result };
 }
 

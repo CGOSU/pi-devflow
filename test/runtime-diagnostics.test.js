@@ -437,7 +437,7 @@ test("相同错误码来自不同工具仍保留独立问题归属", async () =>
 });
 
 test("headers before request remain associated without leaking across rounds or branches", async () => {
-  await withBox(async ({ ctx, emit, rows }) => {
+  await withBox(async ({ emit, rows }) => {
     await emit("before_agent_start");
     await emit("before_provider_headers", { headers: { authorization: "private-header" } });
     await emit("before_provider_request");

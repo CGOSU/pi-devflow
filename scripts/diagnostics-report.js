@@ -98,7 +98,8 @@ export async function collectDiagnostics(inputs, selection) {
 }
 
 function cell(value) {
-  return String(value ?? "unknown").replace(/[\r\n\x00-\x1f\x7f|`<>\[\]\\]/g, " ").slice(0, 160);
+  // oxlint-disable-next-line no-control-regex
+  return String(value ?? "unknown").replace(/[\r\n\x00-\x1f\x7f|`<>[\]\\]/g, " ").slice(0, 160);
 }
 
 export function renderReport(report) {

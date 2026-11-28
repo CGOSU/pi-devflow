@@ -71,7 +71,7 @@ test("精简分发目录经 Git 克隆后不携带测试或开发依赖", async 
     const original = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const installed = JSON.parse(readFileSync(path.join(clone, "package.json"), "utf8"));
     assert.equal(installed.devDependencies, undefined);
-    for (const name of ["test", "typecheck", "pack:plugin", "build:dist"]) {
+    for (const name of ["test", "typecheck", "lint", "lint:fix", "format", "format:check", "pack:plugin", "build:dist"]) {
       assert.equal(installed.scripts[name], undefined);
     }
     assert.deepEqual(installed.dependencies, original.dependencies);

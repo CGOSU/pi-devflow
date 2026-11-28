@@ -290,7 +290,7 @@ async function emitExtensionEvent(harness, name, event = {}) {
     let result;
     let currentText = payload.text;
     let currentImages = payload.images;
-    for (const handler of [...(harness.handlers.get(eventName) ?? [])]) {
+    for (const handler of Array.from(harness.handlers.get(eventName) ?? [])) {
       const current = await handler(eventName === "input"
         ? { ...payload, type: "input", text: currentText, images: currentImages }
         : payload, harness.context);

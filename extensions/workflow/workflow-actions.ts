@@ -276,7 +276,7 @@ export function createWorkflowActions(
           content: [{ type: "text", text: `${statusText}${restoreDiagnostic}${memoryText ? "\n\n" + memoryText : ""}` }],
           details: {
             ...(state.workflowRestoreError
-              ? { ...(state.workflowState ?? {}), error: state.workflowRestoreError, recovery: recoveryActions.status() }
+              ? { ...state.workflowState, error: state.workflowRestoreError, recovery: recoveryActions.status() }
               : state.workflowState
                 ? statusDetails(state.workflowState)
                 : statusDetails({})),

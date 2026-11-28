@@ -9,12 +9,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { withTempDirectory } from "./support/temp-directory.js";
 
-function getHandler(harness, name) {
-  const handler = harness.handlers.get(name)?.[0];
-  assert.ok(handler, `缺少 ${name} 处理器`);
-  return handler;
-}
-
 function recoveryBranch(status = "pending") {
   return [{
     type: "custom",
@@ -39,7 +33,7 @@ async function beforeAgentStart(harness) {
 async function withConfiguredHarness(mode, branch, options, run) {
   await withTempDirectory(async (directory) => {
     await mkdir(path.join(directory, ".pi"), { recursive: true });
-    const roleModels = { ...(options.roleModels ?? {}) };
+    const roleModels = { ...options.roleModels };
     await writeFile(
       path.join(directory, ".pi", "role-models.json"),
       `${JSON.stringify({ ...DEFAULT_ROLE_CONFIG, mode, roleModels })}\n`,

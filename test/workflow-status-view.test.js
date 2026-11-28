@@ -29,10 +29,8 @@ import {
 import {
   formatWorkflowCompletionDetailsText,
   formatWorkflowCompletionSummaryText,
-  formatWorkflowCompletionText,
   formatWorkflowTaskCompletionDetailsText,
   formatWorkflowTaskCompletionSummaryText,
-  formatWorkflowTaskCompletionText,
   renderWorkflowCompletion,
   renderWorkflowTaskCompletion,
 } from "../extensions/workflow/workflow-completion-renderer.ts";
