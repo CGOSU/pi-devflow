@@ -40,6 +40,7 @@ import { createWorkflowDelivery } from "./workflow/workflow-delivery.ts";
 import { createWorkflowUserControl } from "./workflow/workflow-user-control.ts";
 import { createTaskMemoryRuntime } from "./workflow/task-memory-runtime.ts";
 import { registerAbnormalToolGuard } from "./abnormal-tool-guard.ts";
+import { registerNoEditReadGuard } from "./no-edit-read-guard.ts";
 import { createSessionHandoff, outgoingTransfer } from "./session/session-handoff-runtime.ts";
 
 type ScaffoldRuntime = typeof import("./scaffold-runtime.ts");
@@ -133,6 +134,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const roleHandoff = createRoleHandoff(pi, runtimeState, { getActiveRole: roleRuntime.activeRoleFor, requireRecovery: roleRecovery.requireConfirmation });
   const userControl = createWorkflowUserControl(pi, runtimeState, {
     retire: () => { roleHandoff.reset(); directionInput.invalidate(); },
+    readConfig: roleRuntime.resolveSessionRoleConfig,
     interrupt: (ctx) => {
       const current = runtimeState.workflowState;
       if (!current || current.status !== "running" || !current.currentTaskId || !["executing", "queued", "dispatching"].includes(current.handoff?.phase ?? "")) return;
@@ -170,6 +172,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   pi.on("context_with_system", runtimeRoutingContext.contextWithSystem);
   createArchitectBoundary(pi, (ctx) => roleRuntime.activeRoleFor(ctx)?.role);
   registerAbnormalToolGuard(pi, ctx => userControl.suspend(ctx, "abnormal-tool-arguments"));
+  registerNoEditReadGuard(pi);
   workflowReport = createWorkflowReport(runtimeState, {
     roleRuntime, activityStatus,
   });
@@ -242,8 +245,13 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   pi.on("input", async (event, ctx) => {
     if (typeof event.text === "string" && event.text.trim().startsWith("/")) return { action: "continue" };
     const inputGeneration = isExternalRunSource(event.source) ? directionInput.invalidate() : undefined;
-    const handled = (await userControl.input(event, ctx))
-      ?? ((await captureWorkflowRevisionInput(event, ctx)) ? { action: "handled" as const } : undefined);
+    const userHandled = await userControl.input(event, ctx);
+    if (userHandled?.action === "handled") return userHandled;
+    if (userHandled?.action === "continue" || userHandled?.action === "transform") {
+      runTimingDiagnostics.captureInput(event.source);
+      return userHandled;
+    }
+    const handled = (await captureWorkflowRevisionInput(event, ctx)) ? { action: "handled" as const } : undefined;
     if (handled) return handled;
     const direction = workflowTaskCorrectionInput(runtimeState, event, ctx)
       ?? (inputGeneration === undefined ? undefined : await directionInput.handle(event, ctx, inputGeneration));
@@ -303,6 +311,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", async (_event, ctx) => {
     directionInput.invalidate();
+    userControl.invalidate();
     resetAgentRun(true);
     runtimeState.roleContextGeneration += 1;
     runtimeState.roleTransitionGeneration += 1;
@@ -318,6 +327,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async (event, ctx) => {
     directionInput.invalidate();
+    userControl.invalidate();
     clearRunFailure();
     resetAgentRun(true);
     try {

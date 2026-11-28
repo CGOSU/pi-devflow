@@ -22,21 +22,34 @@ export function createRoleContextPipeline(
   state: RuntimeStateView,
   deps: RoleContextPipelineDependencies = {},
 ) {
-  function finalizeContext(result: ContextEventResult | undefined, event: ContextEvent, ctx: ExtensionContext) {
+  function finalizeContext(
+    result: ContextEventResult | undefined,
+    event: ContextEvent,
+    ctx: ExtensionContext,
+    viewProjected = Boolean(result?.messages),
+  ) {
     const messages = result?.messages ?? event.messages;
-    const memory = messages.findLast(message => message.role === "custom" && message.customType === TASK_MEMORY_MESSAGE);
-    if (!result?.messages && !memory) return result;
     const workflow = state.workflowState;
+    const unfinishedWorkflow = isWorkflowUnfinished(workflow) || Boolean(state.workflowRestoreError);
+    // Ignore stale task-memory views left over from completed/cancelled workflows in ordinary sessions.
+    const memory = unfinishedWorkflow || viewProjected
+      ? messages.findLast(message => message.role === "custom" && message.customType === TASK_MEMORY_MESSAGE)
+      : undefined;
+    if (!result?.messages && !memory) return result;
     const active = executingWorkflowTask(state);
     const liveTask = Boolean(active && !hasRecoveryGate(state) && !state.userStopRequested && !state.runtimeDisposed
       && validateWorkflowHandoffIdentity(active.workflow, active.handoff, readWorkflowIdentityContext(ctx)).ok);
-    // Live task history belongs to the SDK token-budget/compaction path, not a second byte-sized sliding window.
+    // Ordinary sessions (no unfinished workflow and no workflow view projection) and live/replanning/waiting
+    // workflow views belong to the SDK token-budget/compaction path, not a 192KB byte-sized sliding window.
+    const useSdkTokenBudget = (!unfinishedWorkflow && !viewProjected)
+      || liveTask || workflow?.status === "replanning" || isWaitingWorkflowBoundary(state);
     const summarizedIds = memory?.role === "custom" ? (memory.details as { summarizedToolCallIds?: unknown } | undefined)?.summarizedToolCallIds : undefined;
     const summarized = new Set(Array.isArray(summarizedIds) ? summarizedIds.filter((id): id is string => typeof id === "string") : []);
-    // Replanning and waiting views preserve protected history, including unknown outcomes.
-    // Their size belongs to SDK token budgeting, not a second byte limit that stops the workflow.
-    const { messages: projected, ...budget } = boundContextWindow(messages, liveTask || workflow?.status === "replanning" || isWaitingWorkflowBoundary(state)
-      ? null : contextByteBudget(ctx.model?.contextWindow), summarized);
+    const { messages: projected, ...budget } = boundContextWindow(
+      messages,
+      useSdkTokenBudget ? null : contextByteBudget(ctx.model?.contextWindow),
+      summarized,
+    );
     if (memory && (!projected.includes(memory) || budget.overBudget)) deps.taskMemory?.suspend(ctx);
     const diagnostic = messages.find(message => message.role === "custom" && message.customType === ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE);
     const code = diagnostic?.role === "custom" ? (diagnostic.details as { code?: string } | undefined)?.code : undefined;
@@ -52,7 +65,8 @@ export function createRoleContextPipeline(
 
   function context(event: ContextEvent, ctx: ExtensionContext) {
     const view = state.roleRecoveryPending && state.workflowState?.status !== "paused" ? undefined : deps.contextView?.(event, ctx);
-    if (!state.roleRecoveryPending) return finalizeContext(view, event, ctx);
+    const viewProjected = Boolean(view?.messages);
+    if (!state.roleRecoveryPending) return finalizeContext(view, event, ctx, viewProjected);
     const messages = (view?.messages ?? event.messages).filter((message) => {
       const candidate = message as { customType?: unknown };
       return candidate.customType !== ROLE_RECOVERY_MESSAGE_TYPE;
@@ -82,7 +96,7 @@ export function createRoleContextPipeline(
       details: { activeRole: state.activeRole?.role },
       timestamp: Date.now(),
     } as ContextEvent["messages"][number]);
-    return finalizeContext({ messages }, event, ctx);
+    return finalizeContext({ messages }, event, ctx, viewProjected);
   }
 
   pi.on("context_with_system", (event, ctx) => {

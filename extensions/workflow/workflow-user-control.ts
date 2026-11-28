@@ -5,11 +5,19 @@ import { open, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isExternalRunSource } from "../../src/run-timing.ts";
-import { isWorkflowContinuationInput, parseWorkflowControlInput } from "../../src/workflow-input-intent.ts";
+import {
+  isExplicitWorkflowReplanInput,
+  isWorkflowContinuationInput,
+  parseExplicitWorkflowQuestionInput,
+  parseWorkflowControlInput,
+} from "../../src/workflow-input-intent.ts";
+import { classifyResumeIntent } from "../role/architect-direction-model.ts";
+import type { RoleRuntime } from "../role/role-runtime.ts";
 import { textOf, type ExtensionRuntimeState } from "../runtime-state.ts";
 import { outgoingTransfer } from "../session/session-handoff-runtime.ts";
 import { hasStoppedTerminalWorkflow, NEW_TASK_PANEL_LABEL, newTaskReleaseBlockReason } from "./workflow-action-policy.ts";
 const ENTRY = "pi-init-user-control";
+const RESUME_CLASSIFICATION_TIMEOUT_MS = 30_000;
 
 export function isWorkflowReadOnlyTool(toolName: string, input?: unknown) {
   return isCoreReadOnlyTool(toolName) || toolName === "task_workflow" && input !== null
@@ -23,14 +31,24 @@ export function createWorkflowUserControl(pi: ExtensionAPI, state: ExtensionRunt
   interrupt?: (ctx: ExtensionContext) => void;
   /** Keeps the workflow's stop marker in line with the stop state so stopped time is not active time. */
   stopTimer?: (ctx: ExtensionContext, stopped: boolean) => void;
+  readConfig?: RoleRuntime["resolveSessionRoleConfig"];
 }) {
   let externalTurn = false;
   let continuationGuard: ((ctx: ExtensionContext) => boolean) | undefined;
+  let classificationGeneration = 0;
+  let pendingClassification: AbortController | undefined;
+  function invalidate() {
+    classificationGeneration += 1;
+    pendingClassification?.abort();
+    pendingClassification = undefined;
+    return classificationGeneration;
+  }
   function persist(ctx: ExtensionContext, stopped: boolean, reason: string) {
     if (!ctx.isProjectTrusted()) throw new Error("项目尚未信任，未保存停止记录");
     pi.appendEntry(ENTRY, { version: 1, sessionId: ctx.sessionManager.getSessionId(), workflowId: state.workflowState?.workflowId ?? null, stopped, reason });
   }
   function suspend(ctx: ExtensionContext, reason: string, interrupt = state.agentRunActive, resumeGuard?: (ctx: ExtensionContext) => boolean) {
+    invalidate();
     if (resumeGuard || interrupt) continuationGuard = resumeGuard;
     state.userStopRequested = true;
     state.userStopGeneration += 1;
@@ -104,6 +122,7 @@ export function createWorkflowUserControl(pi: ExtensionAPI, state: ExtensionRunt
     return true;
   }
   function restore(ctx: ExtensionContext) {
+    invalidate();
     continuationGuard = undefined;
     externalTurn = false;
     state.userStopRequested = false;
@@ -144,22 +163,129 @@ export function createWorkflowUserControl(pi: ExtensionAPI, state: ExtensionRunt
   }
   async function input(event: { source?: unknown; text?: unknown }, ctx: ExtensionContext) {
     if (!isExternalRunSource(event.source)) return undefined;
+    const generation = invalidate();
     const control = parseWorkflowControlInput(event.text);
-    if (!control) {
-      if (state.userStopRequested && isWorkflowContinuationInput(event.text) && !resume(ctx)) return { action: "handled" as const };
+    if (control) {
+      suspend(ctx, control.saveTodo ? "save-todo" : "user-stop");
+      if (control.saveTodo) {
+        try { await saveTodo(ctx); ctx.ui.notify("任务快照已追加到 TODO.md；保留已有内容，未切换职责或恢复任务。", "info"); }
+        catch (error) { ctx.ui.notify("自动续跑已停止，但 TODO.md 保存失败：" + textOf(error), "warning"); }
+      } else ctx.ui.notify("自动续跑已停止；工作流未被完成、取消或重试。明确继续仍须通过原有恢复与未知结果确认。", "info");
+      return { action: "handled" as const };
+    }
+    if (!state.userStopRequested) {
       externalTurn = true;
       return undefined;
     }
-    suspend(ctx, control.saveTodo ? "save-todo" : "user-stop");
-    if (control.saveTodo) {
-      try { await saveTodo(ctx); ctx.ui.notify("任务快照已追加到 TODO.md；保留已有内容，未切换职责或恢复任务。", "info"); }
-      catch (error) { ctx.ui.notify("自动续跑已停止，但 TODO.md 保存失败：" + textOf(error), "warning"); }
-    } else ctx.ui.notify("自动续跑已停止；工作流未被完成、取消或重试。明确继续仍须通过原有恢复与未知结果确认。", "info");
-    return { action: "handled" as const };
+    if (isWorkflowContinuationInput(event.text)) {
+      if (!resume(ctx)) return { action: "handled" as const };
+      externalTurn = true;
+      return undefined;
+    }
+    const explicitQuestion = parseExplicitWorkflowQuestionInput(event.text);
+    if (explicitQuestion) {
+      externalTurn = true;
+      return { action: "transform" as const, text: explicitQuestion };
+    }
+    const workflow = state.workflowState;
+    if (typeof event.text !== "string" || !event.text.trim()
+      || isExplicitWorkflowReplanInput(event.text)
+      || !ctx.isProjectTrusted() || !deps.readConfig || hasStoppedTerminalWorkflow(state)
+      || workflow?.status === "paused" || Boolean(workflow?.tasks.some(task => task.outcomeUnknown))) {
+      externalTurn = true;
+      return undefined;
+    }
+
+    const stopGeneration = state.userStopGeneration;
+    const sessionId = ctx.sessionManager.getSessionId();
+    const branchAnchor = ctx.sessionManager.getLeafId?.();
+    const isCurrent = () => generation === classificationGeneration
+      && state.userStopRequested && state.userStopGeneration === stopGeneration
+      && state.workflowState === workflow && ctx.isProjectTrusted()
+      && ctx.sessionManager.getSessionId() === sessionId
+      && (!branchAnchor || ctx.sessionManager.getBranch().some(entry => entry.id === branchAnchor));
+    const controller = new AbortController();
+    pendingClassification = controller;
+    const startedAt = Date.now();
+    const timer = setTimeout(() => controller.abort(), RESUME_CLASSIFICATION_TIMEOUT_MS);
+    const cancelled = new Promise<undefined>(resolve => {
+      controller.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+    });
+    const text = event.text;
+    const result = await Promise.race([
+      cancelled,
+      deps.readConfig(ctx).then(config => (isCurrent() && !controller.signal.aborted)
+        ? classifyResumeIntent(ctx, config, workflow?.plan.summary ?? "", text, controller.signal)
+        : undefined).catch(() => ({ ok: false, code: "model-failed" } as const)),
+    ]).finally(() => {
+      clearTimeout(timer);
+      if (pendingClassification === controller) pendingClassification = undefined;
+    });
+    if (generation !== classificationGeneration) return { action: "handled" as const };
+    const trace = (outcome: string, code?: string) => {
+      state.traceHandoff?.(ctx, "workflow.resume_classified", {
+        outcome,
+        ...(code ? { code } : {}),
+        durationMs: Date.now() - startedAt,
+      });
+    };
+    if (!isCurrent()) {
+      trace("stale-state");
+      ctx.ui.notify("会话或暂停状态已变化，未自动解除暂停；请核对当前状态后重发。", "warning");
+      return { action: "handled" as const };
+    }
+    if (result?.ok) {
+      trace(result.resume ? "resume" : "keep-paused");
+      if (result.resume) {
+        if (!resume(ctx)) return { action: "handled" as const };
+        externalTurn = true;
+        return { action: "continue" as const };
+      }
+      externalTurn = true;
+      return undefined;
+    }
+
+    const code = controller.signal.aborted ? "timeout" : (result?.code ?? "model-failed");
+    trace(controller.signal.aborted ? "timeout" : code === "not-configured" ? "skipped" : "failed", code);
+    const reason = code === "timeout" ? "意图判断超时"
+      : code === "not-configured" ? "未配置判断模型"
+      : code === "model-unavailable" ? "判断模型当前不可用"
+      : code === "invalid-response" ? "判断模型返回格式异常"
+      : "意图判断请求失败";
+    if (event.source === "interactive" && ctx.hasUI && typeof ctx.ui?.confirm === "function") {
+      const message = [
+        `未能自动判断这条输入是否要恢复执行（${reason}）。`,
+        "选择确认：解除暂停并继续执行当前任务（仍受原有恢复与未知结果保护）。",
+        "选择取消：保持暂停，本条消息仅按只读问答发送。",
+      ].join("\n");
+      let confirmed = false;
+      try { confirmed = Boolean(await ctx.ui.confirm("当前任务已暂停，要解除暂停并继续执行吗？", message)); }
+      catch { confirmed = false; }
+      if (generation !== classificationGeneration) return { action: "handled" as const };
+      if (!isCurrent()) {
+        trace("stale-state");
+        ctx.ui.notify("确认期间会话或暂停状态已变化，未解除暂停；请核对当前状态后重发。", "warning");
+        return { action: "handled" as const };
+      }
+      if (confirmed) {
+        trace("confirm-resume", code);
+        if (!resume(ctx)) return { action: "handled" as const };
+        externalTurn = true;
+        return { action: "continue" as const };
+      }
+      trace("confirm-keep-paused", code);
+      externalTurn = true;
+      return undefined;
+    }
+    if (code !== "not-configured") {
+      ctx.ui.notify(`暂停恢复意图未自动确认（${reason}）；保持暂停并仅允许只读观察，要恢复执行请发送「继续」。`, "warning");
+    }
+    externalTurn = true;
+    return undefined;
   }
   function guardToolCall(event: { toolName: string; input?: Record<string, unknown> }) {
     if (!state.userStopRequested || isWorkflowReadOnlyTool(event.toolName, event.input)) return undefined;
     return { block: true as const, reason: "[pi-init-user-stop] 自动执行已停止；仅允许只读观察。用户明确继续或恢复后仍须通过原有身份与未知结果保护。" };
   }
-  return { input, suspend, resume, startNewTask, restore, guardToolCall, allowsExternalTurn: () => externalTurn, settled: () => { externalTurn = false; } };
+  return { input, invalidate, suspend, resume, startNewTask, restore, guardToolCall, allowsExternalTurn: () => externalTurn, settled: () => { externalTurn = false; } };
 }
