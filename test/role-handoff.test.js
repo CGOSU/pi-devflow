@@ -86,8 +86,18 @@ test("同回合重复确认同一已激活职责超过一次会被拒绝并最�
   assert.equal(third.details.ok, false);
   assert.equal(third.details.code, "ROLE_ALREADY_CONFIRMED");
   assert.equal(third.details.reused, true);
-  assert.equal(third.details.rejectionStopped, true);
-  assert.equal(third.terminate, true);
+  assert.equal(third.details.rejectionStopped, false);
+  assert.notEqual(third.terminate, true);
+  assert.match(third.content[0].text, /直接回复用户.*未完成内容.*再次调用将结束本回合/);
+  assert.equal(harness.notifications.length, 0);
+
+  const fourth = await callSame("repeat-4");
+  assert.equal(fourth.details.code, "ROLE_ALREADY_CONFIRMED");
+  assert.equal(fourth.details.rejectionStopped, true);
+  assert.equal(fourth.terminate, true);
+  assert.equal(harness.notifications.length, 1);
+  assert.equal(harness.notifications[0].level, "warning");
+  assert.match(harness.notifications[0].message, /回合已被终止，任务可能未完成/);
   assert.equal(handoffs(harness).length, 0);
 
   await emitExtensionEvent(harness, "agent_end");

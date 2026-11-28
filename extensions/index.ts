@@ -40,6 +40,7 @@ import { createWorkflowDelivery } from "./workflow/workflow-delivery.ts";
 import { createWorkflowUserControl } from "./workflow/workflow-user-control.ts";
 import { createTaskMemoryRuntime } from "./workflow/task-memory-runtime.ts";
 import { registerAbnormalToolGuard } from "./abnormal-tool-guard.ts";
+import { registerNoEditReadGuard } from "./no-edit-read-guard.ts";
 import { createSessionHandoff, outgoingTransfer } from "./session/session-handoff-runtime.ts";
 
 type ScaffoldRuntime = typeof import("./scaffold-runtime.ts");
@@ -170,6 +171,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   pi.on("context_with_system", runtimeRoutingContext.contextWithSystem);
   createArchitectBoundary(pi, (ctx) => roleRuntime.activeRoleFor(ctx)?.role);
   registerAbnormalToolGuard(pi, ctx => userControl.suspend(ctx, "abnormal-tool-arguments"));
+  registerNoEditReadGuard(pi);
   workflowReport = createWorkflowReport(runtimeState, {
     roleRuntime, activityStatus,
   });

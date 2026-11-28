@@ -28,6 +28,10 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
     reusedCalls.clear();
   }
   onLifecycleReset(pi, resetReused, { agentStart: true, modelSelect: true, compact: true, externalInput: true });
+  // A terminated run cannot produce a final reply, so the user must hear about it from the host.
+  function notifyTerminated(ctx: { ui?: { notify?: (message: string, level: "warning") => void } }) {
+    ctx.ui?.notify?.("pi-init：模型在本回合重复调用 switch_role，回合已被终止，任务可能未完成。请核对当前进度后发送新的指令。", "warning");
+  }
   pi.registerTool({
     name: "switch_role",
     label: "Switch Role",
@@ -99,6 +103,7 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
           userControl.suspend(ctx, "repeated-rejection");
           runtimeState.traceHandoff?.(ctx, "workflow.rejection_stopped", { toolCallId: _toolCallId, code: rejection.code });
         }
+        if (rejection.stop) notifyTerminated(ctx);
         const failure = fail(boundary.code, boundary.message + "\n" + (rejection.stop ? "同一身份的角色切换已连续被拒绝；当前回合结束，自动续跑已停止，等待用户明确处理。工作流未被完成、取消或重试。" : boundary.nextAction));
         return { ...failure, details: { ...failure.details, ...boundary, rejectionStopped: rejection.stop }, ...(rejection.stop ? { terminate: true } : {}) };
       }
@@ -149,10 +154,15 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
               userControl.suspend(ctx, "repeated-rejection");
               runtimeState.traceHandoff?.(ctx, "workflow.rejection_stopped", { toolCallId: _toolCallId, code: rejection.code });
             }
-            const stop = rejection.stop || reusedCount >= 3;
+            // Leave one rejected call for the model to either make progress or report to the user;
+            // only a further repeat ends the run, and then the user is told the task may be unfinished.
+            const stop = rejection.stop || reusedCount >= 4;
             const message = stop
-              ? "同一职责的重复确认已连续被拒绝；当前回合结束，请勿继续调用 switch_role。"
-              : "当前职责已确认且未变化，请勿重复调用 switch_role；请直接使用当前职责所需工具继续未完成工作，或直接回复用户。";
+              ? "同一职责的重复确认已连续被拒绝；当前回合结束，请勿继续调用 switch_role。已通知用户任务可能未完成。"
+              : reusedCount >= 3
+                ? "已连续重复确认同一职责。不要再调用 switch_role：信息足够就直接用当前职责工具修改或继续；无法推进时直接回复用户，说明已完成内容、未完成内容和阻塞原因。再次调用将结束本回合。"
+                : "当前职责已确认且未变化，请勿重复调用 switch_role；请直接使用当前职责所需工具继续未完成工作，或直接回复用户。";
+            if (stop) notifyTerminated(ctx);
             const failure = fail(code, message);
             return {
               ...failure,
