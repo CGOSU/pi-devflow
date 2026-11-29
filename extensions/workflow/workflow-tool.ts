@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { WORKFLOW_RECOMMENDED_TASKS } from "../../src/workflow.ts";
-import { ARCHITECT_ALLOWED_ACTIONS_TEXT, ARCHITECT_READ_ONLY_TOOLS_TEXT } from "../role/architect-boundary.ts";
+import { ARCHITECT_ALLOWED_ACTIONS_TEXT, ARCHITECT_STATIC_READ_ONLY_GUIDANCE } from "../role/architect-boundary.ts";
 import { taskWorkflowParameters } from "./workflow-tool-parameters.ts";
 import type { ExtensionRuntimeState } from "../runtime-state.ts";
 import type { createWorkflowActions } from "./workflow-actions.ts";
@@ -37,7 +37,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
     promptGuidelines: [
       "Use task_workflow action=plan only for explicit planning, cross-module/high-risk work, or a plan that cannot be safely handled locally. Route clear instructions directly to the matching role; unclear, ambiguous, or cross-responsibility instructions start with architect. Before action=plan or action=replan, the active role must be architect; otherwise call switch_role(role=architect) first and never emit planning calls from developer-test or docs-commit.",
       "Never assign architect as an executable task role; planning validation rejects it, retained architect tasks cannot be applied by replan, and old active plans with architect execution tasks are not recovered or dispatched.",
-      `Architect 负责规划与决策；为当前决策可使用本地只读白名单 ${ARCHITECT_READ_ONLY_TOOLS_TEXT}，不得执行、写入或连接 MCP，恢复与停止守卫优先。复用已有调查，独立调查才交 docs-commit，不因切角重复取证。普通任务无需正式取证协议。`,
+      `Architect 负责规划与决策；为当前决策可使用本地只读白名单（${ARCHITECT_STATIC_READ_ONLY_GUIDANCE}），不得执行、写入或连接 MCP，恢复与停止守卫优先。复用已有调查，独立调查才交 docs-commit，不因切角重复取证。普通任务无需正式取证协议。`,
       "本轮工具调用的工作流与协调身份由运行时绑定，通常只提交业务参数和真实结果，无需手填 workflow/session/attempt/handoff 等身份。兼容显式身份仍严格校验；不能套用最新状态提交旧回合结果。",
       "status默认返回可行动摘要。缺少checkpoint的有效来源ID时按需一次status(detail=full)，从任务记忆正文取observations[].id及revision；已知有效来源和当前revision直接复用，已有ID的原文用status(evidenceIds)定向读取，不重复查询无变化状态。checkpoint按需保存，不是complete、block或交接的新增前置条件。",
       "用户明确要求准备会话交接时，checkpoint只保存进展，不暂停活动任务。由当前执行角色按需保留进展，再对未完成任务如实block并保留未知结果；不伪造complete，不仅因保存checkpoint自动block。已task-blocked无需为交接retry；reload后先确认原执行职责，职责确认不解除业务暂停。工具与回合结束后由用户执行/pi-init fresh预览并核验其余安全条件，不提前声称可交接。",

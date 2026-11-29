@@ -59,7 +59,7 @@ export function parseGeneralHandoff(input: unknown): HandoffResult<GeneralHandof
     if (!Array.isArray(value)) return fail("TYPE", "sources必须是数组");
     for (const source of value) {
       if (!record(source) || Object.keys(source).some(key => !["kind", "location", "description"].includes(key))) return fail("TYPE", "来源必须包含kind/location/description");
-      if (source.kind !== "session-entry" && source.kind !== "file") return fail("SOURCE_KIND", "来源只支持当前session条目ID或文件位置；不支持obs_recall ID");
+      if (source.kind !== "session-entry" && source.kind !== "file") return fail("SOURCE_KIND", "来源只支持当前session条目ID或文件位置；不支持外部观测归档ID");
       if (!nonempty(source.location) || !nonempty(source.description)) return fail("SOURCE_MISSING", "来源位置与说明不能为空");
     }
     return { ok: true, value: value as HandoffSource[] };

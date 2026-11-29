@@ -245,7 +245,7 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
     const ids = [...new Set(parsed.value.accomplished.flatMap(item => item.evidenceIds))];
     if (ids.length > TASK_MEMORY_LIMITS.pinnedObservations) return taskMemoryError("TASK_MEMORY_CHECKPOINT_INVALID", "关键证据引用不能超过32项");
     const references = ids.map(id => memory.observations.find(item => item.id === id) ?? sourceObservation(ctx.sessionManager.getBranch(), id, current));
-    if (references.some(item => !item)) return taskMemoryError("TASK_MEMORY_SOURCE_MISSING", "成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action=\"status\", detail=\"full\")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、obs_recall ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。");
+    if (references.some(item => !item)) return taskMemoryError("TASK_MEMORY_SOURCE_MISSING", "成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action=\"status\", detail=\"full\")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。");
     const restored = references.some(item => !memory.observations.some(previous => previous.id === item!.id))
       ? { ...memory, observations: [...memory.observations.filter(item => !ids.includes(item.id)).slice(-TASK_MEMORY_LIMITS.recentObservations), ...references as TaskObservation[]] } : memory;
     const versions = paths.length ? files(ctx, paths) : memory.checkpoint?.files;

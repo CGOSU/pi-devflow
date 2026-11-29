@@ -342,19 +342,34 @@ async function scanFile(file, options = {}) {
   };
 }
 
-export function listSessionFiles(directory, files = []) {
-  let entries;
+function readDirectoryEntries(directory) {
   try {
-    entries = readdirSync(directory, { withFileTypes: true });
+    return readdirSync(directory, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "ENOENT") return files;
+    if (error.code === "ENOENT") return [];
     throw error;
   }
-  for (const entry of entries) {
-    if (entry.isDirectory() && entry.name === "sol-pi") continue;
-    const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) listSessionFiles(file, files);
-    else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(file);
+}
+
+function collectDirectSessionFiles(directory, files) {
+  for (const entry of readDirectoryEntries(directory)) {
+    if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+      files.push(path.join(directory, entry.name));
+    }
+  }
+}
+
+/**
+ * Follow Pi SessionManager's two-level layout (`sessions/*.jsonl` and
+ * `sessions/<project>/*.jsonl`) so extension archive trees inside a project
+ * session directory are ignored without hardcoding plugin directory names.
+ */
+export function listSessionFiles(directory) {
+  const files = [];
+  for (const entry of readDirectoryEntries(directory)) {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) collectDirectSessionFiles(entryPath, files);
+    else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(entryPath);
   }
   return files;
 }
