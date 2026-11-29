@@ -178,6 +178,30 @@ test("非 architect 角色在工具调用入口阻断工作流规划", async () 
   assert.equal(await callToolCall(harness, "task_workflow", { action: "complete" }), undefined);
 });
 
+test("architect 阻断提示仅展示核心只读工具及当前已注册的只读扩展工具", async () => {
+  const bareHarness = architectHarness({
+    allTools: [{ name: "read" }, { name: "grep" }, { name: "find" }, { name: "ls" }, { name: "bash" }],
+  });
+  await emitExtensionEvent(bareHarness, "session_start");
+  await bareHarness.tools.find((tool) => tool.name === "switch_role").execute(
+    "architect", { role: "architect" }, undefined, undefined, bareHarness.context,
+  );
+  const bareBlocked = await callToolCall(bareHarness, "bash", { command: "pwd" });
+  assert.match(bareBlocked.reason, /read、grep、find、ls/);
+  assert.doesNotMatch(bareBlocked.reason, /obs_recall|ffgrep|graph_locate/);
+
+  const extendedHarness = architectHarness({
+    allTools: [{ name: "read" }, { name: "obs_recall" }, { name: "graph_locate" }],
+  });
+  await emitExtensionEvent(extendedHarness, "session_start");
+  await extendedHarness.tools.find((tool) => tool.name === "switch_role").execute(
+    "architect", { role: "architect" }, undefined, undefined, extendedHarness.context,
+  );
+  const extendedBlocked = await callToolCall(extendedHarness, "bash", { command: "pwd" });
+  assert.match(extendedBlocked.reason, /read、grep、find、ls、graph_locate、obs_recall/);
+  assert.doesNotMatch(extendedBlocked.reason, /ffgrep/);
+});
+
 test("architect 切换到 docs-commit 后恢复探索能力", async () => {
   const harness = architectHarness();
   await emitExtensionEvent(harness, "session_start");

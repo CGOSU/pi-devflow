@@ -1,28 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createEditToolDefinition } from "@earendil-works/pi-coding-agent";
-import { createExtensionHarness, emitExtensionEvent } from "./support/extension-harness.js";
-import path from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
-import { withTempDirectory } from "./support/temp-directory.js";
+import {
+  callToolCall,
+  createExtensionHarness,
+  emitExtensionEvent,
+  emitToolResult,
+} from "./support/extension-harness.js";
 import {
   EDIT_GUARD_CODES,
   classifyEditArguments,
   classifyEditError,
 } from "../extensions/edit-guard.ts";
 
-test("合法 edit 参数原样通过且不被修改", () => {
+test("合法 edit 参数及第三方扩展附加字段原样通过且不被修改", () => {
   const input = {
     path: "src/example.ts",
     edits: [{ oldText: "const before = 1;", newText: "const after = 2;" }],
   };
+  const fusedInput = {
+    ...input,
+    then_run: { command: "pnpm test", timeout: 30 },
+  };
 
   const result = classifyEditArguments(input);
+  const fusedResult = classifyEditArguments(fusedInput);
 
   assert.deepEqual(result, { kind: "allow", input });
-  assert.equal(result.kind, "allow");
   assert.equal(result.input, input);
+  assert.deepEqual(fusedResult, { kind: "allow", input: fusedInput });
+  assert.equal(fusedResult.input, fusedInput);
 });
 
 test("read 形状误传给 edit 时 fail-closed 并返回稳定诊断码", () => {
@@ -87,88 +94,84 @@ test("未知文件、权限、编码和其他错误保持原错误", () => {
   }
 });
 
-test("扩展覆盖 edit 并保留内置 schema 和提示元数据", async () => {
+test("扩展不注册竞争的 edit 工具定义，允许其他工具扩展共存", async () => {
   const harness = createExtensionHarness();
-  const edit = harness.tools.find((tool) => tool.name === "edit");
-  const native = createEditToolDefinition(process.cwd());
 
-  assert.equal(harness.tools.filter((tool) => tool.name === "edit").length, 1);
-  assert.equal(edit.description, native.description);
-  assert.deepEqual(edit.parameters, native.parameters);
-  assert.equal(edit.promptSnippet, native.promptSnippet);
-  assert.deepEqual(edit.promptGuidelines, native.promptGuidelines);
+  assert.equal(harness.tools.find((tool) => tool.name === "edit"), undefined);
   await emitExtensionEvent(harness, "session_start");
-  assert.equal(harness.tools.filter((tool) => tool.name === "edit").length, 1);
+  assert.equal(harness.tools.find((tool) => tool.name === "edit"), undefined);
 });
 
-test("扩展 edit 合法调用委托内置实现并返回标准 diff", async () => {
-  await withTempDirectory(async (directory) => {
-    const harness = createExtensionHarness([], { cwd: directory });
-    const edit = harness.tools.find((tool) => tool.name === "edit");
-    const filePath = path.join(directory, "example.txt");
-    await writeFile(filePath, "before\n", "utf8");
+test("tool_call 钩子放行合法 edit（含嵌套 codemode 与扩展附加字段）并拦截非法参数", async () => {
+  const harness = createExtensionHarness();
+  await emitExtensionEvent(harness, "session_start");
 
-    const result = await edit.execute("edit", {
+  assert.equal(
+    await callToolCall(harness, "edit", {
       path: "example.txt",
       edits: [{ oldText: "before", newText: "after" }],
-    }, undefined, undefined, harness.context);
-
-    assert.equal(typeof result.details.diff, "string");
-    assert.equal(await readFile(filePath, "utf8"), "after\n");
-    assert.equal(harness.sentMessages.length, 0);
-  });
-});
-
-test("扩展 edit 对 read 形状参数在校验前拒绝且不写文件", async () => {
-  await withTempDirectory(async (directory) => {
-    const harness = createExtensionHarness([], { cwd: directory });
-    const edit = harness.tools.find((tool) => tool.name === "edit");
-    const filePath = path.join(directory, "example.txt");
-    await writeFile(filePath, "unchanged\n", "utf8");
-
-    assert.throws(
-      () => edit.prepareArguments({ path: "example.txt", offset: 1, limit: 1 }),
-      /^Error: \[edit\.read-arguments\]/,
-    );
-    assert.equal(await readFile(filePath, "utf8"), "unchanged\n");
-  });
-});
-
-test("扩展 edit 对重复匹配和重叠替换拒绝写入", async () => {
-  await withTempDirectory(async (directory) => {
-    const harness = createExtensionHarness([], { cwd: directory });
-    const edit = harness.tools.find((tool) => tool.name === "edit");
-    const filePath = path.join(directory, "example.txt");
-    const original = "same\nsame\nabcdef\n";
-    await writeFile(filePath, original, "utf8");
-
-    await assert.rejects(
-      edit.execute("duplicate", { path: "example.txt", edits: [{ oldText: "same", newText: "changed" }] }, undefined, undefined, harness.context),
-      /\[edit\.duplicate-match\]/,
-    );
-    await assert.rejects(
-      edit.execute("overlap", {
-        path: "example.txt",
-        edits: [{ oldText: "abcdef", newText: "x" }, { oldText: "cde", newText: "y" }],
-      }, undefined, undefined, harness.context),
-      /\[edit\.overlap\]/,
-    );
-    assert.equal(await readFile(filePath, "utf8"), original);
-  });
-});
-
-test("扩展 edit 的未知执行错误保持真实失败", async () => {
-  const harness = createExtensionHarness([], { cwd: process.cwd() });
-  const edit = harness.tools.find((tool) => tool.name === "edit");
-
-  await assert.rejects(
-    edit.execute("missing", {
-      path: "file-that-does-not-exist.txt",
-      edits: [{ oldText: "x", newText: "y" }],
-    }, undefined, undefined, harness.context),
-    (error) => {
-      assert.doesNotMatch(error.message, /\[edit\./);
-      return true;
-    },
+      then_run: { command: "node --check example.txt" },
+    }),
+    undefined,
   );
+
+  const readShaped = await callToolCall(harness, "edit", {
+    path: "example.txt",
+    offset: 1,
+    limit: 1,
+  });
+  assert.equal(readShaped?.block, true);
+  assert.match(readShaped?.reason ?? "", /^\[edit\.read-arguments\]/);
+
+  const nestedInvalid = await callToolCall(
+    harness,
+    "edit",
+    { path: "example.txt", edits: [] },
+    { parentToolCallId: "codemode-parent-1" },
+  );
+  assert.equal(nestedInvalid?.block, true);
+  assert.match(nestedInvalid?.reason ?? "", /^\[edit\.invalid-arguments\]/);
+});
+
+test("tool_result 钩子将重复匹配和重叠替换映射为稳定诊断码（含扩展附加尾注）", async () => {
+  const harness = createExtensionHarness();
+
+  const duplicate = await emitToolResult(harness, {
+    toolName: "edit",
+    toolCallId: "dup-1",
+    isError: true,
+    content: [{
+      type: "text",
+      text: "Found 2 occurrences of edits[0] in example.txt. Each oldText must be unique.\n\n[then_run:skipped] The file mutation did not complete successfully; the command was not run.",
+    }],
+  });
+  assert.equal(duplicate?.isError, true);
+  assert.match(duplicate?.content?.[0]?.text ?? "", /^\[edit\.duplicate-match\]/);
+
+  const overlap = await emitToolResult(harness, {
+    toolName: "edit",
+    toolCallId: "ovl-1",
+    isError: true,
+    content: [{
+      type: "text",
+      text: "edits[1] and edits[0] overlap in example.txt. Merge them into one edit.",
+    }],
+  });
+  assert.equal(overlap?.isError, true);
+  assert.match(overlap?.content?.[0]?.text ?? "", /^\[edit\.overlap\]/);
+});
+
+test("tool_result 钩子对未知 edit 执行错误保持原样透传", async () => {
+  const harness = createExtensionHarness();
+
+  const missing = await emitToolResult(harness, {
+    toolName: "edit",
+    toolCallId: "missing-1",
+    isError: true,
+    content: [{
+      type: "text",
+      text: "Could not edit file: file-that-does-not-exist.txt. Error code: ENOENT.",
+    }],
+  });
+  assert.equal(missing, undefined);
 });

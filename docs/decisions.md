@@ -8,6 +8,15 @@
 
 ## 已确认决策
 
+### 2026-11-29：扩展职责分层解耦（钩子化 edit 门禁、两层会话扫描与只读白名单收拢）
+
+- 决定：
+  1. `extensions/edit-guard.ts` 不再通过 `pi.registerTool` 注册同名 `edit` 工具，改为 `registerEditGuard(pi)` 在 `tool_call`（覆盖顶层与 `codemode` 嵌套调用）和 `tool_result` 阶段拦截 `offset`/`limit` 误读参数、空或非法 `edits`，并将重复匹配/重叠替换错误映射为稳定诊断码，同时放行第三方扩展附加字段（如 `then_run`）。
+  2. `scripts/pi-usage/core.js` 的 `listSessionFiles` 对齐 Pi `SessionManager.listAll` 的两层会话目录契约（仅扫描根下 `.jsonl` 与一级项目子目录下的直属 `.jsonl`），不再递归子目录，也不再硬编码跳过 `sol-pi`。
+  3. `src/tool-classification.ts` 集中维护 `CORE_READ_ONLY_TOOLS` 与可选 `EXTENSION_READ_ONLY_TOOLS`；静态提示词与 `roles/architect.md` 不再枚举第三方插件工具名，运行时阻断与派发提示按 `pi.getAllTools()` 仅展示当前会话实际已注册的扩展只读工具；交接与检查点校验/Skill 说明改为通用“外部观测归档 ID / 外部主动压缩续跑调度器”表述，并在公共 Skill 中补充 `codemode` 输出先聚合裁剪、避免原样返回大文本的约束。
+- 原因：避免与第三方效率扩展（如 SoL-Pi）因同名工具注册顺序互踩、因归档目录名变化触发 `pi-usage` 导入失败，或向未启用对应扩展的会话注入无关工具名与专有术语，同时保留 `codemode` 批量省轮次与 `context` → `context_with_system` 两阶段投影协作。
+- 约束：`isCoreReadOnlyTool` 在恢复门、暂停与用户停止期间仍只允许核心内置只读工具（`read`、`grep`、`find`、`ls`）；不并行启用外部主动压缩续跑状态机。
+
 ### 2026-11-29：暂停态自然语言恢复意图分类与交互确认兜底
 
 - 决定：当会话处于 `userStopRequested` 暂停态且工作流尚未进入终态、`paused` 或 `outcomeUnknown` 时，保留 `isWorkflowContinuationInput`（如「继续」）作为零延迟快路径，显式 `问答：` / `讨论：` 前缀与 `重规划：` 仍直通不调模型；其余自然语言输入交给 `extensions/role/architect-direction-model.ts` 新增的无工具轻量分类器 `classifyResumeIntent`（复用架构/Auto 固定模型、`low` 推理档位、30 秒超时、严格单字段 JSON `{"resume":boolean}`）。判定为 `resume: true` 时经既有 `resume(ctx)` 解除暂停并跳过重复的方向分类；判定为 `resume: false` 时保持暂停仅作只读观察；分类失败、超时或未配置时，在交互 UI 下通过 `ctx.ui.confirm` 兜底确认（确认前后均核对代次与会话/分支状态），取消或非交互来源保持暂停（fail-closed），记录去敏 `workflow.resume_classified` 诊断。

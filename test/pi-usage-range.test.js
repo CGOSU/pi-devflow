@@ -6,17 +6,22 @@ import path from "node:path";
 import { withTempDirectory } from "./support/temp-directory.js";
 import { parseUsageRange, summarizeUsage } from "../scripts/pi-usage.js";
 
-test("pi-usage 不扫描 SoL-Pi 内部归档 JSONL", async () => {
+test("pi-usage 只扫描顶层与项目目录下的会话 JSONL，忽略任意扩展归档子目录", async () => {
   await withTempDirectory(async (directory) => {
     const sessions = path.join(directory, "sessions");
+    const rootSessionFile = path.join(sessions, "direct.jsonl");
     const sessionFile = path.join(sessions, "project", "session.jsonl");
-    const archiveFile = path.join(sessions, "project", "session-id", "sol-pi", "observation-pack", "ledger.jsonl");
+    const nestedPluginArchive = path.join(sessions, "project", "sol-pi", "01a225b9", "observation-pack", "ledger.jsonl");
+    const genericExtensionArchive = path.join(sessions, "project", "custom-extension", "journal.jsonl");
     await mkdir(path.dirname(sessionFile), { recursive: true });
-    await mkdir(path.dirname(archiveFile), { recursive: true });
+    await mkdir(path.dirname(nestedPluginArchive), { recursive: true });
+    await mkdir(path.dirname(genericExtensionArchive), { recursive: true });
+    await writeFile(rootSessionFile, "{}\n", "utf8");
     await writeFile(sessionFile, "{}\n", "utf8");
-    await writeFile(archiveFile, "{}\n", "utf8");
+    await writeFile(nestedPluginArchive, "{}\n", "utf8");
+    await writeFile(genericExtensionArchive, "{}\n", "utf8");
 
-    assert.deepEqual(listSessionFiles(sessions), [sessionFile]);
+    assert.deepEqual(listSessionFiles(sessions).sort(), [rootSessionFile, sessionFile].sort());
   });
 });
 

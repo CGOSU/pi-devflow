@@ -116,6 +116,7 @@ function createExtensionHarness(branch = [], options = {}) {
     getActiveTools() {
       return activeTools;
     },
+    ...(options.allTools ? { getAllTools: () => options.allTools } : {}),
     async setModel(model) {
       if (options.setModelResult === false) return false;
       const previousModel = context?.model;
@@ -388,13 +389,12 @@ async function runExternalAgent(harness, source, options = {}) {
   await emitExtensionEvent(harness, "agent_settled");
 }
 
-async function callToolCall(harness, toolName, input = {}) {
-  let blocked;
+async function callToolCall(harness, toolName, input = {}, extra = {}) {
   for (const handler of harness.handlers.get("tool_call") ?? []) {
-    const result = await handler({ toolName, input }, harness.context);
-    if (result?.block) blocked = result;
+    const result = await handler({ toolName, input, ...extra }, harness.context);
+    if (result?.block) return result;
   }
-  return blocked;
+  return undefined;
 }
 
 export { createExtensionHarness, emitExtensionEvent, emitToolResult, runExternalAgent, callToolCall };

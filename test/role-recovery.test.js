@@ -190,7 +190,11 @@ test("上下文压缩后必须恢复职责才能执行写入工具", async () =>
   );
 
   const toolCall = (event) => emitExtensionEvent(harness, "tool_call", event);
-  const blocked = await toolCall({ toolName: "edit", input: { path: "src/feature.js" } });
+  const validEditInput = {
+    path: "src/feature.js",
+    edits: [{ oldText: "const a = 1;", newText: "const a = 2;" }],
+  };
+  const blocked = await toolCall({ toolName: "edit", input: validEditInput });
   assert.equal(blocked.block, true);
   assert.equal(blocked.terminate, undefined);
   assert.equal(await toolCall({ toolName: "read", input: { path: "src/feature.js" } }), undefined);
@@ -199,7 +203,7 @@ test("上下文压缩后必须恢复职责才能执行写入工具", async () =>
 
   const switchRole = harness.tools.find((tool) => tool.name === "switch_role");
   await switchRole.execute("developer-test", { role: "developer-test" }, undefined, undefined, harness.context);
-  assert.equal(await toolCall({ toolName: "edit", input: { path: "src/feature.js" } }), undefined);
+  assert.equal(await toolCall({ toolName: "edit", input: validEditInput }), undefined);
   assert.equal(harness.entries.at(-1).data.status, "acknowledged");
 });
 

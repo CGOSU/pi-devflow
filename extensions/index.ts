@@ -23,7 +23,7 @@ import { createWorkflowReport } from "./workflow/workflow-report.ts";
 import { createWorkflowStore, type WorkflowStore } from "./workflow/workflow-store.ts";
 import { createRunTimingView } from "./run-timing-view.ts";
 import { renderRunTimingReport } from "./run-timing-renderer.ts";
-import { createEditGuardTool } from "./edit-guard.ts";
+import { registerEditGuard } from "./edit-guard.ts";
 import { createRoleRecovery } from "./role/role-recovery.ts";
 import { createRoleContextView } from "./role/role-context-view.ts";
 import { createRoleContextPipeline } from "./role/role-context-pipeline.ts";
@@ -116,7 +116,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     pi,
     () => Boolean(runtimeState.workflowState && isWorkflowRunning(runtimeState.workflowState)),
   );
-  pi.registerTool(createEditGuardTool());
   let workflowDispatch: WorkflowDispatch;
   let workflowReport: ReturnType<typeof createWorkflowReport>;
   let workflowStore: WorkflowStore;
@@ -172,6 +171,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   pi.on("context_with_system", runtimeRoutingContext.contextWithSystem);
   createArchitectBoundary(pi, (ctx) => roleRuntime.activeRoleFor(ctx)?.role);
   registerAbnormalToolGuard(pi, ctx => userControl.suspend(ctx, "abnormal-tool-arguments"));
+  registerEditGuard(pi);
   registerNoEditReadGuard(pi);
   workflowReport = createWorkflowReport(runtimeState, {
     roleRuntime, activityStatus,

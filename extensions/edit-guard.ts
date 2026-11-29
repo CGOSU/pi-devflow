@@ -1,8 +1,5 @@
 import { hasOwn, isRecord } from "../src/value-guards.ts";
-import {
-  createEditToolDefinition,
-  type EditToolInput,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export const EDIT_GUARD_CODES = {
   readArguments: "edit.read-arguments",
@@ -50,10 +47,11 @@ function isReplacement(value: unknown): value is { oldText: string; newText: str
 }
 
 /**
- * Classify raw edit arguments without normalizing or mutating them.
+ * Classify edit arguments without normalizing or mutating them, and without
+ * rejecting extension-supplied options (such as fused follow-up commands).
  *
- * The canonical edit contract is deliberately narrow. In particular, a read-shaped
- * `{ path, offset, limit }` call is rejected instead of being guessed into an edit.
+ * Read-shaped `{ path, offset, limit }` calls and empty/malformed `edits` are
+ * rejected fail-closed instead of being guessed into an edit.
  */
 export function classifyEditArguments(input: unknown): EditArgumentsClassification {
   if (!isRecord(input)) {
@@ -64,10 +62,9 @@ export function classifyEditArguments(input: unknown): EditArgumentsClassificati
     };
   }
 
-  const hasEdits = hasOwn(input, "edits");
   const hasReadArguments = hasOwn(input, "offset")
     || hasOwn(input, "limit");
-  if (!hasEdits && hasReadArguments) {
+  if (hasReadArguments) {
     return {
       kind: "reject",
       code: EDIT_GUARD_CODES.readArguments,
@@ -77,11 +74,12 @@ export function classifyEditArguments(input: unknown): EditArgumentsClassificati
 
   if (
     typeof input.path !== "string"
-    || !hasEdits
+    || !hasOwn(input, "edits")
     || !Array.isArray(input.edits)
     || input.edits.length === 0
     || !input.edits.every(isReplacement)
-    || !hasOnlyKeys(input, ["path", "edits"])
+    || hasOwn(input, "oldText")
+    || hasOwn(input, "newText")
   ) {
     return {
       kind: "reject",
@@ -128,33 +126,40 @@ export function classifyEditError(error: unknown): EditErrorClassification {
   return { kind: "pass-through", error };
 }
 
-/** Wrap Pi's edit definition without changing its schema, renderer, or write path. */
-export function createEditGuardTool(cwd = process.cwd()) {
-  const nativeEdit = createEditToolDefinition(cwd);
-  return {
-    ...nativeEdit,
-    prepareArguments(input: unknown) {
-      const prepared = nativeEdit.prepareArguments?.(input) ?? input;
-      const classification = classifyEditArguments(prepared);
-      if (classification.kind === "reject") {
-        throw new Error(formatEditGuardDiagnostic(classification));
-      }
-      return classification.input as EditToolInput;
-    },
-    async execute(...args: Parameters<typeof nativeEdit.execute>) {
-      const [toolCallId, params, signal, onUpdate, ctx] = args;
-      const delegate = ctx?.cwd && ctx.cwd !== cwd
-        ? createEditToolDefinition(ctx.cwd)
-        : nativeEdit;
-      try {
-        return await delegate.execute(toolCallId, params, signal, onUpdate, ctx);
-      } catch (error) {
-        const classification = classifyEditError(error);
-        if (classification.kind === "reject") {
-          throw new Error(formatEditGuardDiagnostic(classification));
-        }
-        throw error;
-      }
-    },
-  };
+function resultErrorText(content: unknown) {
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((item): item is { type: "text"; text: string } =>
+      isRecord(item) && item.type === "text" && typeof item.text === "string")
+    .map((item) => item.text)
+    .join("\n");
+}
+
+/**
+ * Guard `edit` via lifecycle hooks instead of registering a competing `edit`
+ * tool definition, so third-party tool extensions and nested `codemode` calls
+ * compose cleanly regardless of package load order.
+ */
+export function registerEditGuard(pi: Pick<ExtensionAPI, "on">) {
+  pi.on("tool_call", (event) => {
+    if (event.toolName !== "edit") return undefined;
+    const classification = classifyEditArguments(event.input);
+    if (classification.kind === "reject") {
+      return {
+        block: true,
+        reason: formatEditGuardDiagnostic(classification),
+      };
+    }
+    return undefined;
+  });
+
+  pi.on("tool_result", (event) => {
+    if (event.toolName !== "edit" || !event.isError) return undefined;
+    const classification = classifyEditError(resultErrorText(event.content));
+    if (classification.kind !== "reject") return undefined;
+    return {
+      content: [{ type: "text" as const, text: formatEditGuardDiagnostic(classification) }],
+      isError: true,
+    };
+  });
 }
