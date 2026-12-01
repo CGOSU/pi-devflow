@@ -188,17 +188,38 @@ export function createRuntimeDiagnostics(snapshot: () => unknown, options: { max
       if (event === "workflow.action_rejected" && callId && classified) {
         rejectedCalls.delete(callId);
         rejectedCalls.set(callId, classified.code);
-        if (rejectedCalls.size > 128) rejectedCalls.delete(rejectedCalls.keys().next().value!);
+        if (rejectedCalls.size > 128) {
+          const oldest = rejectedCalls.keys().next();
+          if (!oldest.done) rejectedCalls.delete(oldest.value);
+        }
       }
-      if (problem) {
-        const stage = problem.category === "business-rejection" ? "business" : problem.category === "tool-failure" ? "tool" : event;
-        const toolName = typeof row.data.toolName === "string" ? row.data.toolName : raw.action === "switch_role" ? "switch_role" : event === "workflow.action_rejected" ? "task_workflow" : undefined;
-        const id = fingerprint([problem.category, problem.code, stage, toolName])!;
+      const stage =
+        problem?.category === "business-rejection"
+          ? "business"
+          : problem?.category === "tool-failure"
+            ? "tool"
+            : event;
+      const toolName =
+        typeof row.data.toolName === "string"
+          ? row.data.toolName
+          : raw.action === "switch_role"
+            ? "switch_role"
+            : event === "workflow.action_rejected"
+              ? "task_workflow"
+              : undefined;
+      const id = problem && fingerprint([problem.category, problem.code, stage, toolName]);
+      if (problem && id !== undefined) {
         const occurrence = raw.toolCallId ? JSON.stringify([raw.toolCallId, problem.category, problem.code]) : undefined;
         const existing = issues.get(id);
         if (existing && toolName && !existing.toolName) { existing.toolName = toolName; existing.dirty = true; }
         if (!occurrence || !seen.has(occurrence)) {
-          if (occurrence) { seen.add(occurrence); if (seen.size > 128) seen.delete(seen.values().next().value!); }
+          if (occurrence) {
+            seen.add(occurrence);
+            if (seen.size > 128) {
+              const oldest = seen.values().next();
+              if (!oldest.done) seen.delete(oldest.value);
+            }
+          }
           issueOccurrences++;
           let issue = issues.get(id);
           if (!issue && issues.size < MAX_ISSUES) {
@@ -234,14 +255,17 @@ export function createRuntimeDiagnostics(snapshot: () => unknown, options: { max
             const key = JSON.stringify(profile);
             const history = baselines.get(key) ?? [];
             const baseline = durationStats(history);
-            if (baseline.count >= 8 && durationMs > Math.max(1000, baseline.p95! * 2)) {
+            if (baseline.count >= 8 && baseline.p95 !== undefined && durationMs > Math.max(1000, baseline.p95 * 2)) {
               observe(ctx, "runtime.slow_round", { code: "ROUND_DURATION_OUTLIER", durationMs, baselineP95Ms: baseline.p95, baselineSamples: baseline.count });
               summary.issueOccurrences = issueOccurrences;
             } else {
               history.push(durationMs);
               if (history.length > 64) history.shift();
               baselines.set(key, history);
-              if (baselines.size > 8) baselines.delete(baselines.keys().next().value!);
+              if (baselines.size > 8) {
+                const oldest = baselines.keys().next();
+                if (!oldest.done) baselines.delete(oldest.value);
+              }
             }
           }
           startedAt = undefined;

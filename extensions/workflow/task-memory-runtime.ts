@@ -132,7 +132,8 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
       const observation = sourceObservation(branch, entry.id, current);
       if (observation) observations.push(observation);
     }
-    const next = observations.length ? recordTaskObservations(memory, observations, observations.at(-1)!.id) : memory;
+    const latest = observations.at(-1);
+    const next = latest ? recordTaskObservations(memory, observations, latest.id) : memory;
     return { memory: next, saved: memory, found, unsaved: observations.length };
   }
   function files(ctx: ExtensionContext, paths: string[]): TaskSourceVersion[] {
@@ -173,9 +174,15 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
       const task = state.workflowState?.tasks.find(item => item.id === current.taskId);
       const evidence = evidenceIds.map(id => {
         const dependency = state.workflowState?.tasks.find(source => source.status === "completed" && task?.dependsOn?.includes(source.id) && source.verificationEvidenceIds?.includes(id));
-        const own = sourceObservation(branch, id, current);
-        const source = own ?? (dependency ? sourceObservation(branch, id, { ...current, taskId: dependency.id }, true) : undefined);
-        if (!source) {
+        let sourceTaskId = sourceObservation(branch, id, current) ? current.taskId : undefined;
+        if (
+          sourceTaskId === undefined &&
+          dependency &&
+          sourceObservation(branch, id, { ...current, taskId: dependency.id }, true)
+        ) {
+          sourceTaskId = dependency.id;
+        }
+        if (sourceTaskId === undefined) {
           const historical = historicalEvidence?.(ctx, id, task?.dependsOn ?? []);
           if (historical) return historical;
           return taskMemoryError("TASK_MEMORY_SOURCE_MISSING", "只能读取当前任务或已完成直接依赖声明的真实验证来源；旧结果不构成当前执行授权");
@@ -183,7 +190,7 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
         const entry = branch.find(item => item.id === id);
         if (!entry || entry.type !== "message" || entry.message.role !== "toolResult") return taskMemoryError("TASK_MEMORY_SOURCE_MISSING", "来源不可读取");
         const text = contentText(entry.message.content);
-        return { id, text: bounded(text, 4096), truncated: text.length > 4096, sourceTaskId: own ? current.taskId : dependency!.id, historical: true as const };
+        return { id, text: bounded(text, 4096), truncated: text.length > 4096, sourceTaskId, historical: true as const };
       });
       return { status: found || memory.observations.length ? "available" : "legacy", memory, applicability, ...(evidence.length ? { evidence } : {}) };
     } catch (error) {
@@ -244,10 +251,30 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
     if (!parsed.ok) return taskMemoryError(parsed.code, parsed.message);
     const ids = [...new Set(parsed.value.accomplished.flatMap(item => item.evidenceIds))];
     if (ids.length > TASK_MEMORY_LIMITS.pinnedObservations) return taskMemoryError("TASK_MEMORY_CHECKPOINT_INVALID", "关键证据引用不能超过32项");
-    const references = ids.map(id => memory.observations.find(item => item.id === id) ?? sourceObservation(ctx.sessionManager.getBranch(), id, current));
-    if (references.some(item => !item)) return taskMemoryError("TASK_MEMORY_SOURCE_MISSING", "成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action=\"status\", detail=\"full\")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。");
-    const restored = references.some(item => !memory.observations.some(previous => previous.id === item!.id))
-      ? { ...memory, observations: [...memory.observations.filter(item => !ids.includes(item.id)).slice(-TASK_MEMORY_LIMITS.recentObservations), ...references as TaskObservation[]] } : memory;
+    const branch = ctx.sessionManager.getBranch();
+    const references = ids.map((id) => {
+      const source =
+        memory.observations.find((item) => item.id === id) ?? sourceObservation(branch, id, current);
+      if (!source)
+        return taskMemoryError(
+          "TASK_MEMORY_SOURCE_MISSING",
+          '成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action="status", detail="full")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。',
+        );
+      return source;
+    });
+    const restored = references.some(
+      (item) => !memory.observations.some((previous) => previous.id === item.id),
+    )
+      ? {
+          ...memory,
+          observations: [
+            ...memory.observations
+              .filter((item) => !ids.includes(item.id))
+              .slice(-TASK_MEMORY_LIMITS.recentObservations),
+            ...references,
+          ],
+        }
+      : memory;
     const versions = paths.length ? files(ctx, paths) : memory.checkpoint?.files;
     const checkpointData = versions ? { ...parsed.value, files: versions } : (() => { const { files: _omitted, ...rest } = parsed.value; return rest; })();
     const next = applyParsedTaskCheckpoint(restored, checkpointData, checkpointHistory(ctx, current), excludedProgressSources(ctx.sessionManager.getBranch()));
@@ -354,10 +381,13 @@ export function readTaskSourceObservation(branch: Entry[], id: string, current: 
     const call = owner?.type === "message" && owner.message.role === "assistant"
       ? owner.message.content.find(part => part.type === "toolCall" && part.id === message.toolCallId) : undefined;
     if (!call || call.type !== "toolCall" || call.name === "task_workflow" || call.name === "switch_role") return undefined;
+    const inputHash = fingerprint(call.arguments);
+    const outputHash = fingerprint(message.content);
+    if (!inputHash || !outputHash) return undefined;
     const text = contentText(message.content);
     const failed = toolResultFailed(message);
     return { id, messageEntryId: owner.id, toolCallId: message.toolCallId, toolName: message.toolName,
-      inputHash: fingerprint(call.arguments)!, outputHash: fingerprint(message.content)!, outcome: failed ? "tool-error" : "tool-ok",
+      inputHash, outputHash, outcome: failed ? "tool-error" : "tool-ok",
       summary: bounded(text, TASK_MEMORY_LIMITS.observationSummary), truncated: text.length > TASK_MEMORY_LIMITS.observationSummary };
   }
 export type TaskEvidence = { id: string; text: string; truncated: boolean; sourceTaskId: string; historical: true; sourceSessionId?: string };

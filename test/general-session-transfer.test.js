@@ -565,15 +565,24 @@ test("corrupted outgoing transfer lock refuses abandon without false recovery, a
   await withTempDirectory(async cwd => {
     const h = fixture(cwd);
     h.manager.appendMessage({ role: "user", content: "anchor", timestamp: Date.now() });
-    h.manager.appendCustomEntry(GENERAL_TRANSFER_ENTRY, {
-      version: 1, kind: "outgoing", id: 123, sourceSessionId: h.manager.getSessionId(), phase: "prepared",
-    });
-    await h.api.fresh(h.ctx);
-    assert.equal(h.confirmations.length, 0);
-    assert.equal(h.notices.at(-1).level, "error");
-    assert.match(h.notices.at(-1).message, /冻结记录损坏/);
-    assert.ok((await h.emit("tool_call")).some(result => result?.block === true));
-    assert.ok((await h.emit("input")).some(result => result?.action === "handled"));
+    for (const [id, phase] of [
+      [123, "prepared"],
+      ["intent", "cancelled"],
+    ]) {
+      h.manager.appendCustomEntry(GENERAL_TRANSFER_ENTRY, {
+        version: 1,
+        kind: "outgoing",
+        id,
+        sourceSessionId: h.manager.getSessionId(),
+        phase,
+      });
+      await h.api.fresh(h.ctx);
+      assert.equal(h.confirmations.length, 0);
+      assert.equal(h.notices.at(-1).level, "error");
+      assert.match(h.notices.at(-1).message, /冻结记录损坏/);
+      assert.ok((await h.emit("tool_call")).some((result) => result?.block === true));
+      assert.ok((await h.emit("input")).some((result) => result?.action === "handled"));
+    }
   });
 
   await withTempDirectory(async cwd => {

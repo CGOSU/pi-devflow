@@ -1,4 +1,4 @@
-import { isRecord, recordOrEmpty as object } from "../../src/value-guards.ts";
+import { isRecord, isStringMember, recordOrEmpty as object } from "../../src/value-guards.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { createCacheDiagnosticComparison } from "./cache-diagnostic-comparison.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -115,7 +115,10 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
   function remember(id: string | undefined) {
     if (!id) return;
     completedResponses.add(id);
-    if (completedResponses.size > 64) completedResponses.delete(completedResponses.values().next().value!);
+    if (completedResponses.size > 64) {
+      const oldest = completedResponses.values().next();
+      if (!oldest.done) completedResponses.delete(oldest.value);
+    }
   }
   function finish(ctx: ExtensionContext, outcome: string, normalized: Usage = emptyUsage()) {
     const request = current(ctx);
@@ -243,7 +246,20 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
     });
   }
   function bindAssistant(request: ActiveRequest, message: Data) {
-    const id = fingerprint([message.provider, message.model, message.timestamp]);
+    const { provider, model, timestamp } = message;
+    if (
+      typeof provider !== "string" ||
+      !provider ||
+      typeof model !== "string" ||
+      !model ||
+      typeof timestamp !== "number" ||
+      !Number.isFinite(timestamp)
+    ) {
+      if (request.data.correlation === "ordered-hooks")
+        request.data.correlation = "unknown-assistant-id";
+      return;
+    }
+    const id = fingerprint([provider, model, timestamp]);
     if (request.assistantId && request.assistantId !== id || lastAssistant === id) request.data.correlation = "unknown-assistant-id";
     request.assistantId = id;
     return id;
@@ -261,7 +277,13 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
       if (!request.provider || !request.model || request.provider !== message.provider || request.model !== message.model) request.data.correlation = "unknown-model";
       lastAssistant = bindAssistant(request, message);
       bindResponse(request, message.responseId);
-      const outcome = ["stop", "length", "toolUse"].includes(String(message.stopReason)) ? "assistant" : message.stopReason === "error" ? "failed" : message.stopReason === "aborted" ? "aborted" : "unknown-assistant-outcome";
+      const outcome = isStringMember(["stop", "length", "toolUse"], message.stopReason)
+        ? "assistant"
+        : message.stopReason === "error"
+          ? "failed"
+          : message.stopReason === "aborted"
+            ? "aborted"
+            : "unknown-assistant-outcome";
       finish(ctx, outcome, usage(message.usage, "cacheRead", "cacheWrite"));
     });
   }

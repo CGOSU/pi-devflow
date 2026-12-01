@@ -21,7 +21,17 @@ function difference(before: SegmentView, after: SegmentView) {
     if (!valid(before.fingerprints[i]) || !valid(after.fingerprints[i])) return undefined;
     if (before.fingerprints[i] !== after.fingerprints[i]) return i;
   }
-  if (before.count !== after.count && before.state === "complete" && after.state === "complete") return Math.min(before.count!, after.count!);
+  const beforeCount = before.count,
+    afterCount = after.count;
+  if (
+    before.state === "complete" &&
+    after.state === "complete" &&
+    beforeCount !== undefined &&
+    afterCount !== undefined &&
+    beforeCount !== afterCount
+  ) {
+    return Math.min(beforeCount, afterCount);
+  }
   return undefined;
 }
 function compare(before: string | undefined, after: string) {
@@ -38,23 +48,37 @@ export function createCacheDiagnosticComparison(fingerprint: Fingerprint) {
     observe(identity: string, model: string | undefined, values: Record<string, unknown>, overlapping: boolean) {
       const fingerprints = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, fingerprint(value)]));
       const system = segments(values.system, fingerprint), context = segments(values.context, fingerprint);
-      const comparable = !overlapping && previous?.identity === identity;
+      const baseline = !overlapping && previous?.identity === identity ? previous : undefined;
       const result: Record<string, unknown> = {
-        comparisonScope: "same-runtime-only", comparisonState: overlapping ? "unknown-overlap" : comparable ? "comparable" : "unknown-no-baseline",
-        modelChange: !comparable ? "unknown-no-baseline" : !previous!.model || !model ? "unknown-missing" : previous!.model === model ? "same" : "changed",
+        comparisonScope: "same-runtime-only",
+        comparisonState: overlapping
+          ? "unknown-overlap"
+          : baseline
+            ? "comparable"
+            : "unknown-no-baseline",
+        modelChange: !baseline
+          ? "unknown-no-baseline"
+          : !baseline.model || !model
+            ? "unknown-missing"
+            : baseline.model === model
+              ? "same"
+              : "changed",
       };
       for (const [key, value] of Object.entries(fingerprints)) {
         result[key + "Fingerprint"] = value;
-        result[key + "Change"] = overlapping ? "unknown-overlap" : compare(comparable ? previous!.fingerprints[key] : undefined, value);
+        result[key + "Change"] = overlapping
+          ? "unknown-overlap"
+          : compare(baseline?.fingerprints[key], value);
       }
       for (const [key, view] of [["system", system], ["context", context]] as const) {
         result[key + "SegmentsState"] = view.state;
         result[key + "SegmentsObserved"] = view.fingerprints.length;
         result[key + "SegmentsCount"] = view.count;
-        const first = comparable ? difference(previous![key], view) : undefined;
+        const previousView = baseline?.[key];
+        const first = previousView ? difference(previousView, view) : undefined;
         if (first !== undefined) { result[key + "FirstChange"] = first; result[key + "Change"] = "changed"; }
-        result[key + "PrefixChange"] = !comparable ? "unknown-no-baseline" : view.kind !== previous![key].kind ? "unknown-shape" : first !== undefined ? "changed"
-          : view.state === "complete" && previous![key].state === "complete" ? "same" : "unknown-partial";
+        result[key + "PrefixChange"] = !previousView ? "unknown-no-baseline" : view.kind !== previousView.kind ? "unknown-shape" : first !== undefined ? "changed"
+          : view.state === "complete" && previousView.state === "complete" ? "same" : "unknown-partial";
       }
       // Never allow a request involved in overlap to become the next baseline.
       previous = overlapping ? undefined : { identity, model, fingerprints, system, context };

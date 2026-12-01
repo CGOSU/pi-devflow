@@ -17,9 +17,11 @@ export type AutoModelConfig = {
   maxThinkingLevel: ThinkingLevel;
 };
 
-export type ResolvedRoleConfig = {
-  modelStrategy?: "roles" | "auto";
-  autoModel?: AutoModelConfig;
+export type ResolvedModelStrategy =
+  | { modelStrategy: "auto"; autoModel: AutoModelConfig }
+  | { modelStrategy?: "roles"; autoModel?: AutoModelConfig };
+
+export type ResolvedRoleConfig = ResolvedModelStrategy & {
   schemaVersion: number;
   /** Legacy restrictive settings need explicit user activation before automation. */
   requiresAutomaticMigration?: true;

@@ -60,8 +60,9 @@ export function pausedContextView(
       } as ContextMessage,
     ],
   });
+  if (!workflowState) return fail("ROLE_CONTEXT_VIEW_PAUSED_BOUNDARY_UNAVAILABLE", "暂停恢复状态或 branch 边界不可读取");
+  const workflow = workflowState;
   try {
-    const workflow = state.workflowState!;
     const sessionId = ctx.sessionManager.getSessionId();
     if (workflow.sessionId !== sessionId) return fail("ROLE_CONTEXT_VIEW_SESSION_MISMATCH", "暂停工作流属于其他 session");
     if (state.workflowRestoreError || state.roleRecoveryPersistenceFailed) {

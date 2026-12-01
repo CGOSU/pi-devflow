@@ -75,7 +75,8 @@ export function requestWorkflowReplan(
   }
   if (convertGoal) {
     const result = cloneState(state, now);
-    const pending = result.pendingRevision!;
+    const pending = result.pendingRevision;
+    if (!pending) throw new Error("目标插入缺少有效 revision");
     const revision = result.revisions.find(revision => revision.revisionId === pending.revisionId && revision.status === "requested");
     if (!revision) throw new Error("目标插入缺少有效 revision");
     pending.kind = "replan"; revision.kind = "replan";

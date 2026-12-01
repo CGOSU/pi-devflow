@@ -132,6 +132,20 @@ test("任务与重规划事件校验每个身份字段，旧回调不能推进�
   }
 });
 
+test("活跃任务缺少交接记录时不派发，迟到事件也不能重新授权", () => {
+  const prepared = preparedTask();
+  const identity = workflowHandoffIdentity(prepared);
+  const current = { ...prepared, handoff: undefined };
+  assert.equal(selectWorkflowScheduleEffect(current), undefined);
+  const result = transitionWorkflowDispatch(
+    current,
+    { type: "task-dispatch-requested", identity },
+    103,
+  );
+  assert.equal(result.state, current);
+  assert.deepEqual(result.effects, []);
+});
+
 test("调度决策按依赖推进，暂停、终态、压缩和已派发阶段不产生执行动作", () => {
   const initial = preparedTask();
   assert.deepEqual(selectWorkflowScheduleEffect(initial), { kind: "dispatch-task", taskId: "first" });

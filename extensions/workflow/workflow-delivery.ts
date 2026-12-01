@@ -16,16 +16,30 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
   };
   let receipt: Receipt | undefined;
   const clear = () => { receipt = undefined; };
-  function scope(ctx: ExtensionContext): string | undefined {
+  function completionScope(ctx: ExtensionContext) {
     const workflow = state.workflowState;
-    if (!workflow || workflow.status !== "completed"
-      || state.runtimeDisposed || workflow.sessionId !== ctx.sessionManager.getSessionId()) return;
-    return JSON.stringify([workflow.sessionId, workflow.workflowId, workflow.planVersion, workflow.recoveryGeneration,
-      state.roleContextGeneration, state.roleTransitionGeneration, state.activeRole ?? null,
-      state.roleRecoveryPending, state.roleRecoveryPersistenceFailed]);
+    if (
+      !workflow ||
+      workflow.status !== "completed" ||
+      state.runtimeDisposed ||
+      workflow.sessionId !== ctx.sessionManager.getSessionId()
+    )
+      return;
+    const key = JSON.stringify([
+      workflow.sessionId,
+      workflow.workflowId,
+      workflow.planVersion,
+      workflow.recoveryGeneration,
+      state.roleContextGeneration,
+      state.roleTransitionGeneration,
+      state.activeRole ?? null,
+      state.roleRecoveryPending,
+      state.roleRecoveryPersistenceFailed,
+    ]);
+    return { key, workflow };
   }
   function current(ctx: ExtensionContext) {
-    if (receipt && receipt.scope !== scope(ctx)) clear();
+    if (receipt && receipt.scope !== completionScope(ctx)?.key) clear();
     return receipt;
   }
   function trace(ctx: ExtensionContext, event: string) {
@@ -34,15 +48,22 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
   }
   function prepare(toolCallId: string): void {
     const ctx = state.currentContext;
-    const key = ctx && toolCallId.trim() ? scope(ctx) : undefined;
-    if (!key || receipt?.scope === key) return;
-    const workflow = state.workflowState!;
-    const view = createWorkflowCompletionView(workflow);
+    if (!ctx || !toolCallId.trim()) return;
+    const scope = completionScope(ctx);
+    if (!scope || receipt?.scope === scope.key) return;
+    const view = createWorkflowCompletionView(scope.workflow);
     receipt = {
-      scope: key, toolCallId, report: formatWorkflowCompletionSummaryText(view), basis: formatWorkflowCompletionText(view),
-      timingLines: formatWorkflowCompletionTimingLines(view), timingDelivered: false,
-      delivered: false, blocked: false, fallbackAttempted: false };
-    trace(ctx!, "prepared");
+      scope: scope.key,
+      toolCallId,
+      report: formatWorkflowCompletionSummaryText(view),
+      basis: formatWorkflowCompletionText(view),
+      timingLines: formatWorkflowCompletionTimingLines(view),
+      timingDelivered: false,
+      delivered: false,
+      blocked: false,
+      fallbackAttempted: false,
+    };
+    trace(ctx, "prepared");
   }
 
   pi.on("context_with_system", (event, ctx) => {

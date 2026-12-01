@@ -178,12 +178,31 @@ for (const [value, state] of [["0", "invalid-type"], [NaN, "invalid-format"], [-
   });
 }
 
-test("raw failure, HTTP error, abort and missing assistant never become confirmed zero or positive", async () => {
-  for (const kind of ["failed", "http", "aborted", "missing-assistant", "raw-failed"]) await withDiagnostics(async ({ start, response, end, emit, cacheRows }) => {
+test("failed, aborted or unverified requests never become confirmed cache hits", async () => {
+  const cases = [
+    "failed",
+    "http",
+    "aborted",
+    "missing-assistant",
+    "invalid-message",
+    "missing-identity",
+    "invalid-stop",
+    "raw-failed",
+  ];
+  for (const kind of cases) await withDiagnostics(async ({ start, response, end, emit, cacheRows }) => {
     await start(); await response("id", { input_tokens_details: { cached_tokens: 25 } }, kind === "raw-failed" ? "response.failed" : "response.done");
     if (kind === "http") await emit("after_provider_response", { status: 503 });
-    if (kind === "missing-assistant") await emit("agent_settled", { aborted: false });
-    else await end({ responseId: "id", stopReason: kind === "failed" ? "error" : kind === "aborted" ? "aborted" : "stop" });
+    if (kind === "missing-assistant" || kind === "invalid-message") {
+      if (kind === "invalid-message") {
+        await emit("message_start", { message: null });
+        await emit("message_end", { message: null });
+      }
+      await emit("agent_settled", { aborted: false });
+    } else {
+      const stopReason = kind === "failed" ? "error" : kind === "aborted" ? "aborted" : kind === "invalid-stop" ? ["stop"] : "stop";
+      const identity = kind === "missing-identity" ? { timestamp: undefined } : {};
+      await end({ responseId: "id", stopReason, ...identity });
+    }
     const [row] = await cacheRows();
     assert.equal(row.cacheConclusion, "unknown", kind);
     assert.equal(row.readComparison, "unknown", kind);

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isRecord, isStringMember, recordOrEmpty } from "../../src/value-guards.ts";
 import { isGlobalDiagnosticEvent } from "./global-diagnostics.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExtensionRuntimeState } from "../runtime-state.ts";
@@ -89,9 +90,9 @@ export function createHandoffDiagnostics(pi: ExtensionAPI, state: ExtensionRunti
     const suspicion = progress?.status === "suspected-loop" ? progress.suspicion : undefined;
     const workflow = suspicion ? state.workflowState : undefined;
     const loop = suspicion && workflow && ["running", "replanning"].includes(workflow.status) ? JSON.stringify([ctx.cwd, ctx.sessionManager.getSessionId(), workflow.workflowId, suspicion.kind, progress?.lastVerifiedProgress?.taskId]) : undefined;
-    if (loop && loop !== lastLoop) {
+    if (loop && loop !== lastLoop && suspicion && workflow) {
       const codes = { "repeated-state": "WORKFLOW_REPEATED_STATE", "repeated-revision": "WORKFLOW_REPEATED_REVISION", "state-cycle": "WORKFLOW_STATE_CYCLE" };
-      blackbox.observe(ctx, "workflow.suspected_loop", { code: codes[suspicion!.kind], workflowId: workflow!.workflowId, suspicionKind: suspicion!.kind, windowSize: progress?.windowSize, historyLimit: progress?.historyLimit });
+      blackbox.observe(ctx, "workflow.suspected_loop", { code: codes[suspicion.kind], workflowId: workflow.workflowId, suspicionKind: suspicion.kind, windowSize: progress?.windowSize, historyLimit: progress?.historyLimit });
     }
     lastLoop = loop;
   }
@@ -219,24 +220,26 @@ export function createHandoffDiagnostics(pi: ExtensionAPI, state: ExtensionRunti
     }
   });
   pi.on("message_start", (event, ctx) => {
-    const message = event.message as unknown as Record<string, unknown>;
+    const message: unknown = event.message;
+    if (!isRecord(message)) return;
     cache.assistantStart(ctx, message);
     if (message.role === "custom" && typeof message.customType === "string" && message.customType.startsWith("pi-init-")) {
       trace(ctx, "handoff.message_consumed", { customType: message.customType, ...routingFields(message.details) });
     }
   });
   pi.on("message_end", async (event, ctx) => {
-    const message = event.message as unknown as Record<string, unknown>;
-    if (message.role !== "assistant") return;
+    const message: unknown = event.message;
+    if (!isRecord(message) || message.role !== "assistant") return;
     cache.assistant(ctx, message);
     try {
-      const usage = message.usage && typeof message.usage === "object" ? message.usage as Record<string, unknown> : {};
+      const usage = recordOrEmpty(message.usage);
       const tokens: Record<string, number> = {};
       for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"]) {
-        if (typeof usage[key] === "number" && Number.isFinite(usage[key]) && usage[key] >= 0) tokens[key] = usage[key];
+        const count = usage[key];
+        if (typeof count === "number" && Number.isFinite(count) && count >= 0) tokens[key] = count;
       }
       trace(ctx, "assistant.result", { ...providerFields(ctx),
-        stopReason: ["stop", "length", "toolUse", "error", "aborted"].includes(String(message.stopReason)) ? message.stopReason : undefined,
+        stopReason: isStringMember(["stop", "length", "toolUse", "error", "aborted"], message.stopReason) ? message.stopReason : undefined,
         errorHash: enabled ? fingerprint(message.errorMessage) : undefined,
         errorCodeHint: providerErrorHint(message.errorMessage),
         durationMs: typeof message.durationMs === "number" && Number.isFinite(message.durationMs) && message.durationMs >= 0 ? message.durationMs : undefined,

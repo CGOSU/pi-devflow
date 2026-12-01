@@ -25,15 +25,15 @@ type RepetitionAssessment =
 // This is a conservative lexical heuristic, not JavaScript validation or a security parser.
 function advanceLexicalFrames(line: string, frames: LexicalFrame[]): "tracked" | "ambiguous-slash" {
   for (let i = 0; i < line.length; i++) {
-    const frame = frames.at(-1)!;
+    const frame = frames.at(-1);
     const char = line[i];
     const next = line[i + 1];
-    if (frame.kind === "comment") {
+    if (frame?.kind === "comment") {
       if (char === "*" && next === "/") { frames.pop(); i++; }
-    } else if (frame.kind === "string") {
+    } else if (frame?.kind === "string") {
       if (char === "\\") i++;
       else if (char === frame.quote) frames.pop();
-    } else if (frame.kind === "template") {
+    } else if (frame?.kind === "template") {
       if (char === "\\") i++;
       else if (char === "`") frames.pop();
       else if (char === "$" && next === "{") { frames.push({ kind: "code", braces: 1 }); i++; }
@@ -45,15 +45,16 @@ function advanceLexicalFrames(line: string, frames: LexicalFrame[]): "tracked" |
       else if (char === "/") return "ambiguous-slash";
       else if (char === "'" || char === '"') frames.push({ kind: "string", quote: char });
       else if (char === "`") frames.push({ kind: "template" });
-      else if (frames.length > 1 && char === "{") frame.braces++;
-      else if (frames.length > 1 && char === "}" && --frame.braces === 0) frames.pop();
+      else if (frame?.kind === "code" && char === "{") frame.braces++;
+      else if (frame?.kind === "code" && char === "}" && --frame.braces === 0) frames.pop();
     }
   }
   return "tracked";
 }
 
 export function assessCodemodeRepetition(source: string): RepetitionAssessment {
-  const frames: LexicalFrame[] = [{ kind: "code", braces: 0 }];
+  // An empty stack is top-level code; code frames only track template interpolations.
+  const frames: LexicalFrame[] = [];
   let nonemptyLines = 0;
   let repeatedLines = 0;
   let run = 0;
@@ -61,7 +62,7 @@ export function assessCodemodeRepetition(source: string): RepetitionAssessment {
   for (const line of source.split(/\r\n|[\n\r\u2028\u2029]/)) {
     const trimmed = line.trim();
     if (trimmed) nonemptyLines++;
-    const repeated = frames.length === 1 && BLANK_OUTPUT_LINE.test(trimmed);
+    const repeated = frames.length === 0 && BLANK_OUTPUT_LINE.test(trimmed);
     if (advanceLexicalFrames(line, frames) === "ambiguous-slash") return { ok: true };
     if (repeated) {
       repeatedLines++;

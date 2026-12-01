@@ -66,15 +66,24 @@ function semanticState(workflow: WorkflowState): SemanticState {
   };
 }
 
-function taskHasVerifiedCompletion(task: WorkflowTask | undefined): task is WorkflowTask {
-  return Boolean(task && task.status === "completed" && !task.outcomeUnknown
-    && task.completionSummary?.trim()
-    && hasCurrentWorkflowVerification(task.verification));
+function verifiedCompletionSummary(task: WorkflowTask | undefined) {
+  if (
+    task?.status === "completed" &&
+    !task.outcomeUnknown &&
+    hasCurrentWorkflowVerification(task.verification)
+  ) {
+    return task.completionSummary?.trim();
+  }
 }
 
 function verifiedCompletion(previous: WorkflowState, next: WorkflowState) {
-  const previousTasks = new Map(previous.tasks.map(task => [task.id, task]));
-  return next.tasks.find(task => taskHasVerifiedCompletion(task) && !taskHasVerifiedCompletion(previousTasks.get(task.id)));
+  const previousTasks = new Map(previous.tasks.map((task) => [task.id, task]));
+  for (const task of next.tasks) {
+    const summary = verifiedCompletionSummary(task);
+    if (summary && !verifiedCompletionSummary(previousTasks.get(task.id))) {
+      return { kind: "task-completion" as const, taskId: task.id, summary };
+    }
+  }
 }
 
 function revisionObservation(workflow: WorkflowState): RevisionObservation | undefined {
@@ -156,10 +165,7 @@ export function createWorkflowProgressTracker(historyLimit = DEFAULT_HISTORY_LIM
       scope = currentScope;
     }
 
-    const completed = previousWorkflow ? verifiedCompletion(previousWorkflow, workflow) : undefined;
-    const progress = completed
-      ? { kind: "task-completion" as const, taskId: completed.id, summary: completed.completionSummary!.trim() }
-      : undefined;
+    const progress = previousWorkflow ? verifiedCompletion(previousWorkflow, workflow) : undefined;
     if (progress) {
       lastVerifiedProgress = progress;
       snapshots = [];
@@ -221,8 +227,9 @@ export function createWorkflowProgressTracker(historyLimit = DEFAULT_HISTORY_LIM
 
       const previousSnapshot = snapshots.at(-1);
       if (!previousSnapshot || previousSnapshot.key !== key) {
-        if (!suspicion && snapshots.length >= 2 && snapshots.at(-2)?.key === key) {
-          const cycle = [snapshots.at(-2)!.label, previousSnapshot!.label, label];
+        const priorSnapshot = snapshots.at(-2);
+        if (!suspicion && previousSnapshot && priorSnapshot?.key === key) {
+          const cycle = [priorSnapshot.label, previousSnapshot.label, label];
           suspicion = {
             kind: "state-cycle",
             summary: "检测到工作流语义状态 A→B→A 往返；这是疑似循环，不证明任务无法收敛。",

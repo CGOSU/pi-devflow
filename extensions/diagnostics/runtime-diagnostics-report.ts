@@ -21,6 +21,9 @@ export function isHealthySample(row: Data) {
   return row.outcome === "normal-stop" && row.aborted === false && row.incomplete === false && row.issueOccurrences === 0
     && !(typeof row.dropped === "number" && row.dropped > 0) && !(typeof row.overflow === "number" && row.overflow > 0) && row.profileChanged !== true && row.degraded !== true;
 }
+function observedRatio(before: number | undefined, after: number | undefined) {
+  return before !== undefined && before > 0 && after !== undefined ? after / before : undefined;
+}
 export function analyzeRuntimeSamples(records: Data[]) {
   const rounds = new Map<string, Data>();
   for (const row of records) {
@@ -53,13 +56,21 @@ export function analyzeRuntimeSamples(records: Data[]) {
   const comparisons: { profile: RuntimeProfile; beforeVersion: string; afterVersion: string; beforeSamples: number; afterSamples: number; durationRatio?: number; tokenRatio?: number }[] = [];
   for (const values of profiles.values()) {
     const ordered = values.sort((a, b) => a.lastSeen - b.lastSeen || a.version.localeCompare(b.version));
-    if (ordered.length < 2) continue;
-    const before = ordered.at(-2)!;
-    const after = ordered.at(-1)!;
-    if (before.lastSeen === after.lastSeen) continue;
-    comparisons.push({ profile: after.profile!, beforeVersion: before.version, afterVersion: after.version, beforeSamples: before.duration.count, afterSamples: after.duration.count,
-      durationRatio: before.duration.p50! > 0 ? after.duration.p50! / before.duration.p50! : undefined,
-      tokenRatio: before.tokens.count >= 8 && after.tokens.count >= 8 && before.tokens.p50! > 0 ? after.tokens.p50! / before.tokens.p50! : undefined });
+    const before = ordered.at(-2);
+    const after = ordered.at(-1);
+    if (!before || !after?.profile || before.lastSeen === after.lastSeen) continue;
+    comparisons.push({
+      profile: after.profile,
+      beforeVersion: before.version,
+      afterVersion: after.version,
+      beforeSamples: before.duration.count,
+      afterSamples: after.duration.count,
+      durationRatio: observedRatio(before.duration.p50, after.duration.p50),
+      tokenRatio:
+        before.tokens.count >= 8 && after.tokens.count >= 8
+          ? observedRatio(before.tokens.p50, after.tokens.p50)
+          : undefined,
+    });
   }
   return { rounds: rounds.size, unknown: [...rounds.values()].filter(row => !["normal-stop", "error", "aborted"].includes(String(row.outcome))).length, normalStops: [...rounds.values()].filter(row => row.outcome === "normal-stop" && row.aborted === false).length, aborted: [...rounds.values()].filter(row => row.aborted === true).length, groups: summaries, comparisons };
 }
@@ -69,7 +80,24 @@ export function formatRuntimeSamples(records: Data[]) {
   const lines = ["回合统计：" + result.rounds + "；正常结束观察：" + result.normalStops + "；结束未知：" + result.unknown + "；用户中止：" + result.aborted + "（不计作故障）"];
   for (const group of result.groups.slice(-8)) {
     const label = group.profile ? [group.profile.provider, group.profile.model, group.profile.role, group.profile.thinkingLevel].join("/") : "配置未知";
-    lines.push(group.version + " · " + label + "：可用样本 n=" + group.duration.count + (group.duration.count ? "，p50=" + Math.round(group.duration.p50!) + "ms，p95=" + Math.round(group.duration.p95!) + "ms" : "，耗时未知") + "；totalTokens 样本 n=" + group.tokens.count + (group.tokens.count ? "，p50=" + Math.round(group.tokens.p50!) : "，未知"));
+    const { count, p50, p95 } = group.duration;
+    const duration =
+      p50 !== undefined && p95 !== undefined
+        ? "，p50=" + Math.round(p50) + "ms，p95=" + Math.round(p95) + "ms"
+        : "，耗时未知";
+    const tokens =
+      group.tokens.p50 !== undefined ? "，p50=" + Math.round(group.tokens.p50) : "，未知";
+    lines.push(
+      group.version +
+        " · " +
+        label +
+        "：可用样本 n=" +
+        count +
+        duration +
+        "；totalTokens 样本 n=" +
+        group.tokens.count +
+        tokens,
+    );
   }
   for (const comparison of result.comparisons.slice(-4)) lines.push("版本观察 " + comparison.beforeVersion + " → " + comparison.afterVersion + "（" + [comparison.profile.provider, comparison.profile.model, comparison.profile.role, comparison.profile.thinkingLevel].join("/") + "，n=" + comparison.beforeSamples + "/" + comparison.afterSamples + "）：耗时 p50 比值=" + (comparison.durationRatio?.toFixed(2) ?? "未知") + "；token p50 比值=" + (comparison.tokenRatio?.toFixed(2) ?? "未知"));
   if (!result.comparisons.length) lines.push("版本对照样本不足或配置不可比（每版本同配置至少 8 个完整无异常回合）。");
@@ -181,8 +209,8 @@ export function formatToolFailureChains(records: Data[]) {
     chains++;
     const pending = [key];
     while (pending.length) {
-      const next = pending.pop()!;
-      if (seen.has(next)) continue;
+      const next = pending.pop();
+      if (next === undefined || seen.has(next)) continue;
       seen.add(next);
       for (const neighbor of links.get(next) ?? []) if (!seen.has(neighbor)) pending.push(neighbor);
     }

@@ -49,6 +49,25 @@ test("同一文件无修改重复读取到阈值时追加一次软提示，第�
   assert.deepEqual(hinted, [NO_EDIT_READ_THRESHOLD + 1, NO_EDIT_READ_THRESHOLD * 2]);
 });
 
+test("过期或未关联的读取结果不会消耗提示额度", async () => {
+  const f = fixture();
+  for (let i = 1; i < NO_EDIT_READ_THRESHOLD; i++) await f.call("read", { path: "a.ts" });
+  for (let i = 0; i < 33; i++) {
+    await f.emit("tool_call", {
+      toolName: "read",
+      toolCallId: `pending-${i}`,
+      input: { path: "a.ts" },
+    });
+  }
+  assert.equal(
+    await f.emit("tool_result", { toolName: "read", toolCallId: "pending-0" }),
+    undefined,
+  );
+  assert.equal(await f.emit("tool_result", { toolName: "read" }), undefined);
+  const result = await f.emit("tool_result", { toolName: "read", toolCallId: "pending-32" });
+  assert.match(result?.content.at(-1)?.text, /NO_EDIT_PROGRESS/);
+});
+
 test("修改、新回合或外部输入会重置计数；不同文件分别计数", async () => {
   for (const resetBy of ["edit", "codemode-edit", "agent_start", "input"]) {
     const f = fixture();

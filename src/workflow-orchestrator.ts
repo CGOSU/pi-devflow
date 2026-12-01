@@ -48,14 +48,15 @@ export function selectWorkflowScheduleEffect(state: WorkflowState): WorkflowSche
     const next = getNextWorkflowTask(state);
     return next ? { kind: "start-task", taskId: next.id } : undefined;
   }
+  const handoff = state.handoff;
   const identity = workflowHandoffIdentity(state);
   const task = getWorkflowTask(state, state.currentTaskId);
-  if (!identity || identity.taskId !== state.currentTaskId || task?.status !== "in_progress"
+  if (!handoff || !identity || identity.taskId !== state.currentTaskId || task?.status !== "in_progress"
     || !sameWorkflowActionIdentity(workflowActionIdentity(state), identity)) return;
-  if (["prepared", "waiting-role", "compacting"].includes(state.handoff!.phase)) {
+  if (["prepared", "waiting-role", "compacting"].includes(handoff.phase)) {
     return { kind: "dispatch-task", taskId: task.id };
   }
-  if (state.handoff!.phase === "executing") return { kind: "nudge-task", taskId: task.id };
+  if (handoff.phase === "executing") return { kind: "nudge-task", taskId: task.id };
 }
 
 export function transitionWorkflowDispatch(
@@ -81,10 +82,11 @@ export function transitionWorkflowDispatch(
     next.continuation = { ...state.continuation, phase: event.type === "replan-queued" ? "queued" : "dispatching" };
     return { state: next, effects: event.type === "replan-dispatch-requested" ? [{ kind: "send-replan", identity: event.identity }] : [] };
   }
-  if (state.status !== "running" || state.currentTaskId !== event.identity.taskId
+  const handoff = state.handoff;
+  if (!handoff || state.status !== "running" || state.currentTaskId !== event.identity.taskId
     || getWorkflowTask(state, event.identity.taskId)?.status !== "in_progress"
     || !sameWorkflowHandoffIdentity(workflowHandoffIdentity(state), event.identity)) return unchanged;
-  const phase = state.handoff!.phase;
+  const phase = handoff.phase;
   if (event.type === "task-started") {
     if (!["dispatching", "queued"].includes(phase)) return unchanged;
     return { state: markWorkflowTaskStarted(state, event.identity.taskId, now), effects: [] };

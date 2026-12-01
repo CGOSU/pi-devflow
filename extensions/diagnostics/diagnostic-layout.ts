@@ -192,11 +192,11 @@ export async function findDiagnosticFiles(location: Location, root: string): Pro
   const directory = await optional(() => diagnosticDirectory(root, location.parts.slice(base.length)));
   if (!directory) return [];
   const files: DiagnosticFile[] = [];
-  async function add(name: string) {
-    const path = join(directory!, name);
+  const add = async (name: string) => {
+    const path = join(directory, name);
     const info = await diagnosticFileInfo(path, fs);
     if (info) files.push({ path, sessionKey: filenamePattern.exec(name)?.[1], rotated: name.endsWith(".1"), mtimeMs: info.mtimeMs, size: info.size });
-  }
+  };
   if (location.name) {
     await add(location.name + ".1");
     await add(location.name);

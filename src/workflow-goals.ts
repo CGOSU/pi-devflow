@@ -59,7 +59,8 @@ export function validateWorkflowGoalPlan(state: WorkflowState, input: unknown): 
 }
 
 export function createWorkflowGoalState(state: WorkflowState, input: unknown, now = Date.now()): WorkflowState {
-  if (state.status !== "replanning" || state.pendingRevision?.kind !== "goal" || state.currentTaskId || state.handoff) throw new Error("只允许在安全规划边界向队列插入目标");
+  const pendingRevision = state.pendingRevision;
+  if (state.status !== "replanning" || pendingRevision?.kind !== "goal" || state.currentTaskId || state.handoff) throw new Error("只允许在安全规划边界向队列插入目标");
   const plan = validateWorkflowGoalPlan(state, input);
   const retained = normalizeTaskIds((input as Record<string, unknown>).retainTaskIds, "目标插入 retainTaskIds");
   const pending = state.tasks.filter(task => task.status === "pending").map(task => task.id);
@@ -68,7 +69,7 @@ export function createWorkflowGoalState(state: WorkflowState, input: unknown, no
   delete next.stoppedAt;
   const id = "goal-" + randomUUID();
   const added = plan.tasks.map(task => ({ ...cloneTask(task), goalId: id, priority: task.priority ?? 0 }));
-  const revision = next.revisions.find(revision => revision.revisionId === state.pendingRevision!.revisionId);
+  const revision = next.revisions.find(revision => revision.revisionId === pendingRevision.revisionId);
   if (!revision || revision.status !== "requested") throw new Error("目标插入缺少有效 revision");
   revision.status = "applied"; revision.appliedAt = now;
   // Same compact record as a replan: the goal summary and constraints live in next.goals, added tasks in next.tasks.
@@ -76,7 +77,7 @@ export function createWorkflowGoalState(state: WorkflowState, input: unknown, no
   revision.previousTaskIds = state.tasks.map(task => task.id);
   revision.retainedTaskIds = retained;
   revision.addedTaskIds = added.map(task => task.id);
-  next.goals = [...(next.goals ?? []), { id, parentId: state.pendingRevision.goalParentId ?? state.workflowId, summary: plan.summary, constraints: plan.constraints, createdAt: now }];
+  next.goals = [...(next.goals ?? []), { id, parentId: pendingRevision.goalParentId ?? state.workflowId, summary: plan.summary, constraints: plan.constraints, createdAt: now }];
   next.tasks.push(...added);
   normalizeWorkflowGoals(next.goals, next.workflowId, next.tasks);
   next.planVersion += 1; next.recoveryGeneration += 1;

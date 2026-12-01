@@ -80,11 +80,22 @@ function fixture(cwd = process.cwd(), withAuto = true) {
 test("Auto config rejects distinct invalid inputs and retains legacy defaults and enabled-role boundaries", () => {
   assert.equal(parseAutoModel(null).code, "AUTO_MODEL_TYPE_INVALID");
   assert.equal(parseAutoModel({ ...fixed, provider: "" }).code, "AUTO_PROVIDER_MISSING");
+  assert.equal(
+    resolveRoleConfig({ modelStrategy: "auto", autoModel: { ...fixed, model: " " } }).code,
+    "AUTO_MODEL_MISSING",
+  );
   assert.equal(parseAutoModel({ ...fixed, initialThinkingLevel: "unknown" }).code, "AUTO_THINKING_LEVEL_INVALID");
+  assert.equal(parseAutoModel({ ...fixed, maxThinkingLevel: ["max"] }).code, "AUTO_THINKING_LEVEL_INVALID");
   assert.equal(parseAutoModel({ ...fixed, minThinkingLevel: "high" }).code, "AUTO_THINKING_RANGE_INVALID");
   assert.equal(validateAutoModelCapabilities(fixed, ["off"]).code, "AUTO_THINKING_UNSUPPORTED");
   assert.equal(resolveRoleConfig({ modelStrategy: "auto" }).code, "AUTO_MODEL_MISSING");
   assert.equal(resolveRoleConfig({ modelStrategy: "invalid" }).code, "MODEL_STRATEGY_INVALID");
+  const dormant = resolveRoleConfig({
+    modelStrategy: "roles",
+    autoModel: { ...fixed, provider: ` ${fixed.provider} `, model: ` ${fixed.model} ` },
+  });
+  assert.equal(dormant.ok, true);
+  assert.deepEqual(dormant.value.autoModel, fixed);
   const original = { schemaVersion: 2, mode: "confirm", roleModels, custom: { keep: true } };
   const merged = mergeRoleConfigData(original, { modelStrategy: "auto", autoModel: fixed });
   assert.deepEqual(merged.roleModels, roleModels);
@@ -807,6 +818,8 @@ test("Auto pre-applies fixed model before AgentSession.prompt validates missing 
     const host = {
       _isEmittingAgentSettled: false,
       _compactionAbortController: undefined,
+      _promptPreflightCount: 0,
+      _preparePrompt: AgentSession.prototype._preparePrompt,
       isStreaming: false,
       promptTemplates: [],
       _extensionRunner: f.runner,
@@ -839,6 +852,8 @@ test("Auto pre-applies fixed model before AgentSession.prompt validates missing 
   const brokenHost = {
     _isEmittingAgentSettled: false,
     _compactionAbortController: undefined,
+    _promptPreflightCount: 0,
+    _preparePrompt: AgentSession.prototype._preparePrompt,
     isStreaming: false,
     promptTemplates: [],
     _extensionRunner: broken.runner,

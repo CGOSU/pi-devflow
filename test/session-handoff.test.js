@@ -6,7 +6,7 @@ import { createWorkflowState, workflowMessageIdentity } from "./support/workflow
 import { withTempDirectory } from "./support/temp-directory.js";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { buildSessionHandoff, handoffBoundary, resolveHandoffSnapshot, SESSION_HANDOFF_MAX_BYTES } from "../src/session-handoff.ts";
+import { buildSessionHandoff, handoffBoundary, resolveHandoffSnapshot, workflowContentHash, SESSION_HANDOFF_MAX_BYTES } from "../src/session-handoff.ts";
 import { createTaskMemory } from "../src/task-memory.ts";
 import { TASK_MEMORY_ENTRY } from "../src/task-memory-protocol.ts";
 import { readFile } from "node:fs/promises";
@@ -92,6 +92,29 @@ test("handoff preserves valid historical checkpoints but refuses damaged current
       error => error.code === "TASK_MEMORY_SNAPSHOT_INVALID" && error.message.includes("memory.revision"));
     assert.deepEqual(latest(h), before);
     assert.equal(h.sentMessages.filter(entry => entry.message.customType === "pi-init-workflow-task").length, 1);
+    await emitExtensionEvent(h, "session_shutdown");
+  });
+});
+
+test("inline snapshots hash raw content and reject invalid historical evidence fields", async () => {
+  await withTempDirectory(async (cwd) => {
+    const h = await fixture(cwd);
+    const packet = buildSessionHandoff(latest(h), h.manager.getBranch());
+    packet.workflow.plan = {
+      constraints: packet.workflow.plan.constraints,
+      summary: packet.workflow.plan.summary,
+    };
+    delete packet.context.checkpoints;
+    const parsed = resolveHandoffSnapshot(packet, []);
+    assert.equal(parsed.workflowHash, workflowContentHash(packet.workflow));
+    assert.deepEqual(parsed.context.checkpoints, []);
+    packet.sources.push({
+      taskId: "first",
+      sourceSessionId: packet.workflow.sessionId,
+      sourceFile: "",
+      evidenceIds: "tool-result-id",
+    });
+    assert.throws(() => resolveHandoffSnapshot(packet, []), /交接快照验证来源无效/);
     await emitExtensionEvent(h, "session_shutdown");
   });
 });
@@ -674,6 +697,10 @@ test("corrupted incoming packets never activate or create another owner", async 
     h.context.newSession = options => replaceSession(h, options, { corruptPacket: true });
     await h.commands.get("pi-init").handler("workflow fresh", h.context);
     const target = h.target;
+    let replacements = 0;
+    target.context.newSession = async () => { replacements++; return { cancelled: false }; };
+    await target.commands.get("pi-init").handler("workflow fresh", target.context);
+    assert.equal(replacements, 0);
     assert.equal(latest(target).pauseReason, "session-handoff-imported");
     assert.equal(target.sentMessages.filter(e => e.message.customType === "pi-init-workflow-task").length, 0);
     assert.equal(latest(h).pauseReason, "session-transfer-pending");
@@ -710,6 +737,51 @@ test("an old source branch remains locked by the session-wide transfer intent", 
     await h.commands.get("pi-init").handler("workflow resume", h.context);
     assert.equal(latest(h).pauseReason, "session-transfer-pending");
     assert.equal(h.sentMessages.filter(e => e.message.customType === "pi-init-workflow-task").length, 1);
+    await emitExtensionEvent(h, "session_shutdown");
+  });
+});
+
+test("a damaged latest workflow intent cannot revive an older intent or unlock an old branch", async () => {
+  await withTempDirectory(async (cwd) => {
+    const h = await fixture(cwd);
+    h.context.newSession = async () => {
+      throw new Error("switch outcome unknown");
+    };
+    await h.commands.get("pi-init").handler("workflow fresh", h.context);
+    h.manager.appendCustomEntry("pi-init-session-handoff", {
+      ...latestOutgoing(h),
+      phase: "cancelled",
+      packetHash: 17,
+    });
+    let confirmations = 0;
+    let replacements = 0;
+    h.context.ui.confirm = async () => {
+      confirmations++;
+      return true;
+    };
+    h.context.newSession = async () => {
+      replacements++;
+      return { cancelled: false };
+    };
+    await h.commands.get("pi-init").handler("workflow fresh", h.context);
+    await h.commands.get("pi-init").handler("workflow resume", h.context);
+    assert.equal(latest(h).pauseReason, "session-transfer-pending");
+
+    // The oldest branch has no workflow state at all, but the source is still frozen.
+    h.branch.splice(1);
+    await emitExtensionEvent(h, "session_tree", { newLeafId: h.branch[0].id });
+    await h.commands.get("pi-init").handler("fresh", h.context);
+    assert.equal(confirmations, 0);
+    assert.equal(replacements, 0);
+    assert.match(h.notifications.at(-1).message, /冻结记录损坏/);
+    const lock = h.manager
+      .getEntries()
+      .findLast((e) => e.customType === "pi-init-session-handoff" && e.data.kind === "outgoing");
+    assert.equal(lock.data.packetHash, 17);
+    assert.equal(
+      h.sentMessages.filter((e) => e.message.customType === "pi-init-workflow-task").length,
+      1,
+    );
     await emitExtensionEvent(h, "session_shutdown");
   });
 });

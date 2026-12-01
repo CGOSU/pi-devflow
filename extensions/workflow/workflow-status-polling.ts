@@ -17,8 +17,7 @@ import { isAwaitingArchitectureReview } from "./workflow-action-policy.ts";
 
 type RepeatedReadStop = "task" | "review";
 type ObservationScope = { id: string; stop?: RepeatedReadStop };
-type PendingReadCall = { scope: string; tool: string; input: string; eligible: boolean; branchAnchor?: string };
-type PendingFailureCall = { scope: string; tool: string; input: string; editPath?: string; eligible: boolean; branchAnchor?: string };
+type PendingScopedCall = { scope: string; tool: string; input: string; editPath?: string; eligible: boolean; branchAnchor?: string };
 
 const WORKFLOW_REPEATED_READ_HINT = "WORKFLOW_REPEATED_READ：相同范围的只读观察连续重复，未发现新信息。请依据已有事实推进或说明阻塞；持续重复将请求暂停。";
 const REVIEW_REPEATED_READ_HINT = "WORKFLOW_REPEATED_READ：待审期间多次读取未获得新信息。请复用已有结果回答或等待用户审阅；继续重复将结束本轮，计划保持待审。";
@@ -31,8 +30,8 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
   const tracker = createWorkflowProgressTracker();
   const pendingStatusCalls = new Set<string>();
   const routingTools = new Set(["task_workflow", "switch_role", "session_handoff"]);
-  const pendingReads = new Map<string, PendingReadCall>();
-  const pendingFailures = new Map<string, PendingFailureCall>();
+  const pendingReads = new Map<string, PendingScopedCall>();
+  const pendingFailures = new Map<string, PendingScopedCall>();
   const nonReadInFlight = new Set<string>();
   let ambiguousActivity = false;
   let readScope: string | undefined;
@@ -62,9 +61,14 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
     if (call?.branchAnchor !== undefined && !hasBranchAnchor(ctx, call.branchAnchor)) clear();
     return call;
   }
-  function stagePendingCall<T extends { eligible: boolean }>(
-    map: Map<string, T>, toolCallId: string, input: string | undefined,
-    entry: Omit<T, "eligible">, eligibleWhenNoOverlap: boolean, resetStreak: () => void, clear: () => void,
+  function stagePendingCall(
+    map: Map<string, PendingScopedCall>,
+    toolCallId: string,
+    input: string | undefined,
+    entry: Omit<PendingScopedCall, "eligible" | "input">,
+    eligibleWhenNoOverlap: boolean,
+    resetStreak: () => void,
+    clear: () => void,
   ) {
     // Concurrent observations are ambiguous: never count them toward a pause or hint.
     const overlap = map.size > 0;
@@ -72,7 +76,13 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
       resetStreak();
       for (const call of map.values()) call.eligible = false;
     }
-    if (input) trackBoundedCall(map, toolCallId, { ...entry, eligible: !overlap && eligibleWhenNoOverlap } as T, clear);
+    if (input)
+      trackBoundedCall(
+        map,
+        toolCallId,
+        { ...entry, input, eligible: !overlap && eligibleWhenNoOverlap },
+        clear,
+      );
   }
   function isEligibleScopedCall<T extends { eligible: boolean; scope: string; tool: string; branchAnchor?: string }>(
     call: T | undefined, currentScope: ObservationScope | undefined, toolName: string, ctx: ExtensionContext,
@@ -133,7 +143,7 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
         ? fingerprint([resolve(ctx.cwd, path), typeof offset === "number" ? Math.max(1, offset) : 1])
         : fingerprint(event.input);
       stagePendingCall(pendingReads, event.toolCallId, input,
-        { scope: currentScope.id, tool: event.toolName, input: input!, branchAnchor: ctx.sessionManager.getBranch().at(-1)?.id },
+        { scope: currentScope.id, tool: event.toolName, branchAnchor: ctx.sessionManager.getBranch().at(-1)?.id },
         !ambiguousActivity && nonReadInFlight.size === 0,
         () => { previousRead = undefined; repeats = 0; paused = false; }, clearReads);
     } else if (event.toolName !== "task_workflow" && !event.parentToolCallId) clearReads();
@@ -145,7 +155,7 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
           : undefined;
         const editPath = typeof rawPath === "string" && rawPath.trim() ? rawPath.trim() : undefined;
         stagePendingCall(pendingFailures, event.toolCallId, input,
-          { scope: currentScope.id, tool: event.toolName, input: input!, ...(editPath ? { editPath } : {}), branchAnchor: ctx.sessionManager.getBranch().at(-1)?.id },
+          { scope: currentScope.id, tool: event.toolName, ...(editPath ? { editPath } : {}), branchAnchor: ctx.sessionManager.getBranch().at(-1)?.id },
           true,
           () => { previousFailure = undefined; failureRepeats = 0; failureHinted = false; }, clearFailures);
       } else {
@@ -154,7 +164,10 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
     }
     if (event.toolName !== "task_workflow" || event.input?.action !== "status" || !event.toolCallId) return;
     pendingStatusCalls.add(event.toolCallId);
-    while (pendingStatusCalls.size > 32) pendingStatusCalls.delete(pendingStatusCalls.values().next().value!);
+    if (pendingStatusCalls.size > 32) {
+      const oldest = pendingStatusCalls.values().next();
+      if (!oldest.done) pendingStatusCalls.delete(oldest.value);
+    }
   });
   pi.on("tool_result", async (event, ctx) => {
     const currentScope = syncScope(ctx);
@@ -192,7 +205,7 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
     } else if (event.toolName !== "task_workflow" && !event.parentToolCallId) clearReads();
     if (!routingTools.has(event.toolName) && Boolean(event.toolName) && !event.parentToolCallId) {
       if (!event.isError) clearFailures();
-      else if (isEligibleScopedCall(failureCall, currentScope, event.toolName, ctx)
+      else if (currentScope && isEligibleScopedCall(failureCall, currentScope, event.toolName, ctx)
         && ((Array.isArray(event.content) && event.content.length > 0) || event.details !== undefined)) {
         const output = fingerprint([event.content, event.details]);
         const targetHash = (failureCall.editPath && fingerprint(failureCall.editPath)) || failureCall.input;
@@ -210,7 +223,7 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
             state.traceHandoff?.(ctx, "workflow.suspected_loop", {
               code: "WORKFLOW_REPEATED_TOOL_ERROR",
               toolName: failureCall.tool,
-              scopeHash: currentScope!.id,
+              scopeHash: currentScope.id,
               inputHash: targetHash,
               outputHash: output,
               repeats: failureRepeats,
@@ -292,7 +305,7 @@ export function createWorkflowStatusPollingGuard(pi: ExtensionAPI, state: Runtim
   return { observe };
 }
 export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeStateView) {
-  const counts = new Map<string, { count: number; calls: Set<string> }>();
+  const counts = new Map<string | undefined, { count: number; calls: Set<string> }>();
   let scope: string | undefined;
   function reset() { counts.clear(); scope = undefined; }
   function observe(event: { toolName: string; toolCallId: string; action?: unknown; role?: unknown; code: string }, ctx: ExtensionContext) {
@@ -311,12 +324,15 @@ export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeSta
     });
     if (scope !== identity) { reset(); scope = identity; }
     if (!workflow || (!task && !reviewOnly) || !["running", "replanning", "paused"].includes(workflow.status)) return { stop: false as const };
-    // During review, changing tools cannot get past the same execution gate.
-    const key = reviewOnly ? event.code : fingerprint([event.toolName, event.action, event.role, event.code])!;
+    // Review rejections share the gate code; unhashable inputs share a separate bucket.
+    const key = reviewOnly ? event.code : fingerprint([event.toolName, event.action, event.role, event.code]);
     const entry = counts.get(key) ?? { count: 0, calls: new Set<string>() };
     if (!entry.calls.has(event.toolCallId)) { entry.count++; if (entry.calls.size < 32) entry.calls.add(event.toolCallId); }
     counts.set(key, entry);
-    if (counts.size > 32) counts.delete(counts.keys().next().value!);
+    if (counts.size > 32) {
+      const oldest = counts.keys().next();
+      if (!oldest.done) counts.delete(oldest.value);
+    }
     return { stop: entry.count >= 3, firstStop: entry.count === 3, reviewOnly, code: "WORKFLOW_REJECTION_NO_PROGRESS" as const };
   }
   onLifecycleReset(pi, reset, { externalInput: true });

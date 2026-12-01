@@ -64,7 +64,8 @@ export function createWorkflowDispatch(
 ) {
   let localScheduleInFlight = false;
   function currentHandoff(expected: WorkflowHandoffIdentity) {
-    return sameWorkflowHandoffIdentity(workflowHandoffIdentity(state.workflowState), expected);
+    const current = state.workflowState;
+    return current && sameWorkflowHandoffIdentity(workflowHandoffIdentity(current), expected) ? current : undefined;
   }
 
   async function scheduleWorkflowReplan(ctx: ExtensionContext) {
@@ -225,9 +226,10 @@ export function createWorkflowDispatch(
         deps.store.persistWorkflowState(setWorkflowHandoffPhase(before, "waiting-role"), ctx);
       }
       const selection = await deps.roleRuntime.automaticRole(task.role, ctx);
-      if (state.userStopRequested || !currentHandoff(identity)) return;
+      const current = currentHandoff(identity);
+      if (state.userStopRequested || !current) return;
       if (selection.result.role !== task.role) {
-        const paused = blockWorkflowTask(state.workflowState!, {
+        const paused = blockWorkflowTask(current, {
           taskId,
           reason: `角色模式选择了 ${selection.result.role}，而任务要求 ${task.role}`,
         });
@@ -239,8 +241,8 @@ export function createWorkflowDispatch(
       deps.messages.sendWorkflowTaskMessage(ctx, taskId, undefined, identity);
       deps.report.updateWorkflowStatus(ctx);
     } catch (error) {
-      const current = state.workflowState;
-      if (!current || !currentHandoff(identity)) return;
+      const current = currentHandoff(identity);
+      if (!current) return;
       const paused = blockWorkflowTask(current, {
         taskId,
         reason: `无法切换到 ${task.role}：${textOf(error)}`,
@@ -299,9 +301,9 @@ export function createWorkflowDispatch(
         const settlement = deps.toolsSettled?.(ctx);
         if (!settlement?.ok) {
           const paused = markWorkflowTaskOutcomeUnknown(current, {
-            taskId: current.currentTaskId!, reason: settlement?.message ?? "缺少工具结果收敛依据，不能将停滞登记为已知阻塞。",
+            taskId: effect.taskId, reason: settlement?.message ?? "缺少工具结果收敛依据，不能将停滞登记为已知阻塞。",
           });
-          if (persistDispatchPause(ctx, paused, current.currentTaskId!)) ctx.ui.notify(deps.report.formatWorkflowPauseSummary(paused), "warning");
+          if (persistDispatchPause(ctx, paused, effect.taskId)) ctx.ui.notify(deps.report.formatWorkflowPauseSummary(paused), "warning");
           return;
         }
       }

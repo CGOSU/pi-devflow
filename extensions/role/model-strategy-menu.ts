@@ -6,7 +6,10 @@ import { unwrapRoleResult } from "../../src/roles.ts";
 import type { RoleRuntime } from "./role-runtime.ts";
 import { getAvailableRoleModels, isMenuBack, MENU_BACK, selectModelWithSearch, showMenu } from "../ui.ts";
 
-export async function configureModelStrategy(ctx: ExtensionCommandContext, config: ResolvedRoleConfig) {
+export async function configureModelStrategy(
+  ctx: ExtensionCommandContext,
+  config: Pick<ResolvedRoleConfig, "modelStrategy">,
+) {
   if (!ctx.hasUI) {
     ctx.ui.notify("模型策略配置需要交互式 UI", "error");
     return;

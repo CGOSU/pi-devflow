@@ -70,6 +70,26 @@ test("real persisted results survive reload and can be read without replaying co
   assert.match(restored.read(f.ctx, [memory.observations[0].id]).evidence[0].text, /91 passed/);
   assert.equal(f.state.workflowState.tasks[0].status, "in_progress");
 });
+test("unhashable tool input or output cannot be used as task evidence", async () => {
+  for (const missing of ["input", "output"]) {
+    const f = fixture();
+    const event = await f.commit();
+    const [id] = event.toolResultEntryIds;
+    f.setBranch(f.branch.filter((entry) => entry.customType !== TASK_MEMORY_ENTRY));
+    if (missing === "input") delete event.message.content[0].arguments;
+    else delete event.toolResults[0].content;
+
+    assert.equal(f.runtime.read(f.ctx, [id]).reason, "TASK_MEMORY_SOURCE_MISSING", missing);
+    assert.throws(() => f.runtime.checkpoint(f.ctx, f.identity, checkpoint(id), 0), {
+      code: "TASK_MEMORY_SOURCE_MISSING",
+    });
+    assert.equal(
+      f.branch.some((entry) => entry.customType === TASK_MEMORY_ENTRY),
+      false,
+    );
+  }
+});
+
 test("a result persisted before the memory write can be recovered without executing it again", async () => {
   const f = fixture(); await f.commit();
   f.setBranch(f.branch.filter(entry => entry.customType !== TASK_MEMORY_ENTRY));

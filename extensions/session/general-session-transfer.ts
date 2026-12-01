@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ToolSettlement } from "./general-tool-settlement.ts";
 import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { activeRoleMatches, matchPolicy, isWorkflowUnfinished, type ExtensionRuntimeState } from "../runtime-state.ts";
 import { handoffHash, SESSION_HANDOFF_MAX_BYTES } from "../../src/session-handoff.ts";
 import { GENERAL_HANDOFF_ENTRY, GENERAL_HANDOFF_TOOL, readGeneralHandoff, type GeneralHandoffSnapshot, type HandoffResult } from "../../src/general-session-handoff.ts";
@@ -26,18 +26,41 @@ export const GENERAL_TRANSFER_ENTRY = "pi-init-general-transfer";
 const GENERAL_TRANSFER_ACTIVATE = "pi-init-general-transfer-activate";
 type Intent = { version: 1; kind: "outgoing"; id: string; sourceSessionId: string; sourceLeaf: string; hash: string; phase: "prepared" | "cancelled" };
 type Incoming = { version: 1; kind: "incoming"; id: string; sourceLeaf: string; hash: string; targetSessionId: string; snapshot: GeneralHandoffSnapshot };
-export function generalOutgoingTransfer(ctx: ExtensionContext) {
-  const entry = getSessionEntries(ctx).findLast(e => e.type === "custom" && e.customType === GENERAL_TRANSFER_ENTRY
-    && isRecord(e.data) && e.data.kind === "outgoing" && e.data.sourceSessionId === ctx.sessionManager.getSessionId());
-  // Corruption of an existing lock must not silently unlock the source.
-  return entry?.type === "custom" && isRecord(entry.data) && entry.data.phase !== "cancelled" ? entry : undefined;
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
 }
-// Latest transfer intent written by this session, whatever its phase.
-function latestOutgoing(ctx: ExtensionContext): Intent | undefined {
-  const entry = getSessionEntries(ctx).findLast(e => e.type === "custom" && e.customType === GENERAL_TRANSFER_ENTRY
-    && isRecord(e.data) && e.data.kind === "outgoing" && e.data.sourceSessionId === ctx.sessionManager.getSessionId());
-  return entry?.type === "custom" && isRecord(entry.data) && typeof entry.data.id === "string" && entry.data.id.length > 0
-    ? entry.data as unknown as Intent
+function parseIntent(data: unknown): Intent | undefined {
+  if (!isRecord(data)) return;
+  const { version, kind, id, sourceSessionId, sourceLeaf, hash, phase } = data;
+  if (
+    version !== 1 ||
+    kind !== "outgoing" ||
+    !nonempty(id) ||
+    !nonempty(sourceSessionId) ||
+    !nonempty(sourceLeaf) ||
+    !nonempty(hash) ||
+    (phase !== "prepared" && phase !== "cancelled")
+  )
+    return;
+  return { ...data, version, kind, id, sourceSessionId, sourceLeaf, hash, phase };
+}
+function findOutgoing(entries: readonly SessionEntry[], sessionId: string, intentId?: string) {
+  return entries.findLast(
+    (e) =>
+      e.type === "custom" &&
+      e.customType === GENERAL_TRANSFER_ENTRY &&
+      isRecord(e.data) &&
+      e.data.kind === "outgoing" &&
+      (e.data.sourceSessionId === sessionId ||
+        !nonempty(e.data.sourceSessionId) ||
+        (intentId !== undefined && e.data.id === intentId)),
+  );
+}
+export function generalOutgoingTransfer(ctx: ExtensionContext) {
+  const entry = findOutgoing(getSessionEntries(ctx), ctx.sessionManager.getSessionId());
+  // Corruption of the latest lock must not unlock the source or fall back to an older intent.
+  return entry?.type === "custom" && parseIntent(entry.data)?.phase !== "cancelled"
+    ? entry
     : undefined;
 }
 function incomingEntry(ctx: ExtensionContext) {
@@ -98,55 +121,95 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
   pi.on("session_start", () => { storageUncertain = false; });
 
   function verify(data: unknown, ctx: ExtensionContext): HandoffResult<GeneralHandoffSnapshot> {
-    const fail = (code: string, message: string): HandoffResult<never> => ({ ok: false, code, message });
+    const fail = (code: string, message: string): HandoffResult<never> => ({
+      ok: false,
+      code,
+      message,
+    });
     if (!isRecord(data)) return fail("TYPE", "目标交接记录必须为对象");
-    const headerErr = matchPolicy<readonly [string, string]>([
-      [() => data.version !== 1 || data.kind !== "incoming" || !isRecord(data.snapshot)
-        || ![data.id, data.sourceLeaf, data.hash, data.targetSessionId].every(v => typeof v === "string" && v.length > 0), ["INVALID", "目标交接包身份不完整"]],
-      [() => Buffer.byteLength(JSON.stringify(data), "utf8") > SESSION_HANDOFF_MAX_BYTES, ["TOO_LARGE", "目标完整交接包超限"]],
-      [() => data.targetSessionId !== ctx.sessionManager.getSessionId() || handoffHash(data.snapshot) !== data.hash, ["IDENTITY", "目标session或交接内容不匹配"]],
-    ]);
-    if (headerErr) return fail(headerErr[0], headerErr[1]);
-    const record = data as unknown as Incoming;
-    const source = record.snapshot.source;
-    if (!isRecord(source) || ![source.projectRoot, source.sessionFile, source.sessionId].every(v => typeof v === "string" && v.length > 0)
-      || source.sessionId === record.targetSessionId) return fail("IDENTITY", "来源身份不完整或与目标相同");
+    const { id, sourceLeaf, hash, targetSessionId, snapshot } = data;
+    if (
+      data.version !== 1 ||
+      data.kind !== "incoming" ||
+      !isRecord(snapshot) ||
+      !nonempty(id) ||
+      !nonempty(sourceLeaf) ||
+      !nonempty(hash) ||
+      !nonempty(targetSessionId)
+    )
+      return fail("INVALID", "目标交接包身份不完整");
+    if (Buffer.byteLength(JSON.stringify(data), "utf8") > SESSION_HANDOFF_MAX_BYTES)
+      return fail("TOO_LARGE", "目标完整交接包超限");
+    if (targetSessionId !== ctx.sessionManager.getSessionId() || handoffHash(snapshot) !== hash)
+      return fail("IDENTITY", "目标session或交接内容不匹配");
+    if (!isRecord(snapshot.source)) return fail("IDENTITY", "来源身份不完整或与目标相同");
+    const { projectRoot, sessionFile, sessionId } = snapshot.source;
+    if (
+      !nonempty(projectRoot) ||
+      !nonempty(sessionFile) ||
+      !nonempty(sessionId) ||
+      sessionId === targetSessionId
+    ) {
+      return fail("IDENTITY", "来源身份不完整或与目标相同");
+    }
     try {
-      if (realpathSync(ctx.cwd) !== source.projectRoot) return fail("PROJECT", "来源与目标项目不符");
-      const archive = readHandoffArchive(source.sessionFile, source.projectRoot, source.sessionId);
+      if (realpathSync(ctx.cwd) !== projectRoot) return fail("PROJECT", "来源与目标项目不符");
+      const archive = readHandoffArchive(sessionFile, projectRoot, sessionId);
       if (!archive.ok) return archive;
       const manager = archive.value;
-      if (!manager.getEntry(record.sourceLeaf)) return fail("BRANCH", "来源branch不存在");
-      const checked = readGeneralHandoff(manager.getBranch(record.sourceLeaf), source);
+      if (!manager.getEntry(sourceLeaf)) return fail("BRANCH", "来源branch不存在");
+      const checked = readGeneralHandoff(manager.getBranch(sourceLeaf), {
+        projectRoot,
+        sessionFile,
+        sessionId,
+      });
       if (!checked.ok) return checked;
-      const intent = manager.getEntries().findLast(e => e.type === "custom" && e.customType === GENERAL_TRANSFER_ENTRY
-        && isRecord(e.data) && e.data.kind === "outgoing" && e.data.sourceSessionId === source.sessionId);
+      if (handoffHash(checked.value) !== hash) return fail("STALE", "来源快照已变化");
+      const intent = findOutgoing(manager.getEntries(), sessionId, id);
+      const lock = intent?.type === "custom" ? parseIntent(intent.data) : undefined;
+      if (
+        lock?.phase !== "prepared" ||
+        lock.id !== id ||
+        lock.sourceSessionId !== sessionId ||
+        lock.sourceLeaf !== sourceLeaf ||
+        lock.hash !== hash
+      ) {
+        return fail("SOURCE_LOCK", "来源冻结记录不匹配");
+      }
       const branch = ctx.sessionManager.getBranch();
       const entry = incomingEntry(ctx);
-      const hasBody = (items: typeof branch) => items.some(e => e.type === "message" && e.message.role === "user" && e.message.content === background(checked.value));
+      const hasBody = (items: typeof branch) =>
+        items.some(
+          (e) =>
+            e.type === "message" &&
+            e.message.role === "user" &&
+            e.message.content === background(checked.value),
+        );
+      if (!entry || !branch.some((e) => e.id === entry.id) || !hasBody(branch))
+        return fail("INCOMPLETE", "目标正文或当前branch不完整；不新建目标");
       const targetFile = ctx.sessionManager.getSessionFile();
       const targetLeaf = ctx.sessionManager.getLeafId();
-      const sourceErr = matchPolicy<readonly [string, string]>([
-        [() => handoffHash(checked.value) !== record.hash, ["STALE", "来源快照已变化"]],
-        [() => intent?.type !== "custom" || !isRecord(intent.data) || intent.data.version !== 1 || intent.data.phase !== "prepared"
-          || intent.data.id !== record.id || intent.data.sourceLeaf !== record.sourceLeaf || intent.data.hash !== record.hash, ["SOURCE_LOCK", "来源冻结记录不匹配"]],
-        [() => !entry || !branch.some(e => e.id === entry.id) || !hasBody(branch), ["INCOMPLETE", "目标正文或当前branch不完整；不新建目标"]],
-        [() => !targetFile || !targetLeaf, ["PERSISTENCE", "目标尚未持久化"]],
-      ]);
-      if (sourceErr) return fail(sourceErr[0], sourceErr[1]);
-      const targetArchive = readHandoffArchive(targetFile!, source.projectRoot, record.targetSessionId);
+      if (!targetFile || !targetLeaf) return fail("PERSISTENCE", "目标尚未持久化");
+      const targetArchive = readHandoffArchive(targetFile, projectRoot, targetSessionId);
       if (!targetArchive.ok) return targetArchive;
       const target = targetArchive.value;
-      const savedRecord = target.getEntry(entry!.id);
-      if (!target.getEntry(targetLeaf!) || savedRecord?.type !== "custom" || handoffHash(savedRecord.data) !== handoffHash(record)
-        || !hasBody(target.getBranch(targetLeaf!))) return fail("PERSISTENCE", "目标交接包或正文持久化尚未确认");
+      const savedRecord = target.getEntry(entry.id);
+      if (
+        !target.getEntry(targetLeaf) ||
+        savedRecord?.type !== "custom" ||
+        handoffHash(savedRecord.data) !== handoffHash(data) ||
+        !hasBody(target.getBranch(targetLeaf))
+      )
+        return fail("PERSISTENCE", "目标交接包或正文持久化尚未确认");
       const decisionCheck = verifyTargetActivationDecision(
-        generalTransferKey(source.sessionFile, source.sessionId, record.id),
-        record.targetSessionId,
+        generalTransferKey(sessionFile, sessionId, id),
+        targetSessionId,
       );
       if (!decisionCheck.ok) return fail("SOURCE_LOCK", decisionCheck.message);
       return checked;
-    } catch (error) { return fail("PERSISTENCE", "来源或目标文件核对失败：" + String(error)); }
+    } catch (error) {
+      return fail("PERSISTENCE", "来源或目标文件核对失败：" + String(error));
+    }
   }
   async function activate(ctx: ExtensionContext, created = false) {
     const fail = (code: string, message: string): HandoffResult<never> => ({ ok: false, code, message });
@@ -205,32 +268,32 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
   // this lock and decision record.
   async function resolveStalledTransfer(ctx: ExtensionCommandContext) {
     const locked = generalOutgoingTransfer(ctx);
-    const latest = latestOutgoing(ctx);
-    if (locked && (!latest || latest.phase === "cancelled")) {
+    const pending = locked ? parseIntent(locked.data) : undefined;
+    if (locked && pending?.phase !== "prepared") {
       ctx.ui.notify("来源会话交接冻结记录损坏，无法安全核对或放弃；请手工检查会话文件，来源保持冻结。", "error");
       return;
     }
-    const pending = latest && latest.phase !== "cancelled" ? latest : undefined;
     const sourceFile = ctx.sessionManager.getSessionFile?.();
     const refusal = matchPolicy<string>([
       [() => !ctx.isProjectTrusted() || !ctx.isIdle() || ctx.hasPendingMessages() || state.agentRunActive, "来源会话交接已冻结；请在受信任、空闲且无排队消息的会话中处理，来源保持冻结。"],
       [() => !ctx.hasUI, "来源会话交接已冻结；放弃交接需要交互确认，来源保持冻结。"],
-      [() => Boolean(pending) && !sourceFile, "来源会话交接已冻结；当前session未持久化，无法核对交接目标，来源保持冻结。"],
     ]);
     if (refusal) { ctx.ui.notify(refusal, "warning"); return; }
+    if (pending && !sourceFile) { ctx.ui.notify("来源会话交接已冻结；当前session未持久化，无法核对交接目标，来源保持冻结。", "warning"); return; }
     const sessionId = ctx.sessionManager.getSessionId();
     const generation = state.roleContextGeneration;
     const transitionGeneration = state.roleTransitionGeneration;
     const sourceLeaf = ctx.sessionManager.getLeafId();
+    const intentHash = locked ? handoffHash(locked.data) : undefined;
     const isUnchanged = () => {
-      const current = latestOutgoing(ctx);
+      const current = generalOutgoingTransfer(ctx);
       return !state.runtimeDisposed && ctx.isProjectTrusted() && ctx.isIdle() && !ctx.hasPendingMessages() && !state.agentRunActive
         && ctx.sessionManager.getSessionId() === sessionId
         && state.roleContextGeneration === generation && state.roleTransitionGeneration === transitionGeneration
         && (!sourceLeaf || ctx.sessionManager.getBranch().some(entry => entry.id === sourceLeaf))
-        && (pending ? current?.id === pending.id && current.phase === pending.phase : !generalOutgoingTransfer(ctx));
+        && (locked ? current?.id === locked.id && handoffHash(current.data) === intentHash : !current);
     };
-    const key = pending ? generalTransferKey(sourceFile!, pending.sourceSessionId, pending.id) : undefined;
+    const key = pending && sourceFile ? generalTransferKey(sourceFile, pending.sourceSessionId, pending.id) : undefined;
     const appendCancelled = () => { if (pending) pi.appendEntry(GENERAL_TRANSFER_ENTRY, { ...pending, phase: "cancelled" }); };
     if (pending && key) {
       const preflight = preflightTransferAbandon(key);
@@ -245,8 +308,8 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
       const scanBlocker = scanTransferAbandonBlocker(key);
       if (scanBlocker) { ctx.ui.notify(scanBlocker.message, scanBlocker.level); return; }
     }
-    const message = (pending ? [
-      `交接 ${pending.id} 未在会话目录中找到接收方（已检查 ${dirname(sourceFile!)}）。`,
+    const message = (key ? [
+      `交接 ${key.intentId} 未在会话目录中找到接收方（已检查 ${dirname(key.sourceFile)}）。`,
       "确认后：记录本次交接已取消，之后出现的未激活目标会话也无法再激活；当前会话恢复可用。",
     ] : [
       "上次交接在保存冻结记录时结果未确认，未创建新会话。",
@@ -298,14 +361,16 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
     if (!prepared.ok) { ctx.ui.notify(prepared.message + "。请让当前执行角色用 session_handoff 准备/更新目标、约束、进度、来源和下一步，再执行 /pi-init fresh。", "warning"); return; }
     if (newAttempt && prepared.value.source.toolCallId !== attemptId) { ctx.ui.notify("最近一次交接准备未成功保存匹配的快照，请重新准备；未创建会话。", "warning"); return; }
     const snapshot = prepared.value;
-    let sourceLeaf = ctx.sessionManager.getLeafId();
+    const sourceLeaf = ctx.sessionManager.getLeafId();
+    const tooLargeOrMissing = "完整交接包超限或branch缺失，不截断迁移。";
+    if (!sourceLeaf) { ctx.ui.notify(tooLargeOrMissing, "warning"); return; }
     const sourceFile = snapshot.source.sessionFile;
     const hash = handoffHash(snapshot);
     const generation = handoffHash([state.roleContextGeneration, state.roleTransitionGeneration, state.activeRole, state.workflowState]);
     const id = randomUUID();
-    const intent: Intent = { version: 1, kind: "outgoing", id, sourceSessionId: snapshot.source.sessionId, sourceLeaf: sourceLeaf!, hash, phase: "prepared" };
-    const packet = { version: 1 as const, kind: "incoming" as const, id, sourceLeaf: sourceLeaf!, hash, targetSessionId: "00000000-0000-0000-0000-000000000000", snapshot };
-    if (!sourceLeaf || Buffer.byteLength(JSON.stringify(packet), "utf8") > SESSION_HANDOFF_MAX_BYTES) { ctx.ui.notify("完整交接包超限或branch缺失，不截断迁移。", "warning"); return; }
+    const intent: Intent = { version: 1, kind: "outgoing", id, sourceSessionId: snapshot.source.sessionId, sourceLeaf, hash, phase: "prepared" };
+    const packet: Incoming = { version: 1, kind: "incoming", id, sourceLeaf, hash, targetSessionId: "00000000-0000-0000-0000-000000000000", snapshot };
+    if (Buffer.byteLength(JSON.stringify(packet), "utf8") > SESSION_HANDOFF_MAX_BYTES) { ctx.ui.notify(tooLargeOrMissing, "warning"); return; }
     switching = true;
     try {
       const confirmed = await ctx.ui.confirm("预览短上下文交接（不自动执行）", background(snapshot));
@@ -316,7 +381,6 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
       if (!ready(ctx) || handoffHash([state.roleContextGeneration, state.roleTransitionGeneration, state.activeRole, state.workflowState]) !== generation
         || !confirmedLeaf || !sameBranch || !current.ok || handoffHash(current.value) !== hash) { ctx.ui.notify("确认期间来源状态已变化，请重新准备并确认。", "warning"); return; }
       // Safe bookkeeping/recovery may extend the branch during preview; pin the checked descendant, not a stale raw leaf.
-      sourceLeaf = confirmedLeaf;
       intent.sourceLeaf = confirmedLeaf;
       packet.sourceLeaf = confirmedLeaf;
       if (Buffer.byteLength(JSON.stringify(packet), "utf8") > SESSION_HANDOFF_MAX_BYTES) { ctx.ui.notify("完整交接包超限，不截断迁移。", "warning"); return; }
@@ -324,8 +388,8 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
         const archive = readHandoffArchive(sourceFile, snapshot.source.projectRoot, snapshot.source.sessionId);
         if (!archive.ok) throw new Error(archive.code + ": " + archive.message);
         const archived = archive.value;
-        const saved = readGeneralHandoff(archived.getBranch(sourceLeaf), snapshot.source);
-        if (!saved.ok || handoffHash(saved.value) !== hash || archived.getLeafId() !== sourceLeaf) throw new Error("来源尚未完整持久化或branch已变化");
+        const saved = readGeneralHandoff(archived.getBranch(confirmedLeaf), snapshot.source);
+        if (!saved.ok || handoffHash(saved.value) !== hash || archived.getLeafId() !== confirmedLeaf) throw new Error("来源尚未完整持久化或branch已变化");
         pi.appendEntry(GENERAL_TRANSFER_ENTRY, intent);
         const frozen = readHandoffArchive(sourceFile, snapshot.source.projectRoot, snapshot.source.sessionId);
         if (!frozen.ok) throw new Error(frozen.code + ": " + frozen.message);

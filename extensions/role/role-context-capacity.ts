@@ -9,9 +9,10 @@ type CapacityUsage = ReturnType<ExtensionContext["getContextUsage"]>;
 // Use the same host observation as the footer; never tokenize serialized messages.
 export function evaluateContextCapacity(usage: CapacityUsage, model: CapacityModel | undefined) {
   const window = model?.api !== "pi-virtual" && positive(model?.contextWindow) ? model.contextWindow : null;
-  const valid = window !== null && usage?.contextWindow === window
-    && typeof usage.percent === "number" && Number.isFinite(usage.percent) && usage.percent >= 0;
-  const percent = valid ? usage!.percent! : null;
+  const reportedPercent = usage?.percent;
+  const percent = window !== null && usage?.contextWindow === window
+    && typeof reportedPercent === "number" && Number.isFinite(reportedPercent) && reportedPercent >= 0
+    ? reportedPercent : null;
   return {
     model: model ? `${model.provider}/${model.id}` : null,
     contextWindow: window, percent,

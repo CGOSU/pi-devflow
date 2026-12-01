@@ -248,7 +248,7 @@ export function createRoleRuntime(
       const outcome = await autoModel.applyForRole(ctx, config, normalizedRole, signal, assessmentInput);
       if (!outcome.ok) return outcome;
       autoOutcome = outcome;
-      const fixed = config.autoModel!;
+      const { fixed } = outcome;
       target = { provider: fixed.provider, model: fixed.model, thinkingLevel: pi.getThinkingLevel() };
     } else {
       target = unwrapRoleResult(resolveRoleModel(config, normalizedRole, sessionDefaultModel(ctx)));

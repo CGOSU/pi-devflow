@@ -54,11 +54,17 @@ export function registerNoEditReadGuard(pi: Pick<ExtensionAPI, "on">) {
       const count = (counts.get(key) ?? 0) + 1;
       counts.delete(key);
       counts.set(key, count);
-      if (counts.size > MAX_TRACKED_PATHS) counts.delete(counts.keys().next().value!);
+      if (counts.size > MAX_TRACKED_PATHS) {
+        const oldest = counts.keys().next();
+        if (!oldest.done) counts.delete(oldest.value);
+      }
       if (hints < MAX_HINTS_PER_RUN && count >= NO_EDIT_READ_THRESHOLD * (hints + 1)
         && event.toolCallId && !pending.has(event.toolCallId)) {
         pending.set(event.toolCallId, { path, count });
-        if (pending.size > MAX_PENDING_CALLS) pending.delete(pending.keys().next().value!);
+        if (pending.size > MAX_PENDING_CALLS) {
+          const oldest = pending.keys().next();
+          if (!oldest.done) pending.delete(oldest.value);
+        }
       }
     }
   });

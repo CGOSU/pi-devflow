@@ -93,6 +93,29 @@ test("重复拒绝按真实身份与调用去重，穿插读取不清空，正�
     assert.equal(reject("d").stop, false);
   });
 });
+test("无法生成指纹的拒绝仍可触发有界停止，不污染普通拒绝的计数", () => {
+  const f = fixture(".");
+  const guard = createRepeatedRejectionGuard({ on() {} }, f.state);
+  const malformed = {};
+  malformed.self = malformed;
+  const reject = (toolCallId, role = malformed) =>
+    guard.observe(
+      {
+        toolName: "switch_role",
+        toolCallId,
+        role,
+        code: "WORKFLOW_TASK_BOUNDARY_REQUIRED",
+      },
+      f.ctx,
+    );
+
+  assert.equal(reject("one").stop, false);
+  assert.equal(reject("two").stop, false);
+  assert.equal(reject("valid", "docs-commit").stop, false);
+  assert.equal(reject("three").firstStop, true);
+  assert.equal(reject("also-valid", "docs-commit").stop, false);
+});
+
 test("工作流拒绝分类与有界停止使用结构化code而非提示语前缀", async () => {
   for (const [guardCode, code, prefix] of [
     ["ROLE_RECOVERY_REQUIRED", "WORKFLOW_EXECUTION_NOT_AUTHORIZED", "[pi-init-workflow-authorization]"],

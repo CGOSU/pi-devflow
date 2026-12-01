@@ -11,8 +11,9 @@ const ANCHORS = new Set([WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYP
   TASK_MEMORY_MESSAGE, "pi-init-role-handoff", "pi-init-workflow-paused-context", "pi-init-workflow-waiting-context", "pi-init-role-recovery", "pi-init-role-context-view-diagnostic"]);
 
 export function contextByteBudget(contextWindow?: number) {
-  return Number.isFinite(contextWindow) && contextWindow! > 0
-    ? Math.max(8_000, Math.min(192_000, Math.floor(contextWindow! * 1.5))) : 192_000;
+  return typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
+    ? Math.max(8_000, Math.min(192_000, Math.floor(contextWindow * 1.5)))
+    : 192_000;
 }
 
 export function boundContextWindow(messages: Message[], budgetBytes: number | null = 192_000, summarizedToolCallIds: ReadonlySet<string> = new Set()) {
@@ -45,7 +46,7 @@ export function boundContextWindow(messages: Message[], budgetBytes: number | nu
   // Pruning only successes when protected evidence fills the budget erases task progress.
   if (used + archiveLimit > budgetBytes) return unchanged("protected-content-over-budget");
   const selected = new Set(pinned);
-  for (const unit of [...units].sort((a, b) => b.indices.at(-1)! - a.indices.at(-1)!)) {
+  for (const unit of [...units].sort((a, b) => b.lastIndex - a.lastIndex)) {
     if (selected.has(unit)) continue;
     const bytes = unitBytes(unit);
     if (used + bytes <= budgetBytes - archiveLimit) { selected.add(unit); used += bytes; }

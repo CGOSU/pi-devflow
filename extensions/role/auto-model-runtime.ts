@@ -35,7 +35,7 @@ export type AutoRoleAssessmentInput = {
 };
 
 export type AutoRoleApplyOutcome =
-  | { ok: true; assessment?: AutoAssessment; persistFailed?: boolean }
+  | { ok: true; fixed: AutoModelConfig; assessment?: AutoAssessment; persistFailed?: boolean }
   | { ok: false; code: string; message: string };
 type AutoFailure = { ok: false; code: string; message: string };
 
@@ -170,8 +170,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     if (!getSupportedThinkingLevels(model).includes(level)) throw new Error("Auto 固定模型不支持用户指定的手动强度，未覆盖手动选择");
     return level;
   }
-  function targetLevel(ctx: ExtensionContext, config: ResolvedRoleConfig) {
-    const fixed = config.autoModel!;
+  function targetLevel(ctx: ExtensionContext, fixed: AutoModelConfig) {
     const model = fixedModel(ctx, fixed);
     const saved = load(ctx, fixed);
     if (saved.manual) return requireManualSupportedLevel(model);
@@ -222,11 +221,11 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
   async function ensure(ctx: ExtensionContext, config: ResolvedRoleConfig, explicit = false, signal?: AbortSignal) {
     if (config.modelStrategy !== "auto") return;
     unwrapRoleResult(validateAutomaticSwitching(config));
-    const fixed = config.autoModel!;
+    const fixed = config.autoModel;
     const epoch = manualEpoch;
     const ready = await verifyReady(ctx, fixed, explicit, epoch, signal);
     if (!ready.ok) throw new Error(ready.message);
-    await applyModelAndLevel(ctx, fixed, ready, targetLevel(ctx, config), epoch);
+    await applyModelAndLevel(ctx, fixed, ready, targetLevel(ctx, fixed), epoch);
     load(ctx, fixed).initialized = true;
     save();
   }
@@ -243,7 +242,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
       if (assessmentInput) return fail("AUTOMATIC_MIGRATION_REQUIRED", "旧配置需由用户显式启用全自动");
       unwrapRoleResult(validateAutomaticSwitching(config));
     }
-    const fixed = config.autoModel!;
+    const fixed = config.autoModel;
     const saved = load(ctx, fixed);
     const epoch = manualEpoch;
     const prevRole = state.activeRole?.role;
@@ -271,7 +270,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
       await applyModelAndLevel(ctx, fixed, ready, check.value, epoch);
       saved.attempted = true;
       const { assessment, persisted } = saveAssessmentTransaction(saved, role, from, check.value, parsedReason.value);
-      return { ok: true, assessment, persistFailed: !persisted };
+      return { ok: true, fixed, assessment, persistFailed: !persisted };
     }
 
     unwrapRoleResult(validateAutomaticSwitching(config));
@@ -300,7 +299,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
       }
     }
     save();
-    return { ok: true, assessment: saved.assessment, persistFailed: false };
+    return { ok: true, fixed, assessment: saved.assessment, persistFailed: false };
   }
 
   async function suggest(role: string, level: ThinkingLevel, reason: string | undefined, ctx: ExtensionContext, signal?: AbortSignal, taskBoundary = false) {
@@ -310,14 +309,11 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     ]);
     if (preFailure) return preFailure;
     const config = await readConfig(ctx);
-    const configFailure = firstPolicyMatch<AutoFailure>([
-      [config.modelStrategy !== "auto", AUTO_NOT_ENABLED_ERROR],
-      [config.requiresAutomaticMigration, fail("AUTOMATIC_MIGRATION_REQUIRED", "旧配置需由用户显式启用全自动")],
-    ]);
-    if (configFailure) return configFailure;
+    if (config.modelStrategy !== "auto") return AUTO_NOT_ENABLED_ERROR;
+    if (config.requiresAutomaticMigration) return fail("AUTOMATIC_MIGRATION_REQUIRED", "旧配置需由用户显式启用全自动");
     const parsedReason = parseAutoAssessmentReason(reason);
     if (!parsedReason.ok) return parsedReason;
-    const fixed = config.autoModel!;
+    const fixed = config.autoModel;
     const saved = load(ctx, fixed);
     const epoch = manualEpoch;
     const stateFailure = firstPolicyMatch<AutoFailure>([
@@ -360,7 +356,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     if (config.modelStrategy !== "auto") throw new Error("当前未启用 Auto 模型策略");
     unwrapRoleResult(validateAutomaticSwitching(config));
     if (blocked(ctx)) throw new Error("停止或恢复保护中，恢复 Auto 不会解除任务暂停");
-    const fixed = config.autoModel!;
+    const fixed = config.autoModel;
     fixedModel(ctx, fixed);
     if (!isSameModel(ctx, fixed)) throw new Error("请先应用 Auto 固定模型，再恢复自动强度");
     const saved = load(ctx, fixed);
@@ -380,7 +376,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     try {
       const config = await readConfig(ctx);
       if (config.modelStrategy !== "auto") return;
-      const fixed = config.autoModel!;
+      const fixed = config.autoModel;
       fixedModel(ctx, fixed);
       if (!isSameModel(ctx, fixed)) throw new Error("请求已阻止：真实模型不是 Auto 固定模型，请重新应用配置");
     } catch (error) { ctx.ui.notify(textOf(error), "error"); ctx.abort(); }
@@ -391,7 +387,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     if (memory) memory.manual = true;
     const config = await readConfig(ctx);
     if (config.modelStrategy !== "auto") { memory = undefined; return; }
-    load(ctx, config.autoModel!).manual = true;
+    load(ctx, config.autoModel).manual = true;
     updateActive(ctx);
     save();
     ctx.ui.notify(`手动推理强度 ${pi.getThinkingLevel()} 已接管，Auto 自动调整暂停；可在模型策略菜单中恢复 Auto。`, "info");
@@ -401,7 +397,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     try { config = await readConfig(ctx); }
     catch { return; }
     if (config.modelStrategy !== "auto") return;
-    const fixed = config.autoModel!;
+    const fixed = config.autoModel;
     if ((ctx.isIdle?.() ?? true) && !state.agentRunActive && !config.requiresAutomaticMigration && !blocked(ctx) && !isSameModel(ctx, fixed)) {
       try { await ensure(ctx, config); }
       catch (error) {
@@ -422,7 +418,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     if (parseAutoTaskScope(memory.scope, taskScope(memory.ordinaryTask)).ok && !needsAssessmentReminder(memory)) return;
     const config = await readConfig(ctx);
     if (config.modelStrategy !== "auto" || config.requiresAutomaticMigration || blocked(ctx) || !state.activeRole) return;
-    const saved = load(ctx, config.autoModel!);
+    const saved = load(ctx, config.autoModel);
     syncScope(saved);
     if (!needsAssessmentReminder(saved)) return;
     let reminder = "Auto 当前任务尚未记录显式强度评估。请以当前职责调用 switch_role，提供 thinkingLevel 和简短 reason；保持当前强度也需要理由。本任务只提醒一次，不阻塞已执行工具、不自动重试或新增模型请求。";
@@ -445,7 +441,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
       if (sections) delete sections.pi_init_auto_model;
       return;
     }
-    const fixed = config.autoModel!;
+    const fixed = config.autoModel;
     const saved = load(ctx, fixed);
     // Recovery and stop guards remain owned by the existing routing chain.
     if (!blocked(ctx)) {

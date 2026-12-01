@@ -31,6 +31,20 @@ test("long live task checkpoints old complete groups without changing user inten
   assert.deepEqual(messages, original);
 });
 
+test("interleaved tool groups are retained by completion order, not call order", () => {
+  const [earlierCall, laterResult] = pair(1, "a".repeat(2450));
+  const [laterCall, earlierResult] = pair(2, "b".repeat(2450));
+  const latest = pair(3, "latest");
+  const messages = [earlierCall, laterCall, earlierResult, laterResult, ...latest];
+  const result = boundContextWindow(messages, 5000);
+  assert.equal(result.checkpointed, true);
+  assert.ok(result.outputBytes <= 5000);
+  assert.deepEqual(
+    result.messages.filter((message) => message.role !== "custom"),
+    [earlierCall, laterResult, ...latest],
+  );
+});
+
 test("unsafe pairing never masquerades as a successful bounded checkpoint", () => {
   const messages = [pair(1)[0], ...pair(2)];
   const result = boundContextWindow(messages, 100);

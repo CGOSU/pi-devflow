@@ -116,10 +116,12 @@ export function createWorkflowMessages(
     const type = current.handoff?.phase === "executing" ? "task-reminder-requested" : "task-dispatch-requested";
     const transition = transitionWorkflowDispatch(current, { type, identity }, Date.now());
     if (!transition.effects.length) return false;
+    const task = getWorkflowTask(current, taskId);
+    if (!task) return false;
     const firstDispatch = transition.state !== current;
     let dispatchAttempted = false;
     try {
-      const content = [handoffSnapshotPrompt(state, getWorkflowTask(current, taskId)!.role), workflowTaskPrompt(taskId, note)].join("\n\n");
+      const content = [handoffSnapshotPrompt(state, task.role), workflowTaskPrompt(taskId, note)].join("\n\n");
       if (firstDispatch) {
         deps.persistWorkflowState(transition.state, ctx);
       }

@@ -117,9 +117,11 @@ export function createRuntimeRoutingContext(
     delete sections.pi_init_role_policy;
     delete sections.pi_init_execution;
     delete sections[SECTION_KEY];
-    const active = deps.getActiveRole(ctx);
-    const profile = rolePolicy(active?.role);
-    if (profile) sections.pi_init_role_policy = "[当前插件角色说明，已加载]\n来源：" + fileURLToPath(new URL("roles/" + active!.role + ".md", policyRoot)) + "\n" + profile;
+    const role = deps.getActiveRole(ctx)?.role;
+    if (role) {
+      const profile = rolePolicy(role);
+      if (profile) sections.pi_init_role_policy = "[当前插件角色说明，已加载]\n来源：" + fileURLToPath(new URL("roles/" + role + ".md", policyRoot)) + "\n" + profile;
+    }
     const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "未选择";
     sections.pi_init_execution = `当前模型：${model}，推理强度：${deps.getThinkingLevel()}`;
     sections[SECTION_KEY] = buildRuntimeSection(state, ctx, deps);

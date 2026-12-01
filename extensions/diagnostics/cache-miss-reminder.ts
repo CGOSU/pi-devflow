@@ -2,35 +2,74 @@ import { isRecord as record } from "../../src/value-guards.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getSessionEntries } from "../session/session-entries.ts";
-import { matchPolicy, onEvents } from "../runtime-state.ts";
+import { onEvents } from "../runtime-state.ts";
 
 export const CACHE_MISS_NOTICE = "pi-init-cache-miss-reminder";
 export const CACHE_MISS_TOTAL = "pi-init-cache-miss-total";
 export const CACHE_MISS_THRESHOLD_USD = 0.50;
 type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 type Sample = { prompt: number; read: number; paidRate: number; readRate: number; reportedCache: boolean };
+function isNonnegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
 /** Uses observed usage prices, not account billing. Missing prices must never become zero-price guesses. */
 export function cacheMissSample(message: AssistantMessage, ctx: ExtensionContext): Result<Sample> {
-  const usage = record(message.usage) ? message.usage : undefined;
-  const cost = usage && record(usage.cost) ? usage.cost : undefined;
-  const prompt = () => usage!.input + usage!.cacheRead + usage!.cacheWrite;
-  const model = ctx.model?.provider === message.provider && ctx.model.id === message.model ? ctx.model : undefined;
-  const readRate = () => usage!.cacheRead > 0 ? cost!.cacheRead / usage!.cacheRead : model?.cost?.cacheRead === undefined ? undefined : model.cost.cacheRead / 1_000_000;
-  const paidRate = () => {
-    const paid = usage!.input + usage!.cacheWrite;
-    return paid > 0 ? (cost!.input + cost!.cacheWrite) / paid : 0;
+  const usage = message.usage;
+  if (!record(usage) || !record(usage.cost)) {
+    return { ok: false, code: "MISSING", message: "缺少用量或成本明细" };
+  }
+  const { input, cacheRead, cacheWrite, cost } = usage;
+  if (
+    !isNonnegativeNumber(input) ||
+    !Number.isSafeInteger(input) ||
+    !isNonnegativeNumber(cacheRead) ||
+    !Number.isSafeInteger(cacheRead) ||
+    !isNonnegativeNumber(cacheWrite) ||
+    !Number.isSafeInteger(cacheWrite)
+  ) {
+    return { ok: false, code: "COUNTS", message: "token计数缺失或无效" };
+  }
+  if (
+    !isNonnegativeNumber(cost.input) ||
+    !isNonnegativeNumber(cost.cacheWrite) ||
+    !isNonnegativeNumber(cost.cacheRead)
+  ) {
+    return { ok: false, code: "PRICES", message: "成本明细缺失或无效" };
+  }
+  const prompt = input + cacheRead + cacheWrite;
+  if (!Number.isSafeInteger(prompt) || prompt <= 0) {
+    return { ok: false, code: "PROMPT", message: "输入规模无效" };
+  }
+  const model =
+    ctx.model?.provider === message.provider && ctx.model?.id === message.model
+      ? ctx.model
+      : undefined;
+  const listedRate = model?.cost?.cacheRead;
+  const readRate =
+    cacheRead > 0
+      ? cost.cacheRead / cacheRead
+      : isNonnegativeNumber(listedRate)
+        ? listedRate / 1_000_000
+        : undefined;
+  if (!isNonnegativeNumber(readRate)) {
+    return { ok: false, code: "READ_PRICE", message: "缓存读取价格不可确认" };
+  }
+  const paid = input + cacheWrite;
+  const paidRate = paid > 0 ? (cost.input + cost.cacheWrite) / paid : 0;
+  if (!Number.isFinite(paidRate)) {
+    return { ok: false, code: "PRICES", message: "输入价格溢出" };
+  }
+  return {
+    ok: true,
+    value: {
+      prompt,
+      read: cacheRead,
+      paidRate,
+      readRate,
+      reportedCache: cacheRead + cacheWrite > 0,
+    },
   };
-  return matchPolicy<Result<Sample>>([
-    [() => !usage || !cost, { ok: false, code: "MISSING", message: "缺少用量或成本明细" }],
-    [() => ![usage!.input, usage!.cacheRead, usage!.cacheWrite].every(v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0),
-      { ok: false, code: "COUNTS", message: "token计数缺失或无效" }],
-    [() => ![cost!.input, cost!.cacheWrite, cost!.cacheRead].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0),
-      { ok: false, code: "PRICES", message: "成本明细缺失或无效" }],
-    [() => !Number.isSafeInteger(prompt()) || prompt() <= 0, { ok: false, code: "PROMPT", message: "输入规模无效" }],
-    [() => { const rate = readRate(); return rate === undefined || !Number.isFinite(rate) || rate < 0; },
-      { ok: false, code: "READ_PRICE", message: "缓存读取价格不可确认" }],
-    [() => !Number.isFinite(paidRate()), { ok: false, code: "PRICES", message: "输入价格溢出" }],
-  ]) ?? { ok: true, value: { prompt: prompt(), read: usage!.cacheRead, paidRate: paidRate(), readRate: readRate()!, reportedCache: usage!.cacheRead + usage!.cacheWrite > 0 } };
 }
 
 export function createCacheMissReminder(pi: ExtensionAPI, setCount: (ctx: ExtensionContext, count: number | undefined, totalUsd?: number) => void) {

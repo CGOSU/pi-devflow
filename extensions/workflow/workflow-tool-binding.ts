@@ -29,7 +29,10 @@ const MUTATION_ACTIONS = new Set(["resume", "retry", "cancel", "cancel-all", "re
 
 function rememberBounded<K, V>(map: Map<K, V>, key: K | undefined, value: V) {
   if (key === undefined) return;
-  if (map.size >= MAX_CALLS) map.delete(map.keys().next().value!);
+  if (map.size >= MAX_CALLS) {
+    const oldest = map.keys().next();
+    if (!oldest.done) map.delete(oldest.value);
+  }
   map.set(key, value);
 }
 

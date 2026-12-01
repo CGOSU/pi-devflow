@@ -74,7 +74,12 @@ export function failOpen(messages: ContextMessage[], code: string, reason: strin
   const clean = messages.filter((message) => messageRecord(message)?.customType !== ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE);
   return { messages: [...clean, diagnosticMessage(code, reason, clean.at(-1)?.timestamp ?? 0)] };
 }
-export type ContextGroup = { indices: number[]; calls: { id: string; name: string; arguments: unknown }[]; failed: boolean };
+export type ContextGroup = {
+  indices: [number, ...number[]];
+  lastIndex: number;
+  calls: { id: string; name: string; arguments: unknown }[];
+  failed: boolean;
+};
 export function groupToolMessages(messages: readonly ContextMessage[], start = 0, end = messages.length): ContextGroup[] | undefined {
   const groups: ContextGroup[] = [];
   const owners = new Map<string, ContextGroup>();
@@ -88,12 +93,13 @@ export function groupToolMessages(messages: readonly ContextMessage[], start = 0
       const group = typeof id === "string" ? owners.get(id) : undefined;
       if (!group || typeof id !== "string" || completed.has(id)) return undefined;
       group.indices.push(index);
+      group.lastIndex = index;
       group.failed ||= record.isError === true;
       completed.add(id);
       continue;
     }
     if (!toolCallIds(record)) return undefined;
-    const group: ContextGroup = { indices: [index], calls: message.role === "assistant" ? message.content.filter(part => part?.type === "toolCall") : [],
+    const group: ContextGroup = { indices: [index], lastIndex: index, calls: message.role === "assistant" ? message.content.filter(part => part?.type === "toolCall") : [],
       failed: record.role === "assistant" && (record.stopReason === "error" || record.stopReason === "aborted") };
     for (const call of group.calls) {
       if (owners.has(call.id)) return undefined;

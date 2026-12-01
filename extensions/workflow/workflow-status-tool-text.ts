@@ -11,10 +11,10 @@ function excerpt(text: string | undefined, limit = 400) {
 
 /** Model-facing observation: full histories stay in the explicit detail response and UI. */
 export function workflowStatusToolSummary(state: ExtensionRuntimeState, memory?: TaskMemoryView) {
-  const view = createCurrentWorkflowStatusView(state);
+  const workflow = state.workflowState;
+  const view = createCurrentWorkflowStatusView(state, workflow);
   const fullHint = '完整规划、任务历史与身份：task_workflow(action="status", detail="full")；真实来源可用 evidenceIds 定向读取。';
-  if (view.kind !== "workflow") return formatWorkflowStatusText(view);
-  const workflow = state.workflowState!;
+  if (!workflow || view.kind !== "workflow") return formatWorkflowStatusText(view);
   const step = nextWorkflowAction(state);
   const current = workflow.tasks.find(task => task.id === workflow.currentTaskId);
   const blocked = workflow.tasks.filter(task => task.status === "blocked");

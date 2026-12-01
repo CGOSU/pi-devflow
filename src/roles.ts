@@ -7,6 +7,7 @@ import type {
   RoleConfigResult,
   RoleModelConfig,
   RoleModelOption,
+  ResolvedModelStrategy,
   ResolvedRoleConfig,
   ThinkingLevel,
   WorkflowExecutor,
@@ -411,10 +412,18 @@ function parseRoleConfig(source: Record<string, unknown>): ResolvedRoleConfig {
     throw configError("MODEL_STRATEGY_INVALID", "模型策略必须是 roles 或 auto");
   }
   const autoModel = source.autoModel === undefined ? undefined : unwrapRoleResult(parseAutoModel(source.autoModel));
-  if (source.modelStrategy === "auto" && !autoModel) throw configError("AUTO_MODEL_MISSING", "Auto 策略需要配置固定模型");
+  let strategy: ResolvedModelStrategy;
+  if (source.modelStrategy === "auto") {
+    if (!autoModel) throw configError("AUTO_MODEL_MISSING", "Auto 策略需要配置固定模型");
+    strategy = { modelStrategy: "auto", autoModel };
+  } else {
+    strategy = {
+      ...(source.modelStrategy === "roles" ? { modelStrategy: "roles" } : {}),
+      ...(autoModel ? { autoModel } : {}),
+    };
+  }
   const resolved: ResolvedRoleConfig = {
-    ...(source.modelStrategy !== undefined ? { modelStrategy: source.modelStrategy } : {}),
-    ...(autoModel ? { autoModel } : {}),
+    ...strategy,
     schemaVersion: ROLE_CONFIG_SCHEMA_VERSION,
     ...(requiresAutomaticMigration ? { requiresAutomaticMigration: true as const } : {}),
     workflowMode: unwrapRoleResult(resolveWorkflowMode(source)),

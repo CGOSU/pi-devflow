@@ -33,11 +33,15 @@ export type ControlCenterDependencies = {
   ) => Promise<WorkflowCommandResult>;
 };
 
-function roleMenuItems(config: ResolvedRoleConfig, roleNames: string[]) {
+function roleMenuItems(
+  config: ResolvedRoleConfig,
+  roleNames: string[],
+  selectedStrategy: ResolvedRoleConfig["modelStrategy"],
+) {
   return [
     {
       value: "strategy",
-      label: config.modelStrategy === "auto" ? "● 模型策略 · Auto（固定模型）" : "● 模型策略 · 按职责配置",
+      label: selectedStrategy === "auto" ? "● 模型策略 · Auto（固定模型）" : "● 模型策略 · 按职责配置",
       description: "选择后返回此页，再配置模型和推理强度",
     },
     ...(config.requiresAutomaticMigration ? [{
@@ -45,7 +49,7 @@ function roleMenuItems(config: ResolvedRoleConfig, roleNames: string[]) {
       label: "启用全自动并迁移旧配置",
       description: "旧配置限制自动切换；仅明确启用后生效，显式保存才写入文件",
     }] : []),
-    ...(config.modelStrategy === "auto" ? [
+    ...(selectedStrategy === "auto" ? [
       {
         value: "auto-model",
         label: `● 模型 ${config.autoModel ? shortModelName(config.autoModel.model) : "未配置"}`,
@@ -243,13 +247,13 @@ export function createControlCenter(deps: ControlCenterDependencies) {
       catch (error) { ctx.ui.notify(String(error instanceof Error ? error.message : error), "error"); }
     };
     while (true) {
-      const displayConfig = { ...config, modelStrategy: selectedStrategy };
-      const action = await showMenu(ctx, "角色与模型", roleMenuItems(displayConfig, state.configuredRoleNames), saveOptions);
+      const items = roleMenuItems(config, state.configuredRoleNames, selectedStrategy);
+      const action = await showMenu(ctx, "角色与模型", items, saveOptions);
       if (!action || isMenuBack(action)) return;
       if (action === "strategy") {
         let appliedAuto = false;
         try {
-          const strategy = await configureModelStrategy(ctx, displayConfig);
+          const strategy = await configureModelStrategy(ctx, { modelStrategy: selectedStrategy });
           if (strategy === "roles") roleRuntime.stageRoleConfig({ modelStrategy: "roles" });
           if (strategy === "auto" && config.autoModel) {
             await stageAutoModel(ctx, config.autoModel, roleRuntime);

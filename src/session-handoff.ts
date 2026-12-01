@@ -6,7 +6,8 @@ import { getNextWorkflowTask } from "./workflow-queries.ts";
 import { hydrateWorkflowState } from "./workflow-hydration.ts";
 import type { WorkflowState } from "./workflow-types.ts";
 import { parseTaskMemory, taskMemoryError, type TaskCheckpoint } from "./task-memory.ts";
-import { isRecord } from "./value-guards.ts";
+import { parseTaskCheckpoint } from "./task-memory-parsing.ts";
+import { isRecord, isUnknownArray } from "./value-guards.ts";
 
 export const SESSION_HANDOFF_ENTRY = "pi-init-session-handoff";
 export const SESSION_HANDOFF_ACTIVATE = "pi-init-session-handoff-activate";
@@ -28,7 +29,8 @@ export function handoffBoundary(state: WorkflowState | undefined) {
   return blocked ? state.tasks.some(task => task.status === "blocked") : Boolean(getNextWorkflowTask({ ...state, status: "running" }));
 }
 export function handoffHash(value: unknown) { return jsonHash(value); }
-export function workflowContentHash(state: WorkflowState) {
+// Hash the original persisted fields, not a hydrated copy that may reorder or normalize them.
+export function workflowContentHash(state: WorkflowState | Record<string, unknown>) {
   return handoffHash([state.workflowId, state.planVersion, state.plan, state.tasks, state.goals, state.revisions]);
 }
 type HandoffSource = { taskId: string; evidenceIds: string[]; sourceSessionId: string; sourceFile: string };
@@ -54,10 +56,8 @@ export function buildSessionHandoff(state: WorkflowState, branch: readonly Sessi
     if (!memory.checkpoint) return [];
     return [{ taskId: memory.identity.taskId, checkpoint: memory.checkpoint, historical: true as const, sourceSessionId: memory.identity.sessionId, sourceFile }];
   }).filter((item, index, all) => all.findIndex(other => other.taskId === item.taskId) === index);
-  const inherited = [...branch].reverse().find(entry => entry.type === "custom" && entry.customType === SESSION_HANDOFF_ENTRY && (entry.data as { kind?: string })?.kind === "incoming");
-  const previousPacket = inheritedPacket ?? (inherited?.type === "custom" ? (inherited.data as { packet?: InheritedHandoff }).packet : undefined);
-  const previous = previousPacket?.sources ?? [];
-  const checkpoints = [...recentCheckpoints, ...(previousPacket?.context?.checkpoints ?? [])]
+  const previous = inheritedPacket?.sources ?? [];
+  const checkpoints = [...recentCheckpoints, ...(inheritedPacket?.context.checkpoints ?? [])]
     .filter((item, index, all) => state.tasks.some(task => task.id === item.taskId) && all.findIndex(other => other.taskId === item.taskId) === index);
   const sources = state.tasks.filter(task => task.status === "completed").flatMap(task => task.verificationEvidenceIds?.length
     ? [{ taskId: task.id, evidenceIds: task.verificationEvidenceIds, sourceSessionId: state.sessionId, sourceFile }]
@@ -92,23 +92,116 @@ export function handoffEnvelope(snapshot: SessionHandoffSnapshot, id: string): S
   if (Buffer.byteLength(JSON.stringify(packet), "utf8") > SESSION_HANDOFF_MAX_BYTES) throw new Error("交接manifest超过32 KiB，未开始转移");
   return packet;
 }
-export function resolveHandoffSnapshot(packet: SessionHandoffPacket, entries: readonly SessionEntry[]): SessionHandoffSnapshot {
-  let snapshot: SessionHandoffSnapshot;
+function readHandoffHistory(snapshot: Record<string, unknown>): InheritedHandoff {
+  const { sources, context } = snapshot;
+  if (!isUnknownArray(sources) || !isRecord(context)) throw new Error("交接快照历史上下文无效");
+  const checkedSources = sources.map((source): HandoffSource => {
+    if (!isRecord(source)) throw new Error("交接快照验证来源无效");
+    const { taskId, evidenceIds, sourceSessionId, sourceFile } = source;
+    if (
+      typeof taskId !== "string" ||
+      typeof sourceSessionId !== "string" ||
+      typeof sourceFile !== "string" ||
+      !isUnknownArray(evidenceIds) ||
+      !evidenceIds.every((id) => typeof id === "string")
+    )
+      throw new Error("交接快照验证来源无效");
+    return { ...source, taskId, evidenceIds, sourceSessionId, sourceFile };
+  });
+  // Older inline snapshots may omit checkpoints or checkpoint provenance.
+  const checkpoints = context.checkpoints === undefined ? [] : context.checkpoints;
+  if (!isUnknownArray(checkpoints)) throw new Error("交接快照历史断点无效");
+  const checkedCheckpoints = checkpoints.map((item): HistoricalCheckpoint => {
+    if (!isRecord(item)) throw new Error("交接快照历史断点无效");
+    const { taskId, historical, sourceSessionId, sourceFile } = item;
+    if (
+      typeof taskId !== "string" ||
+      historical !== true ||
+      (sourceSessionId !== undefined && typeof sourceSessionId !== "string") ||
+      (sourceFile !== undefined && typeof sourceFile !== "string")
+    )
+      throw new Error("交接快照历史断点无效");
+    const checkpoint = parseTaskCheckpoint(item.checkpoint);
+    if (!checkpoint.ok)
+      return taskMemoryError(checkpoint.code, "交接快照历史断点无效：" + checkpoint.message);
+    return {
+      ...item,
+      taskId,
+      historical,
+      checkpoint: checkpoint.value,
+      ...(sourceSessionId !== undefined && { sourceSessionId }),
+      ...(sourceFile !== undefined && { sourceFile }),
+    };
+  });
+  return { sources: checkedSources, context: { ...context, checkpoints: checkedCheckpoints } };
+}
+export function resolveHandoffSnapshot(packet: unknown, entries: readonly SessionEntry[]) {
+  if (!isRecord(packet) || !isRecord(packet.context)) throw new Error("交接快照格式无效");
+  let snapshot = packet;
   if ("snapshot" in packet) {
     const reference = packet.snapshot;
-    if (packet.version !== 2 || !reference || typeof reference.id !== "string") throw new Error("交接快照引用无效");
-    const matches = entries.filter(entry => entry.type === "custom" && entry.customType === SESSION_HANDOFF_ENTRY
-      && (entry.data as { kind?: string; id?: string })?.kind === "snapshot" && (entry.data as { id?: string }).id === reference.id);
-    if (matches.length !== 1 || matches[0].type !== "custom") throw new Error("交接快照缺失或重复");
-    const record = matches[0].data as { version?: number; packet?: SessionHandoffSnapshot };
-    if (record.version !== 1 || !record.packet || handoffHash(record.packet) !== reference.hash
-      || Buffer.byteLength(JSON.stringify(record.packet), "utf8") !== reference.bytes) throw new Error("交接快照hash或字节数不符");
+    if (
+      packet.version !== 2 ||
+      !isRecord(reference) ||
+      typeof reference.id !== "string" ||
+      typeof reference.hash !== "string" ||
+      typeof reference.bytes !== "number" ||
+      !Number.isSafeInteger(reference.bytes) ||
+      reference.bytes <= 0 ||
+      typeof reference.workflowId !== "string" ||
+      typeof reference.sourceSessionId !== "string"
+    )
+      throw new Error("交接快照引用无效");
+    const matches = entries.filter(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === SESSION_HANDOFF_ENTRY &&
+        isRecord(entry.data) &&
+        entry.data.kind === "snapshot" &&
+        entry.data.id === reference.id,
+    );
+    const [match] = matches;
+    if (matches.length !== 1 || match?.type !== "custom" || !isRecord(match.data))
+      throw new Error("交接快照缺失或重复");
+    const record = match.data;
+    if (
+      record.version !== 1 ||
+      !isRecord(record.packet) ||
+      handoffHash(record.packet) !== reference.hash ||
+      Buffer.byteLength(JSON.stringify(record.packet), "utf8") !== reference.bytes
+    )
+      throw new Error("交接快照hash或字节数不符");
     snapshot = record.packet;
-    if (snapshot.workflow?.workflowId !== reference.workflowId || snapshot.workflow?.sessionId !== reference.sourceSessionId) throw new Error("交接快照身份不符");
-  } else snapshot = packet;
-  if (!snapshot.workflow || !Array.isArray(snapshot.sources) || !snapshot.context
-    || !hydrateWorkflowState(snapshot.workflow).ok || !handoffBoundary(snapshot.workflow)) throw new Error("交接快照工作流无效或不在安全边界");
-  return snapshot;
+    if (
+      !isRecord(snapshot.workflow) ||
+      snapshot.workflow.workflowId !== reference.workflowId ||
+      snapshot.workflow.sessionId !== reference.sourceSessionId
+    )
+      throw new Error("交接快照身份不符");
+  }
+  const raw = snapshot.workflow;
+  const hydrated = hydrateWorkflowState(raw);
+  const invalidWorkflow = () => new Error("交接快照工作流无效或不在安全边界");
+  if (!isRecord(raw) || !hydrated.ok) throw invalidWorkflow();
+  const { workflowId, sessionId, planVersion, recoveryGeneration } = hydrated.value;
+  if (
+    !workflowId ||
+    !sessionId ||
+    workflowId !== raw.workflowId ||
+    sessionId !== raw.sessionId ||
+    planVersion === undefined ||
+    recoveryGeneration === undefined
+  )
+    throw invalidWorkflow();
+  const workflow: WorkflowState = {
+    ...hydrated.value,
+    workflowId,
+    sessionId,
+    planVersion,
+    recoveryGeneration,
+  };
+  if (!handoffBoundary(workflow)) throw invalidWorkflow();
+  return { ...readHandoffHistory(snapshot), workflow, workflowHash: workflowContentHash(raw) };
 }
 /** Human-readable confirmation text; the packet itself is not shown as raw JSON. */
 export function sessionHandoffPreview(snapshot: SessionHandoffSnapshot, packet: SessionHandoffPacket) {
@@ -164,7 +257,7 @@ export function sessionHandoffSeed(packet: SessionHandoffPacket, snapshot: Sessi
   if (Buffer.byteLength(seed, "utf8") > SESSION_HANDOFF_MAX_BYTES) throw new Error("交接来源定位超过32 KiB，未开始转移");
   return seed;
 }
-export function importedWorkflow(packet: SessionHandoffSnapshot, sessionId: string) {
+export function importedWorkflow(packet: Pick<SessionHandoffSnapshot, "workflow">, sessionId: string) {
   if (!sessionId || sessionId === packet.workflow.sessionId) throw new Error("目标必须是新的session");
   const next = cloneState(packet.workflow);
   delete next.stoppedAt;
