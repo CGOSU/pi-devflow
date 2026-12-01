@@ -3,10 +3,10 @@
   "version": "2.0.11",
   "private": true,
   "description": "为项目生成 AI Coding 协作规则、项目记忆和自动模型切换 Skill",
-  "type": "module",
   "keywords": [
     "pi-package"
   ],
+  "license": "UNLICENSED",
   "files": [
     "extensions",
     "src",
@@ -20,6 +20,7 @@
     "README.md",
     "THIRD-PARTY-NOTICES"
   ],
+  "type": "module",
   "scripts": {
     "test": "node ./scripts/test.js",
     "pack:plugin": "npm pack",
@@ -34,13 +35,16 @@
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.3"
   },
-  "pi": {
-    "extensions": [
-      "./extensions/index.ts"
-    ],
-    "skills": [
-      "./skills"
-    ]
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
+    "@earendil-works/pi-ai": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-tui": "1.6.1",
+    "@types/node": "^22.20.5",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "tsrs": "7.1.0-beta.tsrs6",
+    "typescript": "^5.9.3"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.6.1",
@@ -51,14 +55,12 @@
   "engines": {
     "node": ">=22.19.0"
   },
-  "license": "UNLICENSED",
-  "devDependencies": {
-    "@earendil-works/pi-ai": "1.6.1",
-    "@earendil-works/pi-coding-agent": "1.6.1",
-    "@earendil-works/pi-tui": "1.6.1",
-    "@types/node": "^22.20.5",
-    "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "typescript": "^5.9.3"
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
   }
 }
