@@ -1,6 +1,6 @@
-import { summarizeCostSource } from "./core.js";
-import { readUsageState } from "./database.js";
-import { numberValue, averageTps } from "./numbers.js";
+import { summarizeCostSource } from './core.js'
+import { readUsageState } from './database.js'
+import { numberValue, averageTps } from './numbers.js'
 
 export async function readSummary(connection, range) {
   const rowsReader = await connection.runAndReadAll(
@@ -27,7 +27,7 @@ export async function readSummary(connection, range) {
       ORDER BY cost DESC
     `,
     { start_date: range.startDate, end_date: range.endDate },
-  );
+  )
   const speedReader = await connection.runAndReadAll(
     `
       WITH unique_events AS (
@@ -43,7 +43,7 @@ export async function readSummary(connection, range) {
       GROUP BY model
     `,
     { start_date: range.startDate, end_date: range.endDate },
-  );
+  )
   const sessionsReader = await connection.runAndReadAll(
     `
       WITH unique_events AS (
@@ -56,7 +56,7 @@ export async function readSummary(connection, range) {
       WHERE occurrence = 1 AND event_date >= $start_date AND event_date <= $end_date
     `,
     { start_date: range.startDate, end_date: range.endDate },
-  );
+  )
   const durationReader = await connection.runAndReadAll(
     `
       SELECT
@@ -67,17 +67,17 @@ export async function readSummary(connection, range) {
       WHERE report_date >= $start_date AND report_date <= $end_date AND scope = 'overall'
     `,
     { start_date: range.startDate, end_date: range.endDate },
-  );
+  )
   const speedByModel = new Map(
-    speedReader.getRowObjects().map((row) => [
+    speedReader.getRowObjects().map(row => [
       row.model,
       {
         outputTokens: numberValue(row.output_tokens),
         generationSeconds: numberValue(row.generation_seconds),
       },
     ]),
-  );
-  const rows = rowsReader.getRowObjects().map((row) => ({
+  )
+  const rows = rowsReader.getRowObjects().map(row => ({
     model: row.model,
     calls: numberValue(row.calls),
     input: numberValue(row.input),
@@ -88,22 +88,22 @@ export async function readSummary(connection, range) {
     cost: numberValue(row.cost),
     costSource: row.cost_source,
     avgTps: averageTps(speedByModel.get(row.model)),
-  }));
+  }))
   const speed = [...speedByModel.values()].reduce(
     (total, value) => ({
       outputTokens: total.outputTokens + value.outputTokens,
       generationSeconds: total.generationSeconds + value.generationSeconds,
     }),
     { outputTokens: 0, generationSeconds: 0 },
-  );
-  const durationRow = durationReader.getRowObjects()[0];
+  )
+  const durationRow = durationReader.getRowObjects()[0]
   const duration = {
     sessions: numberValue(sessionsReader.getRowObjects()[0]?.sessions),
     activeSeconds: numberValue(durationRow?.active_seconds),
     modelWaitSeconds: numberValue(durationRow?.model_wait_seconds),
     sessionSpanSeconds: numberValue(durationRow?.session_span_seconds),
-  };
-  const usageState = await readUsageState(connection);
+  }
+  const usageState = await readUsageState(connection)
   return {
     date: range.date,
     sessions: numberValue(sessionsReader.getRowObjects()[0]?.sessions),
@@ -114,5 +114,5 @@ export async function readSummary(connection, range) {
     updatedAt: Number.isFinite(usageState?.checkedMs)
       ? new Date(usageState.checkedMs).toISOString()
       : undefined,
-  };
+  }
 }

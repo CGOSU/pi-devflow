@@ -1,237 +1,249 @@
-import assert from "node:assert/strict";
-import test from "node:test";
-import { createWorkflowActions } from "../extensions/workflow/workflow-actions.ts";
-import { createExtensionRuntimeState } from "../extensions/runtime-state.ts";
-import { createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, workflowReplanIdentity } from "../src/workflow.ts";
-import { transitionWorkflowDispatch, transitionWorkflowLifecycle } from "../src/workflow-orchestrator.ts";
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createWorkflowActions } from '../extensions/workflow/workflow-actions.ts'
+import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
+import { createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow.ts'
+import { transitionWorkflowDispatch, transitionWorkflowLifecycle } from '../src/workflow-orchestrator.ts'
 
-function plan(summary, id) { return { summary, tasks: [{ id, task: summary, role: "developer-test", files: ["src"], acceptanceCriteria: ["测试通过"] }] }; }
+function plan(summary, id) {
+  return { summary, tasks: [{ id, task: summary, role: 'developer-test', files: ['src'], acceptanceCriteria: ['测试通过'] }] }
+}
 
-function flatState() { return createWorkflowState({ ...plan("目标", "child-task"), sessionId: "test-session" }, 100); }
+function flatState() {
+  return createWorkflowState({ ...plan('目标', 'child-task'), sessionId: 'test-session' }, 100)
+}
 
 function actionHarness(initial, options = {}) {
-  const state = createExtensionRuntimeState();
-  state.workflowState = initial;
+  const state = createExtensionRuntimeState()
+  state.workflowState = initial
 
-  const order = [];
+  const order = []
   const ctx = {
     isProjectTrusted: () => true,
     sessionManager: {
-      getSessionId: () => "test-session",
-      getBranch: () => [{ type: "custom_message", customType: "pi-init-workflow-task", details: workflowHandoffIdentity(initial) }, { type: "custom_message", customType: "pi-init-workflow-replan", details: workflowReplanIdentity(initial) }],
+      getSessionId: () => 'test-session',
+      getBranch: () => [{ type: 'custom_message', customType: 'pi-init-workflow-task', details: workflowHandoffIdentity(initial) }, { type: 'custom_message', customType: 'pi-init-workflow-replan', details: workflowReplanIdentity(initial) }],
     },
     ui: { notify() {} },
-  };
+  }
   const actions = createWorkflowActions(state, {
     roleRuntime: {
-      activeRoleFor: () => ({ role: options.role ?? "developer-test" }),
+      activeRoleFor: () => ({ role: options.role ?? 'developer-test' }),
 
     },
     store: {
       persistWorkflowState: (next) => {
-        order.push("persist");
-        if (options.fail) throw new Error("session write failed");
-        state.workflowState = next;
-        return next;
+        order.push('persist')
+        if (options.fail)
+          throw new Error('session write failed')
+        state.workflowState = next
+        return next
       },
     },
     report: {
-      formatWorkflowState: () => "状态",
-      formatWorkflowPauseSummary: () => "暂停",
+      formatWorkflowState: () => '状态',
+      formatWorkflowPauseSummary: () => '暂停',
     },
-    dispatch: { scheduleWorkflow: async () => { order.push("schedule"); } },
-  });
-  return { state, actions, ctx, order };
+    dispatch: { scheduleWorkflow: async () => {
+      order.push('schedule')
+    } },
+  })
+  return { state, actions, ctx, order }
 }
 
-test("扁平工作流取消写入失败不提前撤销续跑", async () => {
-  const initial = flatState();
-  const h = actionHarness(initial, { fail: true });
-  await assert.rejects(h.actions.runTaskWorkflowAction({ action: "cancel", ...workflowActionIdentity(initial) }, undefined, h.ctx), /session write failed/);
-  assert.equal(h.state.workflowState, initial);
-  assert.deepEqual(h.order, ["persist"]);
-});
+test('扁平工作流取消写入失败不提前撤销续跑', async () => {
+  const initial = flatState()
+  const h = actionHarness(initial, { fail: true })
+  await assert.rejects(h.actions.runTaskWorkflowAction({ action: 'cancel', ...workflowActionIdentity(initial) }, undefined, h.ctx), /session write failed/)
+  assert.equal(h.state.workflowState, initial)
+  assert.deepEqual(h.order, ['persist'])
+})
 
-test("扁平工作流取消只提交一次终态，不启动其他副作用", async () => {
-  const initial = flatState();
-  const h = actionHarness(initial);
-  await h.actions.runTaskWorkflowAction({ action: "cancel", ...workflowActionIdentity(initial) }, undefined, h.ctx);
-  assert.deepEqual(h.order, ["persist"]);
-  assert.equal(h.state.workflowState.workflowId, initial.workflowId);
-  assert.equal(h.state.workflowState.status, "cancelled");
-});
+test('扁平工作流取消只提交一次终态，不启动其他副作用', async () => {
+  const initial = flatState()
+  const h = actionHarness(initial)
+  await h.actions.runTaskWorkflowAction({ action: 'cancel', ...workflowActionIdentity(initial) }, undefined, h.ctx)
+  assert.deepEqual(h.order, ['persist'])
+  assert.equal(h.state.workflowState.workflowId, initial.workflowId)
+  assert.equal(h.state.workflowState.status, 'cancelled')
+})
 
 function executingState(initial = flatState()) {
-  const prepared = startWorkflowTask(initial, undefined, 110);
-  const identity = workflowHandoffIdentity(prepared);
-  const dispatching = transitionWorkflowDispatch(prepared, { type: "task-dispatch-requested", identity }, 111).state;
-  return transitionWorkflowDispatch(dispatching, { type: "task-started", identity }, 112).state;
+  const prepared = startWorkflowTask(initial, undefined, 110)
+  const identity = workflowHandoffIdentity(prepared)
+  const dispatching = transitionWorkflowDispatch(prepared, { type: 'task-dispatch-requested', identity }, 111).state
+  return transitionWorkflowDispatch(dispatching, { type: 'task-started', identity }, 112).state
 }
 
 function completionEvent(state) {
   return {
-    type: "task-completed", identity: workflowHandoffIdentity(state),
-    completionSummary: "目标完成", implementationRationale: "保留父层进度，不重复副作用", verification: [{ check: "fixture check", status: "passed", details: "测试通过" }],
-  };
+    type: 'task-completed',
+    identity: workflowHandoffIdentity(state),
+    completionSummary: '目标完成',
+    implementationRationale: '保留父层进度，不重复副作用',
+    verification: [{ check: 'fixture check', status: 'passed', details: '测试通过' }],
+  }
 }
 
 function completionParams(state) {
-  const { type: _type, identity, ...result } = completionEvent(state);
-  return { action: "complete", ...identity, ...result };
+  const { type: _type, identity, ...result } = completionEvent(state)
+  return { action: 'complete', ...identity, ...result }
 }
 
-test("扁平工作流完成写入失败保留原状态，成功后只提交一次终态", async () => {
-  const initial = executingState();
-  const failed = actionHarness(initial, { fail: true });
-  await assert.rejects(failed.actions.runTaskWorkflowAction(completionParams(initial), undefined, failed.ctx), /session write failed/);
-  assert.equal(failed.state.workflowState, initial);
-  assert.deepEqual(failed.order, ["persist"]);
-  const h = actionHarness(initial);
-  const result = await h.actions.runTaskWorkflowAction(completionParams(initial), undefined, h.ctx);
-  assert.deepEqual(h.order, ["persist"]);
-  assert.equal(h.state.workflowState.workflowId, initial.workflowId);
-  assert.equal(h.state.workflowState.tasks[0].status, "completed");
-  assert.match(result.content[0].text, /工作流已完成/);
-});
+test('扁平工作流完成写入失败保留原状态，成功后只提交一次终态', async () => {
+  const initial = executingState()
+  const failed = actionHarness(initial, { fail: true })
+  await assert.rejects(failed.actions.runTaskWorkflowAction(completionParams(initial), undefined, failed.ctx), /session write failed/)
+  assert.equal(failed.state.workflowState, initial)
+  assert.deepEqual(failed.order, ['persist'])
+  const h = actionHarness(initial)
+  const result = await h.actions.runTaskWorkflowAction(completionParams(initial), undefined, h.ctx)
+  assert.deepEqual(h.order, ['persist'])
+  assert.equal(h.state.workflowState.workflowId, initial.workflowId)
+  assert.equal(h.state.workflowState.tasks[0].status, 'completed')
+  assert.match(result.content[0].text, /工作流已完成/)
+})
 
-test("生命周期转换确定、输入不变，完成状态单一", () => {
-  const initial = executingState();
-  const snapshot = structuredClone(initial);
-  const event = completionEvent(initial);
-  const result = transitionWorkflowLifecycle(initial, event, 120);
-  assert.deepEqual(initial, snapshot);
-  assert.deepEqual(transitionWorkflowLifecycle(initial, event, 120), result);
-  assert.equal(result.taskState.workflowId, initial.workflowId);
-  assert.equal(result.taskState.status, "completed");
-  assert.equal(result.state.workflowId, initial.workflowId);
-  assert.deepEqual(result.state, result.taskState);
-});
+test('生命周期转换确定、输入不变，完成状态单一', () => {
+  const initial = executingState()
+  const snapshot = structuredClone(initial)
+  const event = completionEvent(initial)
+  const result = transitionWorkflowLifecycle(initial, event, 120)
+  assert.deepEqual(initial, snapshot)
+  assert.deepEqual(transitionWorkflowLifecycle(initial, event, 120), result)
+  assert.equal(result.taskState.workflowId, initial.workflowId)
+  assert.equal(result.taskState.status, 'completed')
+  assert.equal(result.state.workflowId, initial.workflowId)
+  assert.deepEqual(result.state, result.taskState)
+})
 
-test("完成与阻塞事件校验全部 handoff 身份字段，迟到结果不能绑定父层", () => {
-  const initial = executingState();
-  const completed = transitionWorkflowLifecycle(initial, completionEvent(initial), 120);
-  for (const event of [completionEvent(initial), { type: "task-blocked", identity: workflowHandoffIdentity(initial), reason: "缺少权限" }]) {
+test('完成与阻塞事件校验全部 handoff 身份字段，迟到结果不能绑定父层', () => {
+  const initial = executingState()
+  const completed = transitionWorkflowLifecycle(initial, completionEvent(initial), 120)
+  for (const event of [completionEvent(initial), { type: 'task-blocked', identity: workflowHandoffIdentity(initial), reason: '缺少权限' }]) {
     for (const key of Object.keys(event.identity)) {
-      const value = event.identity[key];
-      const identity = { ...event.identity, [key]: typeof value === "number" ? value + 1 : "stale" };
-      assert.throws(() => transitionWorkflowLifecycle(initial, { ...event, identity }, 121), { code: "WORKFLOW_ACTION_IDENTITY_STALE" }, key);
+      const value = event.identity[key]
+      const identity = { ...event.identity, [key]: typeof value === 'number' ? value + 1 : 'stale' }
+      assert.throws(() => transitionWorkflowLifecycle(initial, { ...event, identity }, 121), { code: 'WORKFLOW_ACTION_IDENTITY_STALE' }, key)
     }
-    assert.throws(() => transitionWorkflowLifecycle(completed.state, event, 122), { code: "WORKFLOW_ACTION_IDENTITY_STALE" });
-    assert.throws(() => transitionWorkflowLifecycle(completed.taskState, event, 122), { code: "WORKFLOW_ACTION_IDENTITY_STALE" });
+    assert.throws(() => transitionWorkflowLifecycle(completed.state, event, 122), { code: 'WORKFLOW_ACTION_IDENTITY_STALE' })
+    assert.throws(() => transitionWorkflowLifecycle(completed.taskState, event, 122), { code: 'WORKFLOW_ACTION_IDENTITY_STALE' })
   }
-});
+})
 
-test("queued 任务在验收时补记真实启动，prepared 阶段仍拒绝", () => {
-  const prepared = startWorkflowTask(flatState(), undefined, 110);
-  const identity = workflowHandoffIdentity(prepared);
-  const dispatching = transitionWorkflowDispatch(prepared, { type: "task-dispatch-requested", identity }, 111).state;
-  const queued = transitionWorkflowDispatch(dispatching, { type: "task-queued", identity }, 112).state;
-  assert.throws(() => transitionWorkflowLifecycle(prepared, completionEvent(prepared), 115), { code: "WORKFLOW_TASK_NOT_STARTED" });
-  assert.throws(() => transitionWorkflowLifecycle(prepared, { type: "task-blocked", identity, reason: "阻塞" }, 115), { code: "WORKFLOW_TASK_NOT_STARTED" });
+test('queued 任务在验收时补记真实启动，prepared 阶段仍拒绝', () => {
+  const prepared = startWorkflowTask(flatState(), undefined, 110)
+  const identity = workflowHandoffIdentity(prepared)
+  const dispatching = transitionWorkflowDispatch(prepared, { type: 'task-dispatch-requested', identity }, 111).state
+  const queued = transitionWorkflowDispatch(dispatching, { type: 'task-queued', identity }, 112).state
+  assert.throws(() => transitionWorkflowLifecycle(prepared, completionEvent(prepared), 115), { code: 'WORKFLOW_TASK_NOT_STARTED' })
+  assert.throws(() => transitionWorkflowLifecycle(prepared, { type: 'task-blocked', identity, reason: '阻塞' }, 115), { code: 'WORKFLOW_TASK_NOT_STARTED' })
 
-  const completed = transitionWorkflowLifecycle(queued, completionEvent(queued), 120);
-  assert.equal(completed.taskState.tasks[0].status, "completed");
-  assert.equal(completed.taskState.tasks[0].startedAt, 120);
-  assert.equal(completed.taskState.tasks[0].executionStartedAt, 120);
-  assert.equal(completed.taskState.tasks[0].completedAt, 120);
+  const completed = transitionWorkflowLifecycle(queued, completionEvent(queued), 120)
+  assert.equal(completed.taskState.tasks[0].status, 'completed')
+  assert.equal(completed.taskState.tasks[0].startedAt, 120)
+  assert.equal(completed.taskState.tasks[0].executionStartedAt, 120)
+  assert.equal(completed.taskState.tasks[0].completedAt, 120)
 
-  const blocked = transitionWorkflowLifecycle(queued, { type: "task-blocked", identity, reason: "阻塞" }, 120);
-  assert.equal(blocked.taskState.tasks[0].status, "blocked");
-  assert.equal(blocked.taskState.tasks[0].executionStartedAt, 120);
-});
+  const blocked = transitionWorkflowLifecycle(queued, { type: 'task-blocked', identity, reason: '阻塞' }, 120)
+  assert.equal(blocked.taskState.tasks[0].status, 'blocked')
+  assert.equal(blocked.taskState.tasks[0].executionStartedAt, 120)
+})
 
-test("未知结果重试仍须显式确认，重试后旧事件失效", () => {
-  const initial = executingState();
-  const recovered = recoverWorkflowState(initial, "test-session", 120);
-  assert.equal(recovered.ok, true);
-  const event = { type: "task-retried", identity: workflowActionIdentity(recovered.value), taskId: "child-task", confirmUnknownOutcome: false };
-  assert.throws(() => transitionWorkflowLifecycle(recovered.value, event, 121), { code: "WORKFLOW_UNKNOWN_OUTCOME_CONFIRMATION_REQUIRED" });
-  const retried = transitionWorkflowLifecycle(recovered.value, { ...event, confirmUnknownOutcome: true }, 122);
-  assert.equal(retried.state.status, "running");
-  assert.equal(retried.state.tasks[0].status, "pending");
-  assert.equal(retried.state.tasks[0].status, "pending");
-  assert.throws(() => transitionWorkflowLifecycle(retried.state, { ...event, confirmUnknownOutcome: true }, 123), { code: "WORKFLOW_ACTION_IDENTITY_STALE" });
-});
+test('未知结果重试仍须显式确认，重试后旧事件失效', () => {
+  const initial = executingState()
+  const recovered = recoverWorkflowState(initial, 'test-session', 120)
+  assert.equal(recovered.ok, true)
+  const event = { type: 'task-retried', identity: workflowActionIdentity(recovered.value), taskId: 'child-task', confirmUnknownOutcome: false }
+  assert.throws(() => transitionWorkflowLifecycle(recovered.value, event, 121), { code: 'WORKFLOW_UNKNOWN_OUTCOME_CONFIRMATION_REQUIRED' })
+  const retried = transitionWorkflowLifecycle(recovered.value, { ...event, confirmUnknownOutcome: true }, 122)
+  assert.equal(retried.state.status, 'running')
+  assert.equal(retried.state.tasks[0].status, 'pending')
+  assert.equal(retried.state.tasks[0].status, 'pending')
+  assert.throws(() => transitionWorkflowLifecycle(retried.state, { ...event, confirmUnknownOutcome: true }, 123), { code: 'WORKFLOW_ACTION_IDENTITY_STALE' })
+})
 
-test("命令重试先持久化再调度，写入失败不调度", async () => {
-  const initial = executingState();
-  const blocked = transitionWorkflowLifecycle(initial, { type: "task-blocked", identity: workflowHandoffIdentity(initial), reason: "缺少权限" }, 120).state;
-  const failed = actionHarness(blocked, { fail: true });
-  await failed.actions.workflowCommand("retry", "child-task", failed.ctx);
-  assert.deepEqual(failed.order, ["persist"]);
-  assert.equal(failed.state.workflowState, blocked);
-  const h = actionHarness(blocked);
-  await h.actions.workflowCommand("retry", "child-task", h.ctx);
-  assert.deepEqual(h.order, ["persist", "schedule"]);
-  assert.equal(h.state.workflowState.tasks[0].status, "pending");
-});
+test('命令重试先持久化再调度，写入失败不调度', async () => {
+  const initial = executingState()
+  const blocked = transitionWorkflowLifecycle(initial, { type: 'task-blocked', identity: workflowHandoffIdentity(initial), reason: '缺少权限' }, 120).state
+  const failed = actionHarness(blocked, { fail: true })
+  await failed.actions.workflowCommand('retry', 'child-task', failed.ctx)
+  assert.deepEqual(failed.order, ['persist'])
+  assert.equal(failed.state.workflowState, blocked)
+  const h = actionHarness(blocked)
+  await h.actions.workflowCommand('retry', 'child-task', h.ctx)
+  assert.deepEqual(h.order, ['persist', 'schedule'])
+  assert.equal(h.state.workflowState.tasks[0].status, 'pending')
+})
 
-test("架构审阅恢复由生命周期事件推进，重复恢复身份被拒绝", () => {
-  const initial = createWorkflowState({ ...plan("审阅目标", "review-task"), sessionId: "test-session", reviewRequired: true }, 100);
-  const event = { type: "workflow-resumed", identity: workflowActionIdentity(initial) };
-  const next = transitionWorkflowLifecycle(initial, event, 120);
-  assert.equal(next.state.status, "running");
-  assert.equal(next.state.continuation.reason, "resume");
-  assert.equal(next.state.currentTaskId, undefined);
-  assert.throws(() => transitionWorkflowLifecycle(next.state, event, 121), { code: "WORKFLOW_ACTION_IDENTITY_STALE" });
-});
+test('架构审阅恢复由生命周期事件推进，重复恢复身份被拒绝', () => {
+  const initial = createWorkflowState({ ...plan('审阅目标', 'review-task'), sessionId: 'test-session', reviewRequired: true }, 100)
+  const event = { type: 'workflow-resumed', identity: workflowActionIdentity(initial) }
+  const next = transitionWorkflowLifecycle(initial, event, 120)
+  assert.equal(next.state.status, 'running')
+  assert.equal(next.state.continuation.reason, 'resume')
+  assert.equal(next.state.currentTaskId, undefined)
+  assert.throws(() => transitionWorkflowLifecycle(next.state, event, 121), { code: 'WORKFLOW_ACTION_IDENTITY_STALE' })
+})
 
-test("命令取消与工具一致，保持单一终态", async () => {
-  const initial = flatState();
-  const h = actionHarness(initial);
-  await h.actions.workflowCommand("cancel", undefined, h.ctx);
-  assert.equal(h.state.workflowState.workflowId, initial.workflowId);
-  assert.equal(h.state.workflowState.status, "cancelled");
-  assert.deepEqual(h.order, ["persist"]);
-});
+test('命令取消与工具一致，保持单一终态', async () => {
+  const initial = flatState()
+  const h = actionHarness(initial)
+  await h.actions.workflowCommand('cancel', undefined, h.ctx)
+  assert.equal(h.state.workflowState.workflowId, initial.workflowId)
+  assert.equal(h.state.workflowState.status, 'cancelled')
+  assert.deepEqual(h.order, ['persist'])
+})
 
-test("最终完成一次提交终态，提交失败不清除调度标记", async () => {
-  const root = createWorkflowState({ ...plan("最终目标", "root-task"), sessionId: "test-session" }, 100);
-  const initial = executingState(root);
-  const failed = actionHarness(initial, { fail: true });
-  failed.state.workflowDispatchInFlight = true;
-  await assert.rejects(failed.actions.runTaskWorkflowAction(completionParams(initial), undefined, failed.ctx), /session write failed/);
-  assert.equal(failed.state.workflowDispatchInFlight, true);
-  const h = actionHarness(initial);
-  h.state.workflowDispatchInFlight = true;
-  await h.actions.runTaskWorkflowAction(completionParams(initial), undefined, h.ctx);
-  assert.equal(h.state.workflowState.status, "completed");
-  assert.equal(h.state.workflowDispatchInFlight, false);
-  assert.deepEqual(h.order, ["persist"]);
-});
+test('最终完成一次提交终态，提交失败不清除调度标记', async () => {
+  const root = createWorkflowState({ ...plan('最终目标', 'root-task'), sessionId: 'test-session' }, 100)
+  const initial = executingState(root)
+  const failed = actionHarness(initial, { fail: true })
+  failed.state.workflowDispatchInFlight = true
+  await assert.rejects(failed.actions.runTaskWorkflowAction(completionParams(initial), undefined, failed.ctx), /session write failed/)
+  assert.equal(failed.state.workflowDispatchInFlight, true)
+  const h = actionHarness(initial)
+  h.state.workflowDispatchInFlight = true
+  await h.actions.runTaskWorkflowAction(completionParams(initial), undefined, h.ctx)
+  assert.equal(h.state.workflowState.status, 'completed')
+  assert.equal(h.state.workflowDispatchInFlight, false)
+  assert.deepEqual(h.order, ['persist'])
+})
 
-test("工具重试和恢复的写入失败不报告成功或改变业务状态", async () => {
-  const running = executingState();
-  const blocked = transitionWorkflowLifecycle(running, { type: "task-blocked", identity: workflowHandoffIdentity(running), reason: "权限不足" }, 120).state;
-  const review = createWorkflowState({ ...plan("需审阅", "review-task"), sessionId: "test-session", reviewRequired: true }, 100);
-  for (const [initial, action, taskId] of [[blocked, "retry", "child-task"], [review, "resume", undefined]]) {
-    const h = actionHarness(initial, { fail: true });
-    await assert.rejects(h.actions.runTaskWorkflowAction({ action, taskId, ...workflowActionIdentity(initial) }, undefined, h.ctx), /session write failed/);
-    assert.equal(h.state.workflowState, initial);
-    assert.deepEqual(h.order, ["persist"]);
+test('工具重试和恢复的写入失败不报告成功或改变业务状态', async () => {
+  const running = executingState()
+  const blocked = transitionWorkflowLifecycle(running, { type: 'task-blocked', identity: workflowHandoffIdentity(running), reason: '权限不足' }, 120).state
+  const review = createWorkflowState({ ...plan('需审阅', 'review-task'), sessionId: 'test-session', reviewRequired: true }, 100)
+  for (const [initial, action, taskId] of [[blocked, 'retry', 'child-task'], [review, 'resume', undefined]]) {
+    const h = actionHarness(initial, { fail: true })
+    await assert.rejects(h.actions.runTaskWorkflowAction({ action, taskId, ...workflowActionIdentity(initial) }, undefined, h.ctx), /session write failed/)
+    assert.equal(h.state.workflowState, initial)
+    assert.deepEqual(h.order, ['persist'])
   }
-});
+})
 
-test("退役的子流程审阅事件不能改变当前扁平工作流", () => {
-  const state = executingState(); const before = structuredClone(state);
-  assert.throws(() => transitionWorkflowLifecycle(state, { type: "child-reviewed", identity: workflowActionIdentity(state), review: {} }, 200));
-  assert.deepEqual(state, before);
-});test("cancel-all兼容命令与cancel使用同一扁平终态", async () => {
-  const initial = flatState();
-  const h = actionHarness(initial);
-  await h.actions.workflowCommand("cancel-all", undefined, h.ctx);
-  assert.equal(h.state.workflowState.status, "cancelled");
-  assert.equal(h.state.workflowState.workflowId, initial.workflowId);
-  assert.deepEqual(h.order, ["persist"]);
-});
+test('退役的子流程审阅事件不能改变当前扁平工作流', () => {
+  const state = executingState()
+  const before = structuredClone(state)
+  assert.throws(() => transitionWorkflowLifecycle(state, { type: 'child-reviewed', identity: workflowActionIdentity(state), review: {} }, 200))
+  assert.deepEqual(state, before)
+})
+test('cancel-all兼容命令与cancel使用同一扁平终态', async () => {
+  const initial = flatState()
+  const h = actionHarness(initial)
+  await h.actions.workflowCommand('cancel-all', undefined, h.ctx)
+  assert.equal(h.state.workflowState.status, 'cancelled')
+  assert.equal(h.state.workflowState.workflowId, initial.workflowId)
+  assert.deepEqual(h.order, ['persist'])
+})
 
-test("plain block can preserve unknown side effects without the retired clarification protocol", async () => {
-  const initial = executingState();
-  const h = actionHarness(initial);
-  await h.actions.runTaskWorkflowAction({ action: "block", ...workflowHandoffIdentity(initial), reason: "external side effects not confirmed", outcomeUnknown: true }, undefined, h.ctx);
-  const blocked = h.state.workflowState;
-  assert.equal(blocked.status, "paused");
-  assert.equal(blocked.tasks[0].outcomeUnknown, true);
-  assert.equal(blocked.handoff, undefined);
-  assert.throws(() => transitionWorkflowLifecycle(blocked, { type: "task-retried", identity: workflowActionIdentity(blocked), taskId: blocked.tasks[0].id, confirmUnknownOutcome: false }, 500), error => error.code === "WORKFLOW_UNKNOWN_OUTCOME_CONFIRMATION_REQUIRED");
-});
+test('plain block can preserve unknown side effects without the retired clarification protocol', async () => {
+  const initial = executingState()
+  const h = actionHarness(initial)
+  await h.actions.runTaskWorkflowAction({ action: 'block', ...workflowHandoffIdentity(initial), reason: 'external side effects not confirmed', outcomeUnknown: true }, undefined, h.ctx)
+  const blocked = h.state.workflowState
+  assert.equal(blocked.status, 'paused')
+  assert.equal(blocked.tasks[0].outcomeUnknown, true)
+  assert.equal(blocked.handoff, undefined)
+  assert.throws(() => transitionWorkflowLifecycle(blocked, { type: 'task-retried', identity: workflowActionIdentity(blocked), taskId: blocked.tasks[0].id, confirmUnknownOutcome: false }, 500), error => error.code === 'WORKFLOW_UNKNOWN_OUTCOME_CONFIRMATION_REQUIRED')
+})

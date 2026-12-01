@@ -32,7 +32,11 @@ node --input-type=module -e '
   const file = process.argv[1];
   const manifest = JSON.parse(readFileSync(file, "utf8"));
   delete manifest.devDependencies;
-  for (const name of ["test", "typecheck", "lint", "lint:fix", "format", "format:check", "pack:plugin", "build:dist"]) {
+  if (manifest.overrides) {
+    delete manifest.overrides["@antfu/eslint-config"];
+    if (Object.keys(manifest.overrides).length === 0) delete manifest.overrides;
+  }
+  for (const name of ["test", "typecheck", "lint", "lint:fix", "format", "format:check", "fix", "check", "pack:plugin", "build:dist"]) {
     delete manifest.scripts[name];
   }
   writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");

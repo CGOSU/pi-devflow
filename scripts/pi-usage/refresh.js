@@ -1,39 +1,40 @@
-export { USAGE_SCHEMA_VERSION } from "./database.js";
-import { statSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { calculateDuration, dateRange, hashCheckpointTail, listSessionFiles, parseUsageRange, readByte, scanSessionFile, shouldRefreshUsage } from "./core.js";
-import { USAGE_SCHEMA_VERSION, clearDerivedData, insertActivityEvents, insertSpeedEvents, insertUsageEvents, markUsageChecked, readEventDates, readUsageSchemaVersion, readUsageState, withDatabase, withTransaction } from "./database.js";
+export { USAGE_SCHEMA_VERSION } from './database.js'
+import { statSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { calculateDuration, dateRange, hashCheckpointTail, listSessionFiles, parseUsageRange, readByte, scanSessionFile, shouldRefreshUsage } from './core.js'
+import { USAGE_SCHEMA_VERSION, clearDerivedData, insertActivityEvents, insertSpeedEvents, insertUsageEvents, markUsageChecked, readEventDates, readUsageSchemaVersion, readUsageState, withDatabase, withTransaction } from './database.js'
 
-import { readSummary } from "./query.js";
-import { numberValue } from "./numbers.js";
+import { readSummary } from './query.js'
+import { numberValue } from './numbers.js'
 
 function emitRefreshProgress(options, event) {
-  if (typeof options.onProgress === "function") options.onProgress(event);
+  if (typeof options.onProgress === 'function')
+    options.onProgress(event)
 }
 
 async function canIncrementallyScan(file, metadata, previous) {
   if (
-    previous.importedOffset === undefined ||
-    previous.nextLineNumber === undefined ||
-    !previous.tailHash ||
-    metadata.size < previous.importedOffset ||
-    metadata.size < previous.fileSize
+    previous.importedOffset === undefined
+    || previous.nextLineNumber === undefined
+    || !previous.tailHash
+    || metadata.size < previous.importedOffset
+    || metadata.size < previous.fileSize
   ) {
-    return false;
+    return false
   }
   if (metadata.size === previous.fileSize && metadata.mtimeMs !== previous.modifiedMs) {
-    return false;
+    return false
   }
   if (
-    metadata.size > previous.fileSize &&
-    previous.importedOffset === previous.fileSize &&
-    previous.lastLineTerminated === false &&
-    (await readByte(file, previous.importedOffset)) !== 0x0a
+    metadata.size > previous.fileSize
+    && previous.importedOffset === previous.fileSize
+    && previous.lastLineTerminated === false
+    && (await readByte(file, previous.importedOffset)) !== 0x0a
   ) {
-    return false;
+    return false
   }
-  return (await hashCheckpointTail(file, previous.importedOffset)) === previous.tailHash;
+  return (await hashCheckpointTail(file, previous.importedOffset)) === previous.tailHash
 }
 
 function sessionCheckpointParameters(parsed) {
@@ -47,7 +48,7 @@ function sessionCheckpointParameters(parsed) {
     tail_hash: parsed.checkpoint.tailHash,
     last_line_terminated: parsed.checkpoint.lastLineTerminated,
     has_incomplete_tail: parsed.checkpoint.hasIncompleteTail,
-  };
+  }
 }
 
 async function insertSessionCheckpoint(connection, parsed) {
@@ -64,13 +65,13 @@ async function insertSessionCheckpoint(connection, parsed) {
       )
     `,
     sessionCheckpointParameters(parsed),
-  );
+  )
 }
 
 async function rebuildSessionFiles(connection, sessionsDirectory, options = {}) {
-  const files = listSessionFiles(sessionsDirectory);
-  const parsedFiles = [];
-  const affectedDates = new Set();
+  const files = listSessionFiles(sessionsDirectory)
+  const parsedFiles = []
+  const affectedDates = new Set()
   const stats = {
     filesSeen: files.length,
     filesSkipped: 0,
@@ -80,40 +81,40 @@ async function rebuildSessionFiles(connection, sessionsDirectory, options = {}) 
     filesRemoved: 0,
     bytesRead: 0,
     events: 0,
-  };
-  let latestUpdatedMs = 0;
+  }
+  let latestUpdatedMs = 0
   for (const file of files) {
-    const parsed = await scanSessionFile(file);
-    latestUpdatedMs = Math.max(latestUpdatedMs, parsed.metadata.modifiedMs);
-    parsedFiles.push(parsed);
+    const parsed = await scanSessionFile(file)
+    latestUpdatedMs = Math.max(latestUpdatedMs, parsed.metadata.modifiedMs)
+    parsedFiles.push(parsed)
     for (const event of [...parsed.events, ...parsed.activityEvents, ...parsed.speedEvents]) {
-      affectedDates.add(event.eventDate);
+      affectedDates.add(event.eventDate)
     }
-    stats.bytesRead += parsed.checkpoint.importedOffset;
-    stats.events += parsed.events.length + parsed.activityEvents.length + parsed.speedEvents.length;
+    stats.bytesRead += parsed.checkpoint.importedOffset
+    stats.events += parsed.events.length + parsed.activityEvents.length + parsed.speedEvents.length
   }
 
   await withTransaction(connection, async () => {
-    await clearDerivedData(connection);
+    await clearDerivedData(connection)
     for (const parsed of parsedFiles) {
-      await insertUsageEvents(connection, parsed.events);
-      await insertActivityEvents(connection, parsed.activityEvents);
-      await insertSpeedEvents(connection, parsed.speedEvents);
-      await insertSessionCheckpoint(connection, parsed);
+      await insertUsageEvents(connection, parsed.events)
+      await insertActivityEvents(connection, parsed.activityEvents)
+      await insertSpeedEvents(connection, parsed.speedEvents)
+      await insertSessionCheckpoint(connection, parsed)
     }
     for (const date of [...affectedDates].sort()) {
-      await refreshDerivedSummaries(connection, dateRange(date));
+      await refreshDerivedSummaries(connection, dateRange(date))
     }
-    await markUsageChecked(connection);
-  });
+    await markUsageChecked(connection)
+  })
   files.forEach((file, index) => {
-    emitRefreshProgress(options, { type: "file", file, mode: "rebuilt", index: index + 1, total: files.length });
-  });
+    emitRefreshProgress(options, { type: 'file', file, mode: 'rebuilt', index: index + 1, total: files.length })
+  })
   return {
     affectedDates,
     stats,
     latestUpdatedAt: latestUpdatedMs ? new Date(latestUpdatedMs) : undefined,
-  };
+  }
 }
 
 async function refreshSessionFiles(connection, sessionsDirectory, options = {}) {
@@ -124,16 +125,16 @@ async function refreshSessionFiles(connection, sessionsDirectory, options = {}) 
         last_line_terminated, has_incomplete_tail
       FROM session_files
     `,
-  );
+  )
   const stored = new Map(
-    storedReader.getRowObjects().map((row) => [
+    storedReader.getRowObjects().map(row => [
       row.source_file,
       {
         fileSize: numberValue(row.file_size),
         modifiedMs: numberValue(row.modified_ms),
         importedOffset: finiteNumber(row.imported_offset),
         nextLineNumber: finiteNumber(row.next_line_number),
-        cwd: row.checkpoint_cwd ?? "",
+        cwd: row.checkpoint_cwd ?? '',
         tailHash: row.tail_hash,
         lastLineTerminated:
           row.last_line_terminated === null || row.last_line_terminated === undefined
@@ -145,11 +146,11 @@ async function refreshSessionFiles(connection, sessionsDirectory, options = {}) 
             : Boolean(row.has_incomplete_tail),
       },
     ]),
-  );
-  const files = listSessionFiles(sessionsDirectory);
-  const seen = new Set(files);
-  const affectedDates = new Set();
-  let latestUpdatedMs = 0;
+  )
+  const files = listSessionFiles(sessionsDirectory)
+  const seen = new Set(files)
+  const affectedDates = new Set()
+  let latestUpdatedMs = 0
   const stats = {
     filesSeen: files.length,
     filesSkipped: 0,
@@ -159,32 +160,32 @@ async function refreshSessionFiles(connection, sessionsDirectory, options = {}) 
     filesRemoved: 0,
     bytesRead: 0,
     events: 0,
-  };
+  }
   for (const file of files) {
-    const metadata = statSync(file);
-    latestUpdatedMs = Math.max(latestUpdatedMs, metadata.mtimeMs);
-    const previous = stored.get(file);
-    const unchanged = previous && previous.fileSize === metadata.size && previous.modifiedMs === metadata.mtimeMs;
+    const metadata = statSync(file)
+    latestUpdatedMs = Math.max(latestUpdatedMs, metadata.mtimeMs)
+    const previous = stored.get(file)
+    const unchanged = previous && previous.fileSize === metadata.size && previous.modifiedMs === metadata.mtimeMs
     if (unchanged && previous.importedOffset === undefined) {
-      stats.filesSkipped += 1;
-      emitRefreshProgress(options, { type: "file", file, mode: "skipped", index: stats.filesSkipped, total: files.length });
-      continue;
+      stats.filesSkipped += 1
+      emitRefreshProgress(options, { type: 'file', file, mode: 'skipped', index: stats.filesSkipped, total: files.length })
+      continue
     }
     if (
-      unchanged &&
-      previous.tailHash &&
-      (previous.importedOffset === metadata.size || previous.hasIncompleteTail === true) &&
-      (await hashCheckpointTail(file, previous.importedOffset)) === previous.tailHash
+      unchanged
+      && previous.tailHash
+      && (previous.importedOffset === metadata.size || previous.hasIncompleteTail === true)
+      && (await hashCheckpointTail(file, previous.importedOffset)) === previous.tailHash
     ) {
-      stats.filesSkipped += 1;
-      emitRefreshProgress(options, { type: "file", file, mode: "skipped", index: stats.filesSkipped, total: files.length });
-      continue;
+      stats.filesSkipped += 1
+      emitRefreshProgress(options, { type: 'file', file, mode: 'skipped', index: stats.filesSkipped, total: files.length })
+      continue
     }
-    const incremental = previous ? await canIncrementallyScan(file, metadata, previous) : false;
+    const incremental = previous ? await canIncrementallyScan(file, metadata, previous) : false
     if (!incremental) {
-      for (const date of await readEventDates(connection, file)) affectedDates.add(date);
+      for (const date of await readEventDates(connection, file)) affectedDates.add(date)
     }
-    const startOffset = incremental ? previous.importedOffset : 0;
+    const startOffset = incremental ? previous.importedOffset : 0
     const parsed = await scanSessionFile(
       file,
       incremental
@@ -194,55 +195,57 @@ async function refreshSessionFiles(connection, sessionsDirectory, options = {}) 
             cwd: previous.cwd,
           }
         : undefined,
-    );
+    )
     for (const event of [
       ...parsed.events,
       ...parsed.activityEvents,
       ...parsed.speedEvents,
     ]) {
-      affectedDates.add(event.eventDate);
+      affectedDates.add(event.eventDate)
     }
     if (!incremental) {
-      await connection.run("DELETE FROM usage_events WHERE source_file = $source_file", { source_file: file });
-      await connection.run("DELETE FROM activity_events WHERE source_file = $source_file", { source_file: file });
-      await connection.run("DELETE FROM speed_events WHERE source_file = $source_file", { source_file: file });
+      await connection.run('DELETE FROM usage_events WHERE source_file = $source_file', { source_file: file })
+      await connection.run('DELETE FROM activity_events WHERE source_file = $source_file', { source_file: file })
+      await connection.run('DELETE FROM speed_events WHERE source_file = $source_file', { source_file: file })
     }
-    await insertUsageEvents(connection, parsed.events);
-    await insertActivityEvents(connection, parsed.activityEvents);
-    await insertSpeedEvents(connection, parsed.speedEvents);
-    await insertSessionCheckpoint(connection, parsed);
-    stats.filesChanged += 1;
-    if (incremental) stats.filesAppended += 1;
-    else stats.filesRebuilt += 1;
-    stats.bytesRead += Math.max(0, parsed.checkpoint.importedOffset - startOffset);
-    stats.events += parsed.events.length + parsed.activityEvents.length + parsed.speedEvents.length;
+    await insertUsageEvents(connection, parsed.events)
+    await insertActivityEvents(connection, parsed.activityEvents)
+    await insertSpeedEvents(connection, parsed.speedEvents)
+    await insertSessionCheckpoint(connection, parsed)
+    stats.filesChanged += 1
+    if (incremental)
+      stats.filesAppended += 1
+    else stats.filesRebuilt += 1
+    stats.bytesRead += Math.max(0, parsed.checkpoint.importedOffset - startOffset)
+    stats.events += parsed.events.length + parsed.activityEvents.length + parsed.speedEvents.length
     emitRefreshProgress(options, {
-      type: "file",
+      type: 'file',
       file,
-      mode: incremental ? "appended" : "rebuilt",
+      mode: incremental ? 'appended' : 'rebuilt',
       index: stats.filesChanged + stats.filesSkipped,
       total: files.length,
-    });
+    })
   }
   for (const sourceFile of stored.keys()) {
-    if (seen.has(sourceFile)) continue;
-    for (const date of await readEventDates(connection, sourceFile)) affectedDates.add(date);
-    await connection.run("DELETE FROM usage_events WHERE source_file = $source_file", { source_file: sourceFile });
-    await connection.run("DELETE FROM activity_events WHERE source_file = $source_file", { source_file: sourceFile });
-    await connection.run("DELETE FROM speed_events WHERE source_file = $source_file", { source_file: sourceFile });
-    await connection.run("DELETE FROM session_files WHERE source_file = $source_file", { source_file: sourceFile });
-    stats.filesRemoved += 1;
-    emitRefreshProgress(options, { type: "file", file: sourceFile, mode: "removed", total: files.length });
+    if (seen.has(sourceFile))
+      continue
+    for (const date of await readEventDates(connection, sourceFile)) affectedDates.add(date)
+    await connection.run('DELETE FROM usage_events WHERE source_file = $source_file', { source_file: sourceFile })
+    await connection.run('DELETE FROM activity_events WHERE source_file = $source_file', { source_file: sourceFile })
+    await connection.run('DELETE FROM speed_events WHERE source_file = $source_file', { source_file: sourceFile })
+    await connection.run('DELETE FROM session_files WHERE source_file = $source_file', { source_file: sourceFile })
+    stats.filesRemoved += 1
+    emitRefreshProgress(options, { type: 'file', file: sourceFile, mode: 'removed', total: files.length })
   }
   return {
     affectedDates,
     stats,
     latestUpdatedAt: latestUpdatedMs ? new Date(latestUpdatedMs) : undefined,
-  };
+  }
 }
 
 async function refreshDurationSummary(connection, range, duration) {
-  await connection.run("DELETE FROM duration_summaries WHERE report_date = $date", { date: range.date });
+  await connection.run('DELETE FROM duration_summaries WHERE report_date = $date', { date: range.date })
   const insert = async (scope, model, values) => {
     await connection.run(
       `
@@ -260,26 +263,25 @@ async function refreshDurationSummary(connection, range, duration) {
         model_wait_seconds: values.modelWaitSeconds,
         session_span_seconds: values.sessionSpanSeconds,
       },
-    );
-  };
-  await insert("overall", "", {
+    )
+  }
+  await insert('overall', '', {
     activeSeconds: duration.activeSeconds,
     modelWaitSeconds: duration.modelWaitTotalSeconds,
     sessionSpanSeconds: duration.sessionSpanSeconds,
-  });
+  })
   for (const model of duration.modelWaitSeconds) {
-    await insert("model", model.model, {
+    await insert('model', model.model, {
       activeSeconds: 0,
       modelWaitSeconds: model.seconds,
       sessionSpanSeconds: 0,
-    });
+    })
   }
 }
 
-
 function finiteNumber(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : undefined;
+  const number = Number(value)
+  return Number.isFinite(number) ? number : undefined
 }
 
 async function readActivityEvents(connection, range) {
@@ -296,8 +298,8 @@ async function readActivityEvents(connection, range) {
       ORDER BY source_file, event_timestamp, entry_key
     `,
     { date: range.date },
-  );
-  return reader.getRowObjects().map((row) => ({
+  )
+  return reader.getRowObjects().map(row => ({
     sourceFile: row.source_file,
     entryKey: row.entry_key,
     eventTimestamp: row.event_timestamp,
@@ -305,60 +307,60 @@ async function readActivityEvents(connection, range) {
     eventType: row.event_type,
     model: row.model,
     cwd: row.cwd,
-  }));
+  }))
 }
 
 async function refreshDerivedSummaries(connection, range) {
-  const duration = calculateDuration(await readActivityEvents(connection, range), range);
-  await refreshDurationSummary(connection, range, duration);
+  const duration = calculateDuration(await readActivityEvents(connection, range), range)
+  await refreshDurationSummary(connection, range, duration)
 }
 
 async function refreshUsage(connection, sessionsDirectory, range, options = {}) {
-  emitRefreshProgress(options, { type: "start", date: range.date });
-  const schemaVersion = await readUsageSchemaVersion(connection);
-  const schemaMigrated = schemaVersion !== USAGE_SCHEMA_VERSION;
+  emitRefreshProgress(options, { type: 'start', date: range.date })
+  const schemaVersion = await readUsageSchemaVersion(connection)
+  const schemaMigrated = schemaVersion !== USAGE_SCHEMA_VERSION
   if (schemaMigrated) {
-    const { affectedDates, stats, latestUpdatedAt } = await rebuildSessionFiles(connection, sessionsDirectory, options);
-    const dates = [...affectedDates].sort();
+    const { affectedDates, stats, latestUpdatedAt } = await rebuildSessionFiles(connection, sessionsDirectory, options)
+    const dates = [...affectedDates].sort()
     const result = {
       ...stats,
       durationDates: dates,
       schemaMigrated,
       latestUpdatedAt: latestUpdatedAt?.toISOString(),
-    };
-    emitRefreshProgress(options, { type: "complete", date: range.date, stats: result });
-    return result;
+    }
+    emitRefreshProgress(options, { type: 'complete', date: range.date, stats: result })
+    return result
   }
   const result = await withTransaction(connection, async () => {
-    const { affectedDates, stats, latestUpdatedAt } = await refreshSessionFiles(connection, sessionsDirectory, options);
-    const dates = [...affectedDates].sort();
+    const { affectedDates, stats, latestUpdatedAt } = await refreshSessionFiles(connection, sessionsDirectory, options)
+    const dates = [...affectedDates].sort()
     for (const date of dates) {
-      await refreshDerivedSummaries(connection, dateRange(date));
+      await refreshDerivedSummaries(connection, dateRange(date))
     }
-    await markUsageChecked(connection);
+    await markUsageChecked(connection)
     return {
       ...stats,
       durationDates: dates,
       schemaMigrated,
       latestUpdatedAt: latestUpdatedAt?.toISOString(),
-    };
-  });
-  emitRefreshProgress(options, { type: "complete", date: range.date, stats: result });
-  return result;
+    }
+  })
+  emitRefreshProgress(options, { type: 'complete', date: range.date, stats: result })
+  return result
 }
 
 export async function summarizeUsage(
   sessionsDirectory,
   date,
-  databasePath = path.join(os.homedir(), ".pi", "agent", "pi-usage.duckdb"),
-  runtimeDirectory = path.join(os.homedir(), ".pi", "agent", "pi-usage-runtime"),
+  databasePath = path.join(os.homedir(), '.pi', 'agent', 'pi-usage.duckdb'),
+  runtimeDirectory = path.join(os.homedir(), '.pi', 'agent', 'pi-usage-runtime'),
   options = {},
 ) {
-  const range = parseUsageRange(date);
+  const range = parseUsageRange(date)
   return withDatabase(databasePath, runtimeDirectory, async (connection) => {
-    await refreshUsage(connection, sessionsDirectory, range, options);
-    return readSummary(connection, range);
-  });
+    await refreshUsage(connection, sessionsDirectory, range, options)
+    return readSummary(connection, range)
+  })
 }
 
 export async function queryUsage(
@@ -368,16 +370,16 @@ export async function queryUsage(
   sessionsDirectory,
   options = {},
 ) {
-  const range = parseUsageRange(date);
+  const range = parseUsageRange(date)
   return withDatabase(databasePath, runtimeDirectory, async (connection) => {
-    const state = await readUsageState(connection);
-    const schemaVersion = await readUsageSchemaVersion(connection);
+    const state = await readUsageState(connection)
+    const schemaVersion = await readUsageSchemaVersion(connection)
     if (
-      sessionsDirectory &&
-      (schemaVersion !== USAGE_SCHEMA_VERSION || shouldRefreshUsage(state))
+      sessionsDirectory
+      && (schemaVersion !== USAGE_SCHEMA_VERSION || shouldRefreshUsage(state))
     ) {
-      await refreshUsage(connection, sessionsDirectory, range, options);
+      await refreshUsage(connection, sessionsDirectory, range, options)
     }
-    return readSummary(connection, range);
-  });
+    return readSummary(connection, range)
+  })
 }

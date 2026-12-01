@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash } from 'node:crypto'
 
 export function jsonHash(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
