@@ -1,6 +1,6 @@
-import type { DispatchLease, ExtensionRuntimeState } from "../runtime-state.ts";
+import type { DispatchLease, ExtensionRuntimeState } from '../runtime-state.ts'
 
-type LockState = Pick<ExtensionRuntimeState, "workflowDispatchInFlight" | "workflowDispatchLease" | "workflowState">;
+type LockState = Pick<ExtensionRuntimeState, 'workflowDispatchInFlight' | 'workflowDispatchLease' | 'workflowState'>
 
 /*
  * workflowDispatchInFlight is written only through these functions.
@@ -11,20 +11,21 @@ type LockState = Pick<ExtensionRuntimeState, "workflowDispatchInFlight" | "workf
  * restores the invariant workflowDispatchInFlight === (workflowDispatchLease !== undefined).
  */
 export function acquireDispatchLock(state: LockState): DispatchLease {
-  const lease: DispatchLease = { workflowId: state.workflowState?.workflowId };
-  state.workflowDispatchLease = lease;
-  state.workflowDispatchInFlight = true;
-  return lease;
+  const lease: DispatchLease = { workflowId: state.workflowState?.workflowId }
+  state.workflowDispatchLease = lease
+  state.workflowDispatchInFlight = true
+  return lease
 }
 
 export function releaseDispatchLock(state: LockState, lease: DispatchLease) {
-  if (state.workflowDispatchLease !== lease) return;
-  state.workflowDispatchLease = undefined;
-  state.workflowDispatchInFlight = false;
+  if (state.workflowDispatchLease !== lease)
+    return
+  state.workflowDispatchLease = undefined
+  state.workflowDispatchInFlight = false
 }
 
 /** Lifecycle boundary with no dispatch in flight: restore, explicit resume, committed result, unschedulable plan. */
-export function resetDispatchLock(state: Pick<ExtensionRuntimeState, "workflowDispatchInFlight" | "workflowDispatchLease">) {
-  state.workflowDispatchLease = undefined;
-  state.workflowDispatchInFlight = false;
+export function resetDispatchLock(state: Pick<ExtensionRuntimeState, 'workflowDispatchInFlight' | 'workflowDispatchLease'>) {
+  state.workflowDispatchLease = undefined
+  state.workflowDispatchInFlight = false
 }

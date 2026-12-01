@@ -6,7 +6,7 @@ import {
   workflowHandoffIdentity,
   workflowProgress,
   workflowReplanIdentity,
-} from "../../src/workflow.ts";
+} from '../../src/workflow.ts'
 import type {
   WorkflowActionIdentity,
   WorkflowHandoff,
@@ -16,111 +16,111 @@ import type {
   WorkflowState,
   WorkflowTask,
   WorkflowTaskStatus,
-} from "../../src/workflow-types.ts";
-import type { WorkflowProgressObservation } from "../../src/workflow-progress.ts";
-import type { ExtensionRuntimeState } from "../runtime-state.ts";
-import { createWorkflowPauseView, type WorkflowPauseView } from "./workflow-pause-view.ts";
-import { workflowGoalProgress } from "../../src/workflow-goals.ts";
-import { nextWorkflowAction } from "./workflow-action-policy.ts";
+} from '../../src/workflow-types.ts'
+import type { WorkflowProgressObservation } from '../../src/workflow-progress.ts'
+import type { ExtensionRuntimeState } from '../runtime-state.ts'
+import { createWorkflowPauseView, type WorkflowPauseView } from './workflow-pause-view.ts'
+import { workflowGoalProgress } from '../../src/workflow-goals.ts'
+import { nextWorkflowAction } from './workflow-action-policy.ts'
 
-export type WorkflowStatusActivity =
-  | "awaiting-replan"
-  | "execution-blocked"
-  | "paused"
-  | "completed"
-  | "cancelled"
-  | "waiting-dispatch"
-  | "compaction-stalled"
-  | "compacting" // Retained for persisted status presentations, not current runtime activity.
-  | "dispatching"
-  | "waiting-task"
-  | "executing";
+export type WorkflowStatusActivity
+  = | 'awaiting-replan'
+    | 'execution-blocked'
+    | 'paused'
+    | 'completed'
+    | 'cancelled'
+    | 'waiting-dispatch'
+    | 'compaction-stalled'
+    | 'compacting' // Retained for persisted status presentations, not current runtime activity.
+    | 'dispatching'
+    | 'waiting-task'
+    | 'executing'
 
 export type WorkflowStatusTaskView = {
-  id: string;
-  role: string;
-  task: string;
-  status: WorkflowTaskStatus;
-  goalId?: string;
-  priority?: number;
-  completionSummary?: string;
-  duration: { kind: "available"; milliseconds: number } | { kind: "unavailable" };
-};
-export type WorkflowStatusView =
-  | { kind: "no-workflow" }
-  | { kind: "restore-error"; code: string; message: string; sourceEntryId?: string }
-  | {
-      kind: "workflow";
-      status: WorkflowState["status"];
-      activity: WorkflowStatusActivity;
-      progress: { completed: number; total: number; currentTaskId?: string; currentTaskPosition?: number };
-      startedAt?: number;
-      elapsed: { kind: "available"; milliseconds: number } | { kind: "unavailable" };
-      planSummary: string;
-      goals?: ReturnType<typeof workflowGoalProgress>;
+  id: string
+  role: string
+  task: string
+  status: WorkflowTaskStatus
+  goalId?: string
+  priority?: number
+  completionSummary?: string
+  duration: { kind: 'available', milliseconds: number } | { kind: 'unavailable' }
+}
+export type WorkflowStatusView
+  = | { kind: 'no-workflow' }
+    | { kind: 'restore-error', code: string, message: string, sourceEntryId?: string }
+    | {
+      kind: 'workflow'
+      status: WorkflowState['status']
+      activity: WorkflowStatusActivity
+      progress: { completed: number, total: number, currentTaskId?: string, currentTaskPosition?: number }
+      startedAt?: number
+      elapsed: { kind: 'available', milliseconds: number } | { kind: 'unavailable' }
+      planSummary: string
+      goals?: ReturnType<typeof workflowGoalProgress>
       identity: {
-        action: WorkflowActionIdentity;
-        handoff?: WorkflowHandoffIdentity;
-        handoffPhase?: WorkflowHandoffPhase;
-        replan?: WorkflowReplanIdentity;
-        handoffUnavailable: boolean;
-      };
-      pause: WorkflowPauseView;
-      pauseCode?: string;
-      taskPauseReason?: string;
-      pendingRevision?: { revisionId: string; direction: string };
-      recovery?: { code: string; message: string; nextAction: string };
-      progressDiagnosis?: WorkflowProgressObservation;
-      tasks: WorkflowStatusTaskView[];
-    };
+        action: WorkflowActionIdentity
+        handoff?: WorkflowHandoffIdentity
+        handoffPhase?: WorkflowHandoffPhase
+        replan?: WorkflowReplanIdentity
+        handoffUnavailable: boolean
+      }
+      pause: WorkflowPauseView
+      pauseCode?: string
+      taskPauseReason?: string
+      pendingRevision?: { revisionId: string, direction: string }
+      recovery?: { code: string, message: string, nextAction: string }
+      progressDiagnosis?: WorkflowProgressObservation
+      tasks: WorkflowStatusTaskView[]
+    }
 
 export type WorkflowStatusRuntime = Pick<
   ExtensionRuntimeState,
-  "workflowRestoreError" | "workflowDispatchInFlight"
+  'workflowRestoreError' | 'workflowDispatchInFlight'
 > & Partial<Pick<
   ExtensionRuntimeState,
-  "workflowProgressObservation" | "roleRecoveryPending" | "roleRecoveryPersistenceFailed"
-  | "pendingWorkflowRecovery" | "userStopRequested"
->>;
+  'workflowProgressObservation' | 'roleRecoveryPending' | 'roleRecoveryPersistenceFailed'
+  | 'pendingWorkflowRecovery' | 'userStopRequested'
+>>
 
 function recoveryFor(state: WorkflowState, runtime: WorkflowStatusRuntime) {
-  const step = nextWorkflowAction({ ...runtime, workflowState: state,
-    roleRecoveryPending: runtime.roleRecoveryPending ?? false,
-    roleRecoveryPersistenceFailed: runtime.roleRecoveryPersistenceFailed ?? false,
-    userStopRequested: runtime.userStopRequested ?? false });
-  return step.action === "recover" && step.code && step.message
+  const step = nextWorkflowAction({ ...runtime, workflowState: state, roleRecoveryPending: runtime.roleRecoveryPending ?? false, roleRecoveryPersistenceFailed: runtime.roleRecoveryPersistenceFailed ?? false, userStopRequested: runtime.userStopRequested ?? false })
+  return step.action === 'recover' && step.code && step.message
     ? { code: step.code, message: step.message, nextAction: step.nextAction }
-    : undefined;
+    : undefined
 }
 
-function currentTask(state: WorkflowState): { task: WorkflowTask; index: number } | undefined {
-  if (state.status !== "running" || !state.currentTaskId) return undefined;
-  const index = state.tasks.findIndex((task) => task.id === state.currentTaskId && task.status === "in_progress");
-  return index < 0 ? undefined : { task: state.tasks[index], index };
+function currentTask(state: WorkflowState): { task: WorkflowTask, index: number } | undefined {
+  if (state.status !== 'running' || !state.currentTaskId)
+    return undefined
+  const index = state.tasks.findIndex(task => task.id === state.currentTaskId && task.status === 'in_progress')
+  return index < 0 ? undefined : { task: state.tasks[index], index }
 }
 
 function currentHandoff(state: WorkflowState, task: WorkflowTask): WorkflowHandoff | undefined {
-  const handoff = state.handoff;
-  if (!handoff || task.status !== "in_progress" || state.currentTaskId !== task.id) return undefined;
+  const handoff = state.handoff
+  if (!handoff || task.status !== 'in_progress' || state.currentTaskId !== task.id)
+    return undefined
   if (handoff.workflowId !== state.workflowId
     || handoff.planVersion !== state.planVersion
     || handoff.sessionId !== state.sessionId
     || handoff.recoveryGeneration !== state.recoveryGeneration
     || handoff.taskId !== task.id
     || !handoff.attemptId.trim()
-    || !handoff.handoffId.trim()) return undefined;
-  return handoff;
+    || !handoff.handoffId.trim())
+    return undefined
+  return handoff
 }
 
 function hasExecutionEvidence(task: WorkflowTask, handoff: WorkflowHandoff) {
-  const startedAt = task.startedAt;
-  const executionStartedAt = task.executionStartedAt;
-  return handoff.phase === "executing"
-    && typeof startedAt === "number" && Number.isFinite(startedAt)
-    && typeof executionStartedAt === "number" && Number.isFinite(executionStartedAt)
-    && typeof handoff.startedAt === "number" && Number.isFinite(handoff.startedAt)
+  const startedAt = task.startedAt
+  const executionStartedAt = task.executionStartedAt
+  return handoff.phase === 'executing'
+    && typeof startedAt === 'number' && Number.isFinite(startedAt)
+    && typeof executionStartedAt === 'number' && Number.isFinite(executionStartedAt)
+    && typeof handoff.startedAt === 'number' && Number.isFinite(handoff.startedAt)
     && startedAt === executionStartedAt
-    && executionStartedAt === handoff.startedAt;
+    && executionStartedAt === handoff.startedAt
 }
 
 function activityFor(
@@ -130,30 +130,39 @@ function activityFor(
   handoff: WorkflowHandoff | undefined,
   recovery: ReturnType<typeof recoveryFor>,
 ): WorkflowStatusActivity {
-  if (state.status === "running" || state.status === "replanning") {
-    if (recovery) return "execution-blocked";
-    if (state.continuation?.kind !== "review" && state.continuation?.phase === "compacting") return "compaction-stalled";
+  if (state.status === 'running' || state.status === 'replanning') {
+    if (recovery)
+      return 'execution-blocked'
+    if (state.continuation?.kind !== 'review' && state.continuation?.phase === 'compacting')
+      return 'compaction-stalled'
   }
-  if (state.status === "replanning") return "awaiting-replan";
-  if (state.status === "paused") return "paused";
-  if (state.status === "completed") return "completed";
-  if (state.status === "cancelled") return "cancelled";
+  if (state.status === 'replanning')
+    return 'awaiting-replan'
+  if (state.status === 'paused')
+    return 'paused'
+  if (state.status === 'completed')
+    return 'completed'
+  if (state.status === 'cancelled')
+    return 'cancelled'
 
-  if (!state.currentTaskId || !activeTask) return "waiting-dispatch";
-  if (!handoff) return "waiting-task";
-  if (hasExecutionEvidence(activeTask, handoff)) return "executing";
-  if (handoff.phase === "dispatching"
-    || (runtime.workflowDispatchInFlight && (handoff.phase === "prepared" || handoff.phase === "waiting-role"))) {
-    return "dispatching";
+  if (!state.currentTaskId || !activeTask)
+    return 'waiting-dispatch'
+  if (!handoff)
+    return 'waiting-task'
+  if (hasExecutionEvidence(activeTask, handoff))
+    return 'executing'
+  if (handoff.phase === 'dispatching'
+    || (runtime.workflowDispatchInFlight && (handoff.phase === 'prepared' || handoff.phase === 'waiting-role'))) {
+    return 'dispatching'
   }
-  return "waiting-task";
+  return 'waiting-task'
 }
 
 function elapsedFor(state: WorkflowState, now: number) {
-  const milliseconds = getWorkflowExecutionDuration(state, now);
+  const milliseconds = getWorkflowExecutionDuration(state, now)
   return milliseconds === undefined
-    ? { kind: "unavailable" as const }
-    : { kind: "available" as const, milliseconds };
+    ? { kind: 'unavailable' as const }
+    : { kind: 'available' as const, milliseconds }
 }
 
 export function createWorkflowStatusView(
@@ -163,20 +172,20 @@ export function createWorkflowStatusView(
 ): WorkflowStatusView {
   if (!workflowState) {
     return runtime.workflowRestoreError
-      ? { kind: "restore-error", ...runtime.workflowRestoreError }
-      : { kind: "no-workflow" };
+      ? { kind: 'restore-error', ...runtime.workflowRestoreError }
+      : { kind: 'no-workflow' }
   }
 
-  const progress = workflowProgress(workflowState);
-  const active = currentTask(workflowState);
-  const currentTaskHandoff = active ? currentHandoff(workflowState, active.task) : undefined;
-  const handoff = currentTaskHandoff ? workflowHandoffIdentity(workflowState) : undefined;
-  const handoffPhase = handoff ? currentTaskHandoff?.phase : undefined;
-  const replan = workflowReplanIdentity(workflowState);
-  const pause = createWorkflowPauseView(workflowState);
-  const recovery = recoveryFor(workflowState, runtime);
+  const progress = workflowProgress(workflowState)
+  const active = currentTask(workflowState)
+  const currentTaskHandoff = active ? currentHandoff(workflowState, active.task) : undefined
+  const handoff = currentTaskHandoff ? workflowHandoffIdentity(workflowState) : undefined
+  const handoffPhase = handoff ? currentTaskHandoff?.phase : undefined
+  const replan = workflowReplanIdentity(workflowState)
+  const pause = createWorkflowPauseView(workflowState)
+  const recovery = recoveryFor(workflowState, runtime)
   return {
-    kind: "workflow",
+    kind: 'workflow',
     status: workflowState.status,
     activity: activityFor(workflowState, runtime, active?.task, currentTaskHandoff, recovery),
     progress: {
@@ -193,21 +202,23 @@ export function createWorkflowStatusView(
       ...(handoff ? { handoff } : {}),
       ...(handoffPhase ? { handoffPhase } : {}),
       ...(replan ? { replan } : {}),
-      handoffUnavailable: Boolean(workflowState.status === "running" && workflowState.currentTaskId && !currentTaskHandoff),
+      handoffUnavailable: Boolean(workflowState.status === 'running' && workflowState.currentTaskId && !currentTaskHandoff),
     },
     pause,
     ...(recovery ? { recovery } : {}),
     ...(workflowState.pauseReason ? { pauseCode: workflowState.pauseReason } : {}),
     ...(workflowState.taskPauseReason ? { taskPauseReason: workflowState.taskPauseReason } : {}),
-    ...(workflowState.pendingRevision ? {
-      pendingRevision: {
-        revisionId: workflowState.pendingRevision.revisionId,
-        direction: workflowState.pendingRevision.direction,
-      },
-    } : {}),
+    ...(workflowState.pendingRevision
+      ? {
+          pendingRevision: {
+            revisionId: workflowState.pendingRevision.revisionId,
+            direction: workflowState.pendingRevision.direction,
+          },
+        }
+      : {}),
     ...(runtime.workflowProgressObservation ? { progressDiagnosis: runtime.workflowProgressObservation } : {}),
     tasks: workflowState.tasks.map((task) => {
-      const duration = task.status === "completed" ? getWorkflowTaskDuration(task) : undefined;
+      const duration = task.status === 'completed' ? getWorkflowTaskDuration(task) : undefined
       return {
         id: task.id,
         role: task.role,
@@ -217,11 +228,11 @@ export function createWorkflowStatusView(
         status: task.status,
         ...(task.completionSummary ? { completionSummary: task.completionSummary } : {}),
         duration: duration === undefined
-          ? { kind: "unavailable" }
-          : { kind: "available", milliseconds: duration },
-      };
+          ? { kind: 'unavailable' }
+          : { kind: 'available', milliseconds: duration },
+      }
     }),
-  };
+  }
 }
 
 export function workflowStatusRuntimeFromState(state: ExtensionRuntimeState): WorkflowStatusRuntime {
@@ -233,7 +244,7 @@ export function workflowStatusRuntimeFromState(state: ExtensionRuntimeState): Wo
     roleRecoveryPersistenceFailed: state.roleRecoveryPersistenceFailed,
     pendingWorkflowRecovery: state.pendingWorkflowRecovery,
     userStopRequested: state.userStopRequested,
-  };
+  }
 }
 
 export function createCurrentWorkflowStatusView(
@@ -241,5 +252,5 @@ export function createCurrentWorkflowStatusView(
   workflowState = state.workflowState,
   now = Date.now(),
 ) {
-  return createWorkflowStatusView(workflowState, workflowStatusRuntimeFromState(state), now);
+  return createWorkflowStatusView(workflowState, workflowStatusRuntimeFromState(state), now)
 }

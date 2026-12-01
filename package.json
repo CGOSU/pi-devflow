@@ -3,10 +3,10 @@
   "version": "2.0.11",
   "private": true,
   "description": "为项目生成 AI Coding 协作规则、项目记忆和自动模型切换 Skill",
-  "type": "module",
   "keywords": [
     "pi-package"
   ],
+  "license": "UNLICENSED",
   "files": [
     "extensions",
     "src",
@@ -20,19 +20,12 @@
     "README.md",
     "THIRD-PARTY-NOTICES"
   ],
+  "type": "module",
   "scripts": {
     "postinstall": "node scripts/install-launchers.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.3"
-  },
-  "pi": {
-    "extensions": [
-      "./extensions/index.ts"
-    ],
-    "skills": [
-      "./skills"
-    ]
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.6.1",
@@ -43,5 +36,12 @@
   "engines": {
     "node": ">=22.19.0"
   },
-  "license": "UNLICENSED"
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
 }
