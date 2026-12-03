@@ -34,7 +34,7 @@ export const taskWorkflowParameters = Type.Object({
     remaining: Type.Array(Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.textLength }), { maxItems: TASK_MEMORY_LIMITS.remaining }),
     blockers: Type.Array(Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.textLength }), { maxItems: TASK_MEMORY_LIMITS.blockers }),
     nextStep: Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.textLength }),
-  })),
+  }, { description: '说明关键差异、理由和代码位置，保留 evidenceIds。省略可回查的源码和补丁，无法恢复时只留必要片段。' })),
   expectedMemoryRevision: Type.Optional(Type.Integer({ minimum: 0, description: 'checkpoint必填；复用已知当前任务记忆revision或缺失字段错误给出的值。确需读取时一次status(detail=full)取得revision；版本陈旧须先核对最新checkpoint并合并有效进展，不只换数字覆盖' })),
   memoryFiles: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.textLength }), { maxItems: TASK_MEMORY_LIMITS.files, description: 'checkpoint声明的项目相对文件；内容hash不证明完整验证依赖' })),
   evidenceIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.evidenceIdLength }), { maxItems: TASK_MEMORY_LIMITS.evidencePerRequest, description: 'status读取当前任务或已完成直接依赖的声明来源；complete可引用本任务成功工具结果。仅证明历史观察，不证明需求全部满足或当前版本有效' })),

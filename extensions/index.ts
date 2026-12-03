@@ -42,6 +42,7 @@ import { createTaskMemoryRuntime } from './workflow/task-memory-runtime.ts'
 import { registerAbnormalToolGuard } from './abnormal-tool-guard.ts'
 import { registerNoEditReadGuard } from './no-edit-read-guard.ts'
 import { createSessionHandoff, outgoingTransfer } from './session/session-handoff-runtime.ts'
+import { registerSourceCompaction } from './session/source-compaction.ts'
 
 type ScaffoldRuntime = typeof import('./scaffold-runtime.ts')
 const RUN_TIMING_ENTRY_TYPE = 'pi-init-run-timing'
@@ -98,6 +99,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const activityStatus = registerActivityStatusSources(pi)
   const roleContextView = createRoleContextView(runtimeState)
   registerContextCapacity(pi, runtimeState)
+  registerSourceCompaction(pi)
   const roleRecovery = createRoleRecovery(pi, runtimeState, (event, ctx, code) => {
     if (runtimeState.userStopRequested) {
       ctx.abort()

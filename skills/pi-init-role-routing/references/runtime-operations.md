@@ -4,6 +4,7 @@
 
 ## 检查点与历史来源
 
+- 普通交接在 `sources` 中填写文件路径或当前分支的真实条目 ID，可在 `description` 中注明符号或行号。工作流在成果说明中写明代码位置，按原规则引用 `evidenceIds`。文件可能已变更，编辑成功的回执也未必含有原始补丁。若关键差异只见于补丁或聊天，先说明改动前后的行为与原因，不能仅凭路径或 ID 认定接手方能恢复旧版本。省略源码只针对新写的摘要，不改用户约束、历史证据或完整快照。
 - checkpoint按需保存进展，不是complete、block或交接的新增前置条件；携带expectedMemoryRevision及step/accomplished/remaining/blockers/nextStep。有已知有效来源和当前revision时直接复用，缺少来源时按需一次`task_workflow(action="status", detail="full")`，从任务记忆正文JSON取`observations[].id`及`revision`（结构化路径为`details.taskMemory.memory`）。
 - 来源ID是工具结果的session entry ID，不是toolCallId、messageEntryId或外部观测归档ID；以真实返回值为准，不猜造。observations是有界视图，已有归档但仍能核验的本任务来源可复用；核对outcome如实记录失败观察，只有complete的evidenceIds要求成功来源。accomplished没有成果时可传[]，每项实际成果的evidenceIds须非空，不为凑来源执行额外工具。
 - 缺revision时使用运行时错误已给出的当前值，不为补字段循环查status；revision陈旧时按需一次full status核对最新checkpoint/remaining/nextStep，合并有效进展后再决定提交，不只替换revision覆盖新进展。查询不解除身份、恢复或防轮询守卫。
