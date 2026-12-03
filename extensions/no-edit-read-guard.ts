@@ -38,8 +38,9 @@ export function readPathsOf(toolName: string, input: unknown): string[] {
 }
 
 export function noEditReadHint(path: string, count: number) {
-  return `NO_EDIT_PROGRESS：本回合自上次修改以来已读取 ${path} ${count} 次，仍没有任何 edit/write。信息足够就直接修改；`
-    + '若受阻（契约不清、与已有改动冲突、工具缺失等），请停止重复读取，直接回复用户说明已确认的事实、未完成内容和阻塞点。只读审阅任务可忽略本提示。'
+  return `NO_EDIT_PROGRESS 本回合自上次修改以来已读取 ${path} ${count} 次，仍没有任何 edit/write。停止重复读取，信息足够且职责允许就直接修改。`
+    + '关键疑问阻碍执行时，先按公共职责路由交 architect 判断，活动工作流须到任务安全边界再交接。architect 仍无法判断时再向用户说明已知事实和待决问题。'
+    + '缺少授权、必需工具不可用或无法安全合并已有改动时，直接暂停并说明未完成内容和阻塞点。只读任务可忽略本提示。'
 }
 
 /** Soft, bounded hint for runs that keep re-reading the same file without ever editing; never blocks or stops. */

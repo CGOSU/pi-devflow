@@ -20,7 +20,7 @@ import { textOf } from '../runtime-state.ts'
 import { transitionWorkflowDispatch } from '../../src/workflow-orchestrator.ts'
 import { handoffSnapshotPrompt } from '../handoff-snapshot.ts'
 
-const GENERIC_TASK_TOOL_GUIDANCE = '遵循职责与安全边界，只修改当前任务范围。关键需求、事实或权限缺失时用block说明阻塞；普通可逆工程细节自主处理。复用仍有效的调查和验证，如实报告结果，不重放未知副作用。'
+const GENERIC_TASK_TOOL_GUIDANCE = '遵循职责与安全边界，只修改当前任务范围。普通可逆工程细节自主处理并记录必要假设。关键疑问阻塞执行时，按运行时下一步交 architect 判断。权限、凭据或必要授权缺失时直接 block 并说明。复用仍有效的调查和验证，如实报告结果，不重放未知副作用。'
 
 function architectRuntimeGuidance(allowedToolsText: string) {
   return `architect 负责分析、决策、规划和安排；当前决策需要时仅可用 ${allowedToolsText} 本地只读补查，另可调用 switch_role 及 task_workflow 的 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。复用已有调查；独立调查可交 docs-commit。不执行代码、不连接 MCP、不写入、不提交执行任务结果；恢复、停止和未知结果保护仍优先。`
@@ -93,13 +93,11 @@ export function createWorkflowMessages(
       `定位与预估涉及的文件或目录：${task.files.join(', ')}`,
       `验收标准：\n${task.acceptanceCriteria.map(item => `- ${item}`).join('\n')}`,
       taskRoleGuidance(task.role, allowedToolsText),
-      '围绕当前可验收交付物连续调查、实现、验证及必要直接关联说明；已授权的整项 Git 收尾可由同一实现责任人完成，但不得夺取其他显式任务，不按操作步骤反复换角。files通常是定位与预估范围；目标、验收和公共契约不变时，可自主补充必要直接关联的helper、调用方、测试或构建接线，不因文件未列出就阻塞或重规划。明确禁止修改、隔离与权限边界仍须遵守，不借此扩展业务目标；目标、验收、公共契约或硬边界确需改变时才走原重规划与确认流程。',
+      '围绕当前可验收交付物连续调查、实现、验证及必要直接关联说明；已授权的整项 Git 收尾可由同一实现责任人完成，但不得夺取其他显式任务，不按操作步骤反复换角。files通常是定位与预估范围；目标、验收和公共契约不变时，可自主补充必要直接关联的helper、调用方、测试或构建接线，不因文件未列出就阻塞或重规划。明确禁止修改、隔离与权限边界仍须遵守，不借此扩展业务目标；目标、验收、公共契约或硬边界确需改变时走原重规划与确认流程。',
       '验证按当前确认验收和风险覆盖相关行为与失败边界；真实指实际执行，不默认真机、人工浏览器或全链路。复杂集成/迁移优先最小代表性贯通链路，尽早验证关键假设再扩展；目标环境决定关键行为时做最小验证，不自动触发生产操作或真机全链路。明确安排后续的系统/人工验收记录待办，不扩大当前任务，也不自行降级已有必需验收。未测试不是outcomeUnknown。来源及配置未变时复用有效结果，不因收尾重跑全仓检查；命令和管道须保留被验证程序的真实退出码。',
       note ? `调度提示：${note}` : '',
       taskToolGuidance(task.role, allowedToolsText),
-
       taskDirectionGuidance(task.role),
-      '除非遇到真正阻塞的需求、权限、凭据、破坏性操作或必须由用户决定的产品取舍，不要询问用户；做合理假设并记录。',
       taskCompletionGuidance(task.role, allowedToolsText),
     ].filter(Boolean).join('\n\n')
   }
@@ -185,6 +183,19 @@ export function createWorkflowMessages(
     if (!workflow || !request)
       throw new Error('当前没有待处理重规划')
     const dependencies = new Set(workflow.tasks.filter(task => task.status === 'pending').flatMap(task => task.dependsOn))
+    const tasks = workflow.tasks
+      .filter(task => (task.status !== 'completed' && task.status !== 'superseded') || dependencies.has(task.id))
+      .map(task => ({
+        id: task.id,
+        task: task.task,
+        status: task.status,
+        dependsOn: task.dependsOn,
+        completionSummary: task.completionSummary,
+        verification: task.verification,
+        outcomeUnknown: task.outcomeUnknown,
+        blockReason: task.blockReason,
+        ...(task.status === 'blocked' ? { role: task.role, files: task.files, acceptanceCriteria: task.acceptanceCriteria } : {}),
+      }))
     const allowedToolsText = registeredArchitectReadOnlyToolsText(deps.pi)
     return [
       '[PI-INIT 工作流重规划]',
@@ -193,9 +204,9 @@ export function createWorkflowMessages(
       '当前计划：' + JSON.stringify(workflow.plan),
       '待处理方向：' + request.direction,
       ...(request.reviewRequired ? ['只按用户方向提交修订计划。提交后仍待用户审阅，不执行任务；已有信息够用时不要重复调查。'] : []),
-      '已有任务与真实成果：' + JSON.stringify(workflow.tasks.filter(task => (task.status !== 'completed' && task.status !== 'superseded') || dependencies.has(task.id)).map(task => ({ id: task.id, task: task.task, status: task.status, dependsOn: task.dependsOn, completionSummary: task.completionSummary, verification: task.verification, outcomeUnknown: task.outcomeUnknown, blockReason: task.blockReason }))),
-      request.kind === 'goal' ? '目标插入仍使用同一队列，显式retainTaskIds保留所有仍有效的pending任务；目标分组不是子工作流。' : '只修改未完成的后续计划；用retainTaskIds保留仍有效的pending任务，已完成成果自动保留。',
-      '调用task_workflow(action="replan", summary=..., constraints=[...], tasks=[...], retainTaskIds=[...])；未知结果必须先核对副作用，由用户明确确认，不自动重试。',
+      '已有任务与真实成果：' + JSON.stringify(tasks),
+      request.kind === 'goal' ? '目标插入仍使用同一队列，显式retainTaskIds保留所有仍有效的pending任务；目标分组不是子工作流。' : '只修改未完成的后续计划；用retainTaskIds保留仍有效的pending任务，已完成成果自动保留。对因疑问受阻的任务，问题解决后用新任务 ID 把结论和剩余工作交回原执行角色，保留既定验收并调整受影响的依赖。',
+      '关键疑问先依据已有事实和必要的只读核对作判断。仍无法判断时向用户说明缺口及影响，等待答复，不猜测或派回同一疑问。方向明确后调用task_workflow(action="replan", summary=..., constraints=[...], tasks=[...], retainTaskIds=[...])；未知结果必须先核对副作用，由用户明确确认，不自动重试。',
     ].join('\n\n')
   }
 
