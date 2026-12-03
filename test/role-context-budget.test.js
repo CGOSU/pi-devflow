@@ -15,10 +15,12 @@ test('long live task checkpoints old complete groups without changing user inten
   const user = { role: 'user', content: 'Keep the confirmed contract', timestamp: 0 }
   const anchor = { role: 'custom', customType: 'pi-init-workflow-task', content: 'task identity', details: { handoffId: 'current' }, timestamp: 1 }
   const failed = pair(0, 'failure', true)
-  const messages = [user, anchor, ...failed, ...Array.from({ length: 30 }, (_, i) => pair(i + 1)).flat()]
+  const summary = { role: 'compactionSummary', summary: 'Prior constraints', tokensBefore: 10000, timestamp: 0 }
+  const messages = [summary, user, anchor, ...failed, ...Array.from({ length: 30 }, (_, i) => pair(i + 1)).flat()]
   const original = structuredClone(messages)
   const result = boundContextWindow(messages, 18000)
   assert.equal(result.checkpointed, true)
+  assert.equal(result.messages[0], summary)
   assert.ok(result.outputBytes <= 18000)
   for (const pinned of [user, anchor, ...failed, ...messages.slice(-2)]) assert.ok(result.messages.includes(pinned))
   const calls = result.messages.flatMap(message => message.role === 'assistant' ? message.content.filter(part => part.type === 'toolCall').map(part => part.id) : [])
@@ -28,6 +30,13 @@ test('long live task checkpoints old complete groups without changing user inten
   assert.match(checkpoint.content, /不.*重放/)
   assert.match(checkpoint.content, /verify-/)
   assert.deepEqual(messages, original)
+})
+
+test('a checkpoint follows the summary when compaction leaves no user message', () => {
+  const summary = { role: 'compactionSummary', summary: 'Keep the confirmed contract', tokensBefore: 10000, timestamp: 0 }
+  const result = boundContextWindow([summary, ...pair(1, 'x'.repeat(6000)), ...pair(2, 'latest')], 5000)
+  assert.equal(result.messages[0], summary)
+  assert.equal(result.messages[1].customType, 'pi-init-context-checkpoint')
 })
 
 test('interleaved tool groups are retained by completion order, not call order', () => {

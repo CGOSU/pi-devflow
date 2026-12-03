@@ -4,7 +4,7 @@ import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } fr
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { reusableToolContext } from './role-context-reuse.ts'
 import { waitingContextView } from './role-context-waiting.ts'
-import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
+import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, carriesUserConstraints, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
 type ContextAnchor = {
   customType: string
@@ -134,36 +134,22 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_PREVIOUS_BOUNDARY_UNAVAILABLE', '上一交接消息无法核对当前 branch；完整输入保留且不隔离')
   }
   const previousIndex = previousBoundary.index
-  // A task handoff is not proof that earlier user constraints were superseded.
-  const userStart = 0
-  const userIndices = new Set<number>()
-  for (let index = userStart; index < anchorIndex; index += 1) {
-    if (messageRecord(event.messages[index])?.role === 'user')
-      userIndices.add(index)
-  }
   const groups = groupToolMessages(event.messages, 0, anchorIndex)
   if (!groups)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '历史前缀工具观察配对不完整，未尝试复用裁剪')
-  const failures = new Set(groups.flatMap((group) => {
-    const failedResult = group.indices.some((index) => {
-      const message = messageRecord(event.messages[index])
-      return message?.role === 'toolResult' && message.isError === true
-    })
-    if (failedResult)
-      return group.indices
-    const head = messageRecord(event.messages[group.indices[0]])
-    // Preserve custom recovery/unknown-outcome records as well as stopped work.
-    return (head?.role === 'custom' && !isManagedHandoffMessage(event.messages[group.indices[0]]))
-      || (head?.role === 'assistant' && (['error', 'aborted'].includes(String(head.stopReason)) || (typeof head.errorMessage === 'string' && head.errorMessage)))
-      ? group.indices
-      : []
-  }))
-  const reuseStart = previousIndex >= 0 ? previousIndex + 1 : ([...userIndices].at(-1) ?? anchorIndex)
+  const protectedIndices = groups.filter((group) => {
+    const head = event.messages[group.indices[0]]
+    return group.failed || carriesUserConstraints(head.role)
+      || (head.role === 'custom' && !isManagedHandoffMessage(head))
+      || (head.role === 'assistant' && typeof head.errorMessage === 'string' && head.errorMessage.length > 0)
+  }).flatMap(group => group.indices)
+  const latestUser = groups.findLast(group => event.messages[group.indices[0]].role === 'user')
+  const reuseStart = previousIndex >= 0 ? previousIndex + 1 : (latestUser?.indices[0] ?? anchorIndex)
   const adjacentGroups = groups.filter(group => group.indices[0] >= reuseStart)
   const reused = reusableToolContext(event.messages, adjacentGroups)
   if (!reused)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '上一窗口工具观察配对不完整，未尝试复用裁剪')
-  const prefixIndices = [...new Set([...userIndices, ...failures, ...reused.indices])].sort((left, right) => left - right)
+  const prefixIndices = [...new Set([...protectedIndices, ...reused.indices])].sort((left, right) => left - right)
   const messages = [...prefixIndices.map(index => event.messages[index]), ...suffix]
   if (!hasCompleteToolPairs(messages)) {
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '裁剪后检测到不完整或重复的工具调用/结果配对')

@@ -248,6 +248,30 @@ function callContextHandler(state, harness, messages) {
   return handlers.get('context_with_system')({ type: 'context_with_system', messages }, harness.context)
 }
 
+test('after native compaction the workflow preserves the summary and extends the previous request', () => {
+  const { state, harness, handoffMessage } = makeWorkflowContextFixture()
+  const summary = { role: 'compactionSummary', summary: 'Preserve caller errors', tokensBefore: 403804, timestamp: 1 }
+  const messages = [
+    summary,
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'old', name: 'read', arguments: {} }], timestamp: 2 },
+    { role: 'toolResult', toolName: 'read', toolCallId: 'old', content: [], isError: false, timestamp: 3 },
+    handoffMessage,
+  ]
+  const project = history => callContextHandler(state, harness, history)?.messages ?? history
+  const first = project(messages)
+  assert.deepEqual(first, [summary, handoffMessage])
+  assert.equal(first[0], summary)
+  const call = { role: 'assistant', content: [{ type: 'toolCall', id: 'live', name: 'read', arguments: {} }], timestamp: 15 }
+  const result = { role: 'toolResult', toolName: 'read', toolCallId: 'live', content: [], isError: false, timestamp: 16 }
+  assert.deepEqual(project([...messages, call, result]), [...first, call, result])
+  for (const broken of [[result], [call], [call, result, { ...result }]]) {
+    const history = [summary, ...broken, handoffMessage]
+    const fallback = project(history)
+    assert.deepEqual(fallback.slice(0, -1), history)
+    assert.equal(fallback.at(-1).details.code, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE')
+  }
+})
+
 test('public context callback isolates the current role window while retaining new instructions, failures, and tool pairs', () => {
   const { state, harness, handoffMessage } = makeWorkflowContextFixture()
   const previousIdentity = {
@@ -562,14 +586,17 @@ test('host system messages survive paused projection without being mistaken for 
   harness.branch.push({ type: 'custom', id: 'paused-source', customType: 'pi-init-workflow', data: structuredClone(state.workflowState) })
   const system = { role: 'system', content: 'Host-managed role prompt', sections: { host: 'untouched' }, timestamp: 29 }
   const observations = pausedStatusObservation()
-  const messages = [{ role: 'user', content: 'Recover safely', timestamp: 1 }, handoffMessage, system, ...observations]
+  const summary = { role: 'compactionSummary', summary: 'Prior constraints', tokensBefore: 10000, timestamp: 0 }
+  const messages = [summary, { role: 'user', content: 'Recover safely', timestamp: 1 }, handoffMessage, system, ...observations]
   const result = createRoleContextView(state).context({ type: 'context', messages }, harness.context)
+  assert.equal(result.messages[0], summary)
   assert.ok(result.messages.includes(system))
   for (const observation of observations) assert.ok(result.messages.includes(observation))
   assert.equal(result.messages.some(message => message.customType === ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE), false)
   harness.branch.pop()
   const failed = createRoleContextView(state).context({ type: 'context', messages }, harness.context)
   assert.ok(failed.messages.includes(system))
+  assert.ok(!failed.messages.includes(summary))
   assert.equal(state.workflowState.status, 'paused')
 })
 

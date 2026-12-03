@@ -27,9 +27,12 @@ function fixture() {
 
 test('queued user input after replan retains the trusted waiting window instead of restoring old successful history', () => {
   const f = fixture()
+  const summary = { role: 'compactionSummary', summary: 'Prior constraints', tokensBefore: 10000, timestamp: 0 }
+  f.messages.unshift(summary)
   const original = structuredClone({ state: f.state.workflowState, branch: f.branch, messages: f.messages })
   const project = () => createRoleContextView(f.state).context({ messages: f.messages }, f.ctx).messages
   const result = project()
+  assert.equal(result[0], summary)
   assert.ok(!result.some(message => message.toolCallId === 'ancient-success'))
   assert.ok(result.some(message => message.toolCallId === 'prior-failure'))
   assert.ok(result.some(message => message.customType === 'unknown-side-effect'))

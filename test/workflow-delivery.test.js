@@ -82,10 +82,11 @@ test('默认工作流摘要有界，展开详情保留完整目标和逐项记�
 test('context preserves all users/system and whole completing call group plus suffix', () => {
   const f = fixture()
   f.controller.prepare('complete')
-  const messages = [{ role: 'system', content: 'host' }, { role: 'user', content: 'goal' }, call('old'), result('old'), call('sibling', 'complete'), result('sibling'), result('complete'), { role: 'custom', content: 'suffix' }]
+  const summary = { role: 'compactionSummary', summary: 'Prior constraints', tokensBefore: 10000, timestamp: 0 }
+  const messages = [{ role: 'system', content: 'host' }, summary, { role: 'user', content: 'goal' }, call('old'), result('old'), call('sibling', 'complete'), result('sibling'), result('complete'), { role: 'custom', content: 'suffix' }]
   const before = structuredClone(messages)
   const out = f.emit('context_with_system', { messages }).messages
-  assert.deepEqual(out.slice(0, -1), [messages[0], messages[1], ...messages.slice(4)])
+  assert.deepEqual(out.slice(0, -1), [...messages.slice(0, 3), ...messages.slice(5)])
   assert.ok(hasCompleteToolPairs(out.filter(m => m.role !== 'system')))
   assert.match(out.at(-1).content, /Do not re-investigate/)
   assert.deepEqual(messages, before)

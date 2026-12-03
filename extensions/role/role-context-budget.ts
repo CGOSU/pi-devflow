@@ -3,7 +3,7 @@ import { TASK_MEMORY_MESSAGE } from '../../src/task-memory-protocol.ts'
 import { Buffer } from 'node:buffer'
 import type { ContextEvent } from '@earendil-works/pi-coding-agent'
 import { fingerprint } from '../diagnostics/handoff-tool-diagnostics.ts'
-import { groupToolMessages } from './role-context-protocol.ts'
+import { carriesUserConstraints, groupToolMessages } from './role-context-protocol.ts'
 import type { ContextGroup } from './role-context-protocol.ts'
 
 type Message = ContextEvent['messages'][number]
@@ -38,7 +38,7 @@ export function boundContextWindow(messages: Message[], budgetBytes: number | nu
   const anchors = new Map<string, ContextGroup>()
   for (const unit of units) {
     const message = messages[unit.indices[0]]
-    if (message.role === 'user')
+    if (carriesUserConstraints(message.role))
       pinned.add(unit)
     if (message.role === 'custom' && ANCHORS.has(message.customType))
       anchors.set(message.customType, unit)
@@ -95,8 +95,8 @@ export function boundContextWindow(messages: Message[], budgetBytes: number | nu
   }
   const kept = new Set([...selected].flatMap(unit => unit.indices))
   const projected = messages.filter((_message, index) => kept.has(index))
-  const latestUser = projected.findLastIndex(message => message.role === 'user')
-  projected.splice(Math.max(0, latestUser + 1), 0, checkpoint())
+  const latestConstraint = projected.findLastIndex(message => carriesUserConstraints(message.role))
+  projected.splice(latestConstraint + 1, 0, checkpoint())
   const outputBytes = Buffer.byteLength(JSON.stringify(projected))
   return { messages: projected, inputBytes, outputBytes, budgetBytes, checkpointed: true, overBudget: outputBytes > budgetBytes, omittedMessages: messages.length - projected.length + 1, reason: outputBytes > budgetBytes ? 'protected-content-over-budget' : 'checkpoint' }
 }

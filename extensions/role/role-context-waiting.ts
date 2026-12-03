@@ -5,7 +5,7 @@ import { hydrateWorkflowState, workflowActionIdentity } from '../../src/workflow
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { latestWorkflowRecoverySource } from '../workflow/workflow-recovery-source.ts'
 import { nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
-import { type ContextMessage, branchContainsExactlyOneAnchor, failOpen, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, messageRecord } from './role-context-protocol.ts'
+import { type ContextMessage, branchContainsExactlyOneAnchor, carriesUserConstraints, failOpen, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, messageRecord } from './role-context-protocol.ts'
 
 // Internal runtime state only: persisted message labels never establish this boundary.
 export function isWaitingWorkflowBoundary(state: ExtensionRuntimeState) {
@@ -53,7 +53,7 @@ export function waitingContextView(state: ExtensionRuntimeState, messages: Conte
     const kept = new Set(groups.filter(group => group.failed || group.indices.some(index => index > indices[0])
       || group.indices.some((index) => {
         const message = messageRecord(messages[index])
-        return message?.role === 'user' || (message?.role === 'custom' && !isManagedHandoffMessage(message))
+        return carriesUserConstraints(message?.role) || (message?.role === 'custom' && !isManagedHandoffMessage(message))
           || (message?.role === 'assistant' && typeof message.errorMessage === 'string' && message.errorMessage.length > 0)
       })).flatMap(group => group.indices))
     const selected = messages.filter((message, index) => kept.has(index) && !isManagedHandoffMessage(message)
