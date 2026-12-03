@@ -1,7 +1,7 @@
 import { isRecord } from '../../src/value-guards.ts'
-import { createCacheMissReminder } from './cache-miss-reminder.ts'
+import { createCacheMissReminder, type RequestHistory } from './cache-miss-reminder.ts'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ContextEvent, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type {
   ActivityStatusCache,
   ActivityStatusCacheError,
@@ -29,6 +29,7 @@ type CacheScope = {
 type AssistantMessageIdentity = Pick<AssistantMessage, 'timestamp' | 'provider' | 'model' | 'responseId'>
 type ActiveCacheRequest = {
   scope: CacheScope
+  history?: RequestHistory
   assistantMessage?: AssistantMessageIdentity
 }
 
@@ -85,6 +86,7 @@ export function parseCacheUsage(usage: unknown): Result<CacheUsageValue, CacheUs
 export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStatusReporter) {
   const reminder = createCacheMissReminder(pi, activityStatus.setCacheMissCount)
   let contextGeneration = 0
+  let pendingHistory: RequestHistory | undefined
   let activeRequest: ActiveCacheRequest | undefined
   let lastResult: CacheResult | undefined
   let lastResultScope: CacheScope | undefined
@@ -147,6 +149,7 @@ export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStat
 
   function reset(ctx: ExtensionContext) {
     contextGeneration += 1
+    pendingHistory = undefined
     activeRequest = undefined
     lastResult = undefined
     lastResultScope = undefined
@@ -159,7 +162,8 @@ export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStat
       lastResult = undefined
       lastResultScope = undefined
     }
-    activeRequest = { scope }
+    activeRequest = { scope, history: pendingHistory }
+    pendingHistory = undefined
     publish(ctx)
   }
 
@@ -193,7 +197,7 @@ export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStat
       return
 
     try {
-      reminder.observe(ctx, message)
+      reminder.observe(ctx, message, request.history)
     }
     catch { /* Advisory UI must not interrupt cache reporting or task execution. */ }
     activeRequest = undefined
@@ -233,6 +237,7 @@ export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStat
       finishRequest(ctx, event.message)
   })
   pi.on('agent_settled', async (_event, ctx) => {
+    pendingHistory = undefined
     const request = activeRequest
     if (!request)
       return publish(ctx)
@@ -251,4 +256,15 @@ export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStat
     }
     publish(ctx)
   })
+
+  return function observeHistory(original: ContextEvent['messages'], projected: ContextEvent['messages'], handoffId?: string) {
+    // Positions survive Pi's per-request cloning. Request-local annotations have no source position.
+    const selected = projected === original ? undefined : new Set(projected)
+    const retained: number[] = []
+    for (let i = 0; i < original.length; i++) {
+      if (!selected || selected.has(original[i]))
+        retained.push(i)
+    }
+    pendingHistory = { handoffId, retained }
+  }
 }
