@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { onLifecycleReset, type ExtensionRuntimeState } from '../runtime-state.ts'
-import { hasCompleteToolPairs, messageRecord, toolCallIds, type ContextMessage } from '../role/role-context-protocol.ts'
+import { carriesUserConstraints, hasCompleteToolPairs, messageRecord, toolCallIds, type ContextMessage } from '../role/role-context-protocol.ts'
 
 import { createWorkflowCompletionView } from './workflow-completion-view.ts'
 import { formatWorkflowCompletionSummaryText, formatWorkflowCompletionText, formatWorkflowCompletionTimingLines } from './workflow-completion-renderer.ts'
@@ -92,7 +92,7 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
       const record = messageRecord(message)
       return record?.role === 'toolResult' && record.toolCallId === active.toolCallId && record.isError !== true
     })) {
-      const candidate = original.filter((message, index) => index >= start || ['user', 'system'].includes(String(messageRecord(message)?.role)))
+      const candidate = original.filter((message, index) => index >= start || message?.role === 'system' || carriesUserConstraints(message?.role))
       // Keep the entire completing assistant group, every result, and the suffix. Never split pairs.
       if (hasCompleteToolPairs(candidate.filter(message => messageRecord(message)?.role !== 'system')))
         kept = candidate

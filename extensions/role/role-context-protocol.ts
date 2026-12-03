@@ -14,6 +14,11 @@ export function messageRecord(message: unknown): ContextMessageRecord | undefine
   return isRecord(message) ? message : undefined
 }
 
+// Pi's native summary may be the only surviving copy of earlier user constraints.
+export function carriesUserConstraints(role: unknown) {
+  return role === 'user' || role === 'compactionSummary'
+}
+
 export function identityMatches(value: unknown, expected: Record<string, unknown>) {
   if (!isRecord(value))
     return false
@@ -94,7 +99,7 @@ export function groupToolMessages(messages: readonly ContextMessage[], start = 0
   for (let index = start; index < end; index++) {
     const message = messages[index]
     const record = messageRecord(message)
-    if (!record || typeof record.role !== 'string' || !['assistant', 'user', 'toolResult', 'custom'].includes(record.role))
+    if (!record || typeof record.role !== 'string' || !['assistant', 'user', 'toolResult', 'custom', 'compactionSummary'].includes(record.role))
       return undefined
     if (record.role === 'toolResult') {
       const id = record.toolCallId

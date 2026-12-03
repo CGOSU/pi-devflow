@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { hydrateWorkflowState, workflowActionIdentity } from '../../src/workflow.ts'
 import { latestWorkflowRecoverySource } from '../workflow/workflow-recovery-source.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
-import { type ContextMessage, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, toolCallIds, hasCompleteToolPairs, diagnosticMessage } from './role-context-protocol.ts'
+import { type ContextMessage, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE, carriesUserConstraints, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, toolCallIds, hasCompleteToolPairs, diagnosticMessage } from './role-context-protocol.ts'
 
 // Repeated projections have no executable marker. Only complete read-only
 // status groups may cross that boundary; old execution calls are never revived.
@@ -55,7 +55,7 @@ export function pausedContextView(
   const statusObserved = recentObservation || Boolean(unchangedObservation)
   const fail = (code: string, reason: string): ContextEventResult => ({
     messages: [
-      ...messages.filter(message => protectedContextMessage(message)),
+      ...messages.filter(message => message?.role === 'user' || message?.role === 'system'),
       {
         ...diagnosticMessage(code, reason, workflowState?.updatedAt ?? 0),
         content: `[PI-INIT 暂停恢复视图不可确认]\n错误码：${code}\n原因：${reason}\n仅保留用户指令与宿主管理的 system 消息；原始 branch 未改写。旧任务交接不是当前执行授权。暂停和职责恢复保护仍有效。${statusObserved ? '本轮已有完整只读状态查询，但恢复边界仍无法确认；不要反复查询相同状态，报告此错误码并等待安全恢复检查。' : '本轮尚无完整只读状态观察；可查询一次 task_workflow(action="status")，不得凭旧身份执行。'}`,
@@ -171,5 +171,5 @@ export function pausedContextView(
 }
 function protectedContextMessage(message: unknown) {
   const role = messageRecord(message)?.role
-  return role === 'user' || role === 'system'
+  return carriesUserConstraints(role) || role === 'system'
 }
