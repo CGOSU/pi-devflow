@@ -53,7 +53,7 @@ export function registerGeneralSessionHandoff(pi: ExtensionAPI, state: Extension
     parameters: Type.Object({
       goal: Type.String(),
       constraints: Type.Array(Type.String(), { description: '仍有效的约束；按需保留已知工作目录、工具入口、依赖缓存路径和必要非敏感环境/构建选项，不要求新增环境调查。' }),
-      completed: strings,
+      completed: Type.Array(Type.String(), { description: '说明关键差异与理由。可回查的源码和补丁用 sources 定位，无法恢复时只留必要片段。' }),
       remaining: strings,
       verification: Type.Array(Type.Object({
         summary: Type.String({ description: '已执行验证的完整命令及真实结果，保留必要工作目录、环境和选项；敏感值仅保留变量名或安全引用，不为交接重跑。' }),
