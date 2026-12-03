@@ -30,6 +30,16 @@ Maintainers describe important directories, module responsibilities and project-
 
 Maintainers add other business, API, data, safety and Git/release requirements here, including paths to any local standards.
 
+## UI Implementation Constraints
+
+For projects with a user interface:
+
+- Use Lucide icons for common actions.
+- Keep buttons, selectors, dialogs, and similar controls dimensionally stable to prevent layout shifts when content or state changes.
+- Cover the applicable loading, empty, error, no-search-results, submitting, and action-success states.
+- Support keyboard interaction, visible focus states, labeled form controls, and basic accessibility.
+- Do not use native browser `alert`, `confirm`, or `prompt`; provide feedback and confirmation within the interface.
+
 ## Project Memory Locations
 
 Update only when later work will need the information. Put routine completion notes and verification results in the delivery response or commit message; a separate session log entry is not required. Prefer revising or merging existing entries. Maintain each fact in one place and link to that source when needed.
