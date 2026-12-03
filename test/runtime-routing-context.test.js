@@ -59,6 +59,8 @@ test('package policy follows the active role without replacing project instructi
   runtime.beforeAgentStart(event, h.context)
   const sections = event.systemPromptOptions.sections
   assert.match(sections.pi_init_policy, /规则所有权/)
+  assert.match(sections.pi_init_policy, /关键疑问.*switch_role\(role="architect"\)/)
+  assert.match(sections.pi_init_policy, /仍无法判断时才向用户/)
   assert.match(sections.pi_init_role_policy, /开发测试工程师/)
   const common = sections.pi_init_policy
   state.activeRole.role = 'docs-commit'

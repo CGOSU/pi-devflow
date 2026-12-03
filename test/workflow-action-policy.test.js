@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { nextWorkflowAction } from '../extensions/workflow/workflow-action-policy.ts'
+import { createWorkflowMessages } from '../extensions/workflow/workflow-messages.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createRoleHandoff } from '../extensions/role/role-handoff.ts'
 import { createWorkflowState } from './support/workflow-fixtures.js'
@@ -198,13 +199,25 @@ test('complete and block require the assigned role before changing lifecycle sta
 })
 
 test('blocked task reaches requested replan without becoming completed or replaying unknown outcomes', () => {
-  const workflow = requestWorkflowReplan(running(), { direction: 'change safely' })
+  const state = { ...createExtensionRuntimeState(), workflowState: running() }
+  assert.match(nextWorkflowAction(state).nextAction, /关键疑问.*request-replan.*block.*architect/)
+  const workflow = requestWorkflowReplan(state.workflowState, { direction: 'Which input contract applies?' })
+  state.workflowState = workflow
+  assert.match(nextWorkflowAction(state).nextAction, /不重复 request-replan/)
   const next = blockWorkflowTask(workflow, { taskId: 'rust-crossfile', reason: 'Need revised plan' })
   assert.equal(next.status, 'replanning')
   assert.equal(next.tasks[0].status, 'blocked')
   assert.equal(next.tasks[0].blockReason, 'Need revised plan')
   assert.equal(next.tasks[0].completedAt, undefined)
   assert.equal(next.continuation.kind, 'replan')
+  state.workflowState = next
+  assert.equal(nextWorkflowAction(state).requiredRole, 'architect')
+  const prompt = createWorkflowMessages(state, { pi: {} }).workflowReplanPrompt()
+  assert.ok(prompt.includes(workflow.pendingRevision.direction))
+  assert.ok(prompt.includes(next.tasks[0].blockReason))
+  assert.match(prompt, /"role":"developer-test"/)
+  assert.match(prompt, /"acceptanceCriteria":\["tested"\]/)
+  assert.match(prompt, /仍无法判断.*等待答复/)
   workflow.tasks[0].outcomeUnknown = true
   const unknown = blockWorkflowTask(workflow, { taskId: 'rust-crossfile', reason: 'Unconfirmed effect' })
   assert.equal(unknown.status, 'paused')

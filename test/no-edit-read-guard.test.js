@@ -43,7 +43,9 @@ test('同一文件无修改重复读取到阈值时追加一次软提示，第�
     if (result) {
       hinted.push(i)
       assert.deepEqual(result.content[0], { type: 'text', text: 'body' })
-      assert.match(result.content[1].text, /NO_EDIT_PROGRESS.*src\/p\.scss.*直接回复用户/)
+      const hint = result.content[1].text
+      assert.match(hint, /NO_EDIT_PROGRESS.*src\/p\.scss.*先按公共职责路由交 architect 判断.*仍无法判断.*向用户/)
+      assert.match(hint, /工作流.*安全边界.*缺少授权.*暂停.*只读/)
     }
   }
   assert.deepEqual(hinted, [NO_EDIT_READ_THRESHOLD + 1, NO_EDIT_READ_THRESHOLD * 2])
