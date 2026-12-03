@@ -34,7 +34,7 @@ Maintainers add other business, API, data, safety and Git/release requirements h
 
 For projects with a user interface:
 
-- Use Lucide icons for common actions.
+- Use Lucide icons for common actions when appropriate; avoid adding them if they would crowd the row or reduce clarity.
 - Keep buttons, selectors, dialogs, and similar controls dimensionally stable to prevent layout shifts when content or state changes.
 - Cover the applicable loading, empty, error, no-search-results, submitting, and action-success states.
 - Support keyboard interaction, visible focus states, labeled form controls, and basic accessibility.
