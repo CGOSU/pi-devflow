@@ -2,6 +2,13 @@
 
 本文件按日期倒序记录容易复发且不直观的问题；新增条目插入对应日期位置，最新条目在前。一次性报错、普通开发流水和未经验证的猜测不写入此处。
 
+### 2026-12-03 原生压缩摘要触发工作流工具配对误判
+
+- Pi SDK 1.7.0 会在压缩后的历史中生成 `compactionSummary`。pi-init 2.0.11 的 [groupToolMessages](../extensions/role/role-context-protocol.ts) 遇到该角色即返回 `undefined`。[activeContextView](../extensions/role/role-context-active.ts) 因此报告 `ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE`，保留压缩后的全部历史，并在每次请求末尾临时追加诊断。SDK 将诊断转成 user 项，下一轮原位置变成助手回复，破坏了逐轮追加的输入前缀。
+- 复现依据为会话 `01a23a68-1fc6-7364-9723-37952843941b` 第 1060 行原生压缩及第 1106–1498 行新工作流。按有用量的 Luna 请求汇总，70 次执行态误判贡献 9,286,502 个未缓存输入 token，占截至第 1498 行全会话 Luna 未缓存输入的 77.47%。执行态诊断记录了上述错误码和 `checkpointed=0`。离线重建时，仅将摘要视为需保留的用户上下文即可通过工具配对检查。第 1106 行投影从 69 条缩为 14 条。
+- 用 SDK 的 `convertToLlm` 和 `prepareResponsesPrompt` 重建这 70 次输入，并模拟 SoL-Pi ObservationPack 的工具结果替换规则，输入项数逐次吻合请求诊断。按顺序比较 69 对，去掉临时尾注后，保留上一轮完整输入的对数从 0 增至 65。其余 4 对还涉及更早的工具结果替换。
+- 排查时还需检查工作流完成后的普通提问。该会话第 996 行完成报告使用 36,022 个输入 token，第 1002 行恢复历史后升至 362,805，压缩前已有 5 次服务端报告零缓存读取。离线复现可定位摘要误判和临时尾注，服务端逐次选择缓存前缀的原因仍待验证。修复时需保留摘要携带的约束，并继续拦截真正缺失或重复的工具配对。
+
 ### 2026-11-28：已完成工作流遗留的 task-memory-view 会把普通会话锁进 192KB 字节滑动窗口
 
 - 工作流完成或取消后，会话历史中仍保留运行期间写入的 `pi-init-task-memory-view`（`TASK_MEMORY_MESSAGE`）。旧 `extensions/role/role-context-pipeline.ts` 仅凭 `!result?.messages && !memory` 判断是否跳过裁剪，且未区分活动工作流与普通会话；工作流结束后 `liveTask` 变为 `false`，导致此后普通会话的每次请求都落入 192KB 字节预算裁剪，并在最新用户消息后反复插入改动的 `pi-init-context-checkpoint`。
