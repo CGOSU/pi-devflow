@@ -150,6 +150,33 @@ test('failed later persistence retains only successful events, while notificatio
   }
 })
 
+test('a same-model handoff that drops history starts a new baseline without consuming the notice', () => {
+  const h = fixture()
+  const plan = { retained: [0, 1, 2, 3] }
+  const execution = { handoffId: 'task-1', retained: [0, 2, 3, 4] }
+  h.reminder.observe(h.ctx, message(145, 239232), plan)
+  h.reminder.observe(h.ctx, message(74768, 20864), execution)
+  assert.deepEqual(h.entries, [])
+  assert.deepEqual(h.notices, [])
+  h.reminder.observe(h.ctx, message(95968, 0), { ...execution, retained: [...execution.retained, 5] })
+  assert.equal(h.notices.length, 1)
+  assert.equal(h.statuses.at(-1).count, 1)
+  assert.ok(Math.abs(h.statuses.at(-1).totalUsd - 95632 * 9 / 1000000) < 1e-12)
+})
+
+test('an append-only handoff, ongoing history changes and model switches still count expensive misses', () => {
+  for (const [handoffId, retained, model] of [
+    ['next', [0, 2, 3], 'model'],
+    ['current', [0, 3], 'model'],
+    ['next', [0, 3], 'another-model'],
+  ]) {
+    const h = fixture()
+    h.reminder.observe(h.ctx, message(0, 120000), { handoffId: 'current', retained: [0, 2] })
+    h.reminder.observe(h.ctx, { ...message(90000, 10000), model }, { handoffId, retained })
+    assert.equal(h.notices.length, 1)
+  }
+})
+
 test('the observed 220k partial miss reaches the threshold without requiring cacheRead=0', () => {
   const h = fixture()
   h.reminder.observe(h.ctx, message(241575, 25088))

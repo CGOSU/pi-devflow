@@ -6,8 +6,8 @@ import { registerSessionWorkTime } from './session/session-work-time-runtime.ts'
 
 export function registerActivityStatusSources(pi: ExtensionAPI) {
   const activityStatus = registerActivityStatus(pi)
-  createCacheStatus(pi, activityStatus)
+  const observeHistory = createCacheStatus(pi, activityStatus)
   registerActivityLifecycle(pi, activityStatus)
   registerSessionWorkTime(pi, activityStatus)
-  return activityStatus
+  return { activityStatus, observeHistory }
 }

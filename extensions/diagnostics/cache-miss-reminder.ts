@@ -9,6 +9,7 @@ export const CACHE_MISS_TOTAL = 'pi-init-cache-miss-total'
 export const CACHE_MISS_THRESHOLD_USD = 0.50
 type Result<T> = { ok: true, value: T } | { ok: false, code: string, message: string }
 type Sample = { prompt: number, read: number, paidRate: number, readRate: number, reportedCache: boolean }
+export type RequestHistory = { handoffId?: string, retained: number[] }
 function isNonnegativeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
@@ -74,7 +75,7 @@ export function cacheMissSample(message: AssistantMessage, ctx: ExtensionContext
 
 export function createCacheMissReminder(pi: ExtensionAPI, setCount: (ctx: ExtensionContext, count: number | undefined, totalUsd?: number) => void) {
   let sessionId: string | undefined
-  let previous: Sample | undefined
+  let previous: (Sample & { provider: string, model: string, history?: RequestHistory }) | undefined
   let suppressed = false
   let count = 0
   let totalUsd = 0
@@ -96,7 +97,7 @@ export function createCacheMissReminder(pi: ExtensionAPI, setCount: (ctx: Extens
     count = totals.length
     publish(ctx)
   }
-  function observe(ctx: ExtensionContext, message: AssistantMessage) {
+  function observe(ctx: ExtensionContext, message: AssistantMessage, history?: RequestHistory) {
     if (sessionId !== ctx.sessionManager.getSessionId())
       restore(ctx)
     const sample = ['stop', 'toolUse', 'length'].includes(message.stopReason) ? cacheMissSample(message, ctx) : undefined
@@ -106,8 +107,13 @@ export function createCacheMissReminder(pi: ExtensionAPI, setCount: (ctx: Extens
     }
     const prior = previous
     sample.value.reportedCache ||= prior?.reportedCache ?? false
-    previous = sample.value
+    previous = { ...sample.value, provider: message.provider, model: message.model, history }
     if (!prior || !ctx.hasUI || !ctx.isProjectTrusted() || (!prior.reportedCache && !sample.value.reportedCache))
+      return
+    // After a handoff replaces history, prompt sizes no longer estimate the shared prefix.
+    if (history?.handoffId && prior.history && prior.history.handoffId !== history.handoffId
+      && prior.provider === message.provider && prior.model === message.model
+      && prior.history.retained.some((position, index) => position !== history.retained[index]))
       return
     const missed = Math.min(prior.prompt, sample.value.prompt) - sample.value.read
     const extra = missed * Math.max(0, sample.value.paidRate - sample.value.readRate)

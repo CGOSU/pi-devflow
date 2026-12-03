@@ -15,6 +15,7 @@ import { readWorkflowIdentityContext } from '../workflow/workflow-session-adapte
 type RoleContextPipelineDependencies = {
   contextView?: (event: ContextEvent, ctx: ExtensionContext) => ContextEventResult | undefined
   taskMemory?: Pick<TaskMemoryRuntime, 'suspend'>
+  observeHistory?: (original: ContextEvent['messages'], projected: ContextEvent['messages'], handoffId?: string) => void
 }
 
 export function createRoleContextPipeline(
@@ -104,6 +105,7 @@ export function createRoleContextPipeline(
   pi.on('context_with_system', (event, ctx) => {
     const conversation = event.messages.filter(message => message.role !== 'system')
     const result = context({ type: 'context', messages: conversation }, ctx)
+    deps.observeHistory?.(conversation, result?.messages ?? conversation, executingWorkflowTask(state)?.handoff.handoffId)
     if (!result?.messages)
       return result
     if (result.messages.length === conversation.length && result.messages.every((message, index) => message === conversation[index]))

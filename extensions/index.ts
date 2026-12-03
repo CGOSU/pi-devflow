@@ -96,7 +96,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
       }
     },
   })
-  const activityStatus = registerActivityStatusSources(pi)
+  const { activityStatus, observeHistory } = registerActivityStatusSources(pi)
   const roleContextView = createRoleContextView(runtimeState)
   registerContextCapacity(pi, runtimeState)
   registerSourceCompaction(pi)
@@ -119,7 +119,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
       runtimeState.traceHandoff?.(ctx, 'workflow.rejection_stopped', { toolCallId: event.toolCallId, code: rejection.code })
     }
   })
-  createRoleContextPipeline(pi, runtimeState, { contextView: roleContextView.context, taskMemory })
+  createRoleContextPipeline(pi, runtimeState, { contextView: roleContextView.context, taskMemory, observeHistory })
   const runTimingDiagnostics = createRunTimingDiagnostics(
     pi,
     () => Boolean(runtimeState.workflowState && isWorkflowRunning(runtimeState.workflowState)),
