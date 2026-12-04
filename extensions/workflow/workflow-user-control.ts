@@ -82,7 +82,7 @@ export function createWorkflowUserControl(pi: ExtensionAPI, state: ExtensionRunt
     if (!state.userStopRequested)
       return true
     if (hasStoppedTerminalWorkflow(state)) {
-      ctx.ui.notify(`旧工作流已结束，会话仍暂停。请从 /pi-init workflow status 选择「${NEW_TASK_PANEL_LABEL}」。`, 'warning')
+      ctx.ui.notify(`旧工作流已结束，会话仍暂停。请从 /devflow workflow status 选择「${NEW_TASK_PANEL_LABEL}」。`, 'warning')
       return false
     }
     if (continuationGuard) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DEFAULT_ROLE_CONFIG, DEFAULT_ROLE_NAMES, DEFAULT_WORKFLOW_EXECUTOR, DEFAULT_WORKFLOW_MODE, getRoleNames, normalizeModelReference, resolveRoleConfig, resolveWorkflowExecutor, resolveWorkflowMode, resolveRoleModel, unwrapRoleResult, shouldOrchestrateWorkflow } from '../src/roles.ts'
 import { createWorkflowState, workflowMessageIdentity } from './support/workflow-fixtures.js'
@@ -8,7 +8,7 @@ import { withTempDirectory } from './support/temp-directory.js'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { normalizeRoleId } from '../src/roles.ts'
 
-test('角色配置先写会话，显式保存才落盘', async () => {
+test('/devflow 和 /pi-init 共用会话角色配置，显式保存才落盘', async () => {
   await withTempDirectory(async (directory) => {
     const configPath = path.join(directory, '.pi', 'role-models.json')
     const original = `${JSON.stringify(DEFAULT_ROLE_CONFIG, null, 2)}\n`
@@ -18,11 +18,9 @@ test('角色配置先写会话，显式保存才落盘', async () => {
     const harness = createExtensionHarness([], { cwd: directory, trusted: true })
     const choices = ['始终编排']
     harness.context.ui.select = async () => choices.shift()
-    const command = harness.commands.get('pi-init')
-
-    await command.handler('config workflow', harness.context)
+    await harness.commands.get('devflow').handler('config workflow', harness.context)
     assert.equal(await readFile(configPath, 'utf8'), original)
-    await command.handler('save', harness.context)
+    await harness.commands.get('pi-init').handler('save', harness.context)
     const saved = JSON.parse(await readFile(configPath, 'utf8'))
     assert.equal(saved.workflowMode, 'on')
     assert.equal(saved.workflowExecutor, 'local')
@@ -235,7 +233,10 @@ test('扩展注册工作流工具、命令和生命周期处理器', async () =>
   const harness = createExtensionHarness()
   const toolNames = harness.tools.map(tool => tool.name).sort()
   assert.deepEqual(toolNames, ['init_project', 'session_handoff', 'switch_role', 'task_workflow'])
-  assert.ok(harness.commands.has('pi-init'))
+  const command = harness.commands.get('devflow')
+  const legacy = harness.commands.get('pi-init')
+  assert.deepEqual(command.getArgumentCompletions(''), legacy.getArgumentCompletions(''))
+  assert.ok(command.getArgumentCompletions('workflow st').some(item => item.value === 'stop'))
   assert.equal(harness.commands.has('large'), false)
   assert.equal(harness.commands.has('agents'), false)
   assert.ok(harness.handlers.has('session_start'))
@@ -386,11 +387,23 @@ test('职责模型配置支持默认值、覆盖和校验', () => {
   )
 })
 
+test('非 TUI 下 /devflow 无参数只显示用法，/pi-init 保留快速初始化', async () => {
+  await withTempDirectory(async (directory) => {
+    const h = createExtensionHarness([], { cwd: directory, mode: 'rpc', hasUI: false })
+    await h.commands.get('devflow').handler('  ', h.context)
+    assert.match(h.notifications.at(-1).message, /\/devflow.*init/)
+    assert.deepEqual(await readdir(directory), [])
+    assert.equal(h.reloadCalls.length, 0)
+    await h.commands.get('pi-init').handler('', h.context)
+    assert.ok((await readdir(directory)).includes('AGENTS.md'))
+    assert.equal(h.reloadCalls.length, 1)
+  })
+})
+
 test('repeat initialization preserves project ownership and does not reload a no-op', async () => {
   await withTempDirectory(async (directory) => {
     const h = createExtensionHarness([], { cwd: directory, hasUI: false })
-    const command = h.commands.get('pi-init')
-    await command.handler('init', h.context)
+    await h.commands.get('devflow').handler('init', h.context)
     assert.equal(h.reloadCalls.length, 1)
     const original = '# Project-specific maintained rules\nNo plugin may rewrite this.\n'
     await writeFile(path.join(directory, 'AGENTS.md'), original)
@@ -398,7 +411,7 @@ test('repeat initialization preserves project ownership and does not reload a no
     await writeFile(path.join(directory, 'docs/current-state.md'), history)
     const models = JSON.stringify({ schemaVersion: 2, mode: 'manual', roleModels: {} })
     await writeFile(path.join(directory, '.pi/role-models.json'), models)
-    await command.handler('init', h.context)
+    await h.commands.get('pi-init').handler('init', h.context)
     assert.equal(h.reloadCalls.length, 1)
     assert.equal(await readFile(path.join(directory, 'AGENTS.md'), 'utf8'), original)
     assert.equal(await readFile(path.join(directory, 'docs/current-state.md'), 'utf8'), history)

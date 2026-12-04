@@ -245,7 +245,7 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
       [state.userStopRequested, ['USER_STOPPED', '用户停止保护仍生效，请先核对停止原因；交接不能解除停止。']],
       [state.runtimeDisposed, ['CONTEXT_INACTIVE', '当前上下文已失效，请在有效会话中核对交接状态。']],
       [state.roleRecoveryPersistenceFailed, ['ROLE_RECOVERY_PERSIST_FAILED', '职责恢复记录保存失败，请先处理持久化错误；未确认前不能交接或继续执行。']],
-      [state.roleRecoveryPending, ['ROLE_RECOVERY_PENDING', '职责恢复尚未确认；先用 switch_role 确认原执行职责，manual 模式无法验证时由用户执行 /pi-init role <职责>。确认后等待本轮结束，再执行 /pi-init fresh；原阻塞保持，不需要 retry/resume 或重跑业务。']],
+      [state.roleRecoveryPending, ['ROLE_RECOVERY_PENDING', '职责恢复尚未确认；先用 switch_role 确认原执行职责，manual 模式无法验证时由用户执行 /devflow role <职责>。确认后等待本轮结束，再执行 /devflow fresh；原阻塞保持，不需要 retry/resume 或重跑业务。']],
       [state.workflowRestoreError, [state.workflowRestoreError?.code ?? '', `工作流恢复失败：${state.workflowRestoreError?.message}；请按原恢复入口核对，不能通过交接绕过。`]],
       [state.pendingWorkflowRecovery, ['WORKFLOW_RECOVERY_PENDING', '工作流恢复尚未持久化，请先核对恢复结果，不重试或重放业务。']],
       [state.workflowDispatchInFlight || state.internalContinuationPending, ['CONTINUATION_PENDING', '任务派发或内部续接尚未结束，请等待本轮结束后再交接。']],
@@ -260,7 +260,7 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
         [current.pauseReason === SESSION_HANDOFF_PENDING, ['TRANSFER_PENDING', '来源已冻结，请先核对已有交接目标，不重复创建会话。']],
         [current.pendingRevision, ['REPLAN_PENDING', '工作流仍有待处理的重规划，请按原流程到达交付物边界后再交接。']],
         [current.tasks.some(task => task.outcomeUnknown), ['OUTCOME_UNKNOWN', '任务结果未知，请先核对实际副作用并按原恢复入口处理；不能为交接清除未知状态或重放业务。']],
-        [current.currentTaskId || current.tasks.some(task => task.status === 'in_progress'), ['ACTIVE_TASK', '当前任务仍在执行；checkpoint 只保存进展，不会暂停任务。用户明确要求交接且工具已结束、结果已知时，由当前执行角色用 task_workflow(action=block) 如实暂停未完成任务；本轮结束后再执行 /pi-init fresh，不伪造 complete。']],
+        [current.currentTaskId || current.tasks.some(task => task.status === 'in_progress'), ['ACTIVE_TASK', '当前任务仍在执行；checkpoint 只保存进展，不会暂停任务。用户明确要求交接且工具已结束、结果已知时，由当前执行角色用 task_workflow(action=block) 如实暂停未完成任务；本轮结束后再执行 /devflow fresh，不伪造 complete。']],
         [current.handoff || current.tasks.some(task => task.delegation && ['spawning', 'running', 'stop-requested'].includes(task.delegation.status)), ['HANDOFF_ACTIVE', '任务交接或委派仍在进行，请先等待执行结束并核对结果。']],
       ]) ?? ['WORKFLOW_BOUNDARY_REQUIRED', '当前工作流尚未到达可交接边界；需已有完成交付物，且后续任务可派发或已在结果已知的 task-blocked 状态暂停。']
       return fail(boundary[0], boundary[1])
@@ -364,14 +364,14 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
       if (state.runtimeDisposed || state.roleContextGeneration !== generation)
         return
       ctx.ui.notify(next.pauseReason === 'task-blocked'
-        ? '已完整转移工作流；原阻塞任务和原因保留，未重试或派发。核对阻塞原因后使用 /pi-init workflow retry <taskId> 按原流程恢复。'
+        ? '已完整转移工作流；原阻塞任务和原因保留，未重试或派发。核对阻塞原因后使用 /devflow workflow retry <taskId> 按原流程恢复。'
         : '已核对会话交接；任务派发仍遵循当前职责与恢复守卫，历史验证不是本session重跑。', 'info')
     }
     catch (error) {
       if (state.runtimeDisposed || state.roleContextGeneration !== generation)
         return
       const action = state.workflowState?.pauseReason === SESSION_HANDOFF_IMPORTED || !state.workflowState
-        ? '修复原因后在此会话执行 /pi-init workflow fresh 重新核对，不重复新建'
+        ? '修复原因后在此会话执行 /devflow workflow fresh 重新核对，不重复新建'
         : '请查看当前工作流状态并按原恢复流程处理，不重复创建session'
       ctx.ui.notify('交接未确认，旧队列保持冻结；' + action + '：' + (textOf(error)), 'warning')
     }
@@ -411,7 +411,7 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
       try {
         const { packet } = sourceManager(incoming, ctx)
         if (workflowContentHash(state.workflowState) === workflowContentHash(importedWorkflow(packet, incoming.targetSessionId))) {
-          ctx.ui.notify('此阻塞工作流已转移，未重复创建session；核对原阻塞原因后执行 /pi-init workflow retry <taskId>。', 'info')
+          ctx.ui.notify('此阻塞工作流已转移，未重复创建session；核对原阻塞原因后执行 /devflow workflow retry <taskId>。', 'info')
           return
         }
       }
@@ -552,12 +552,12 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
         deps.persist(restored, ctx)
         ctx.ui.notify(restored.taskPauseReason ?? '新session创建已取消；原任务阻塞和原因保留，可重试fresh。', 'info')
       }, uncertain() {
-        console.warn('[pi-init] session交接结果未确认；旧队列保持冻结。请核对目标；若确认未创建，可在原会话再次执行 /pi-init fresh 选择放弃交接。')
+        console.warn('[pi-devflow] session交接结果未确认；旧队列保持冻结。请核对目标；若确认未创建，可在原会话再次执行 /devflow fresh 选择放弃交接。')
       } })
     }
     catch {
       // Replacement may already have happened: never touch captured pi/ctx or unfreeze the source.
-      console.warn('[pi-init] session交接结果未确认；旧队列保持冻结。请检查当前session的交接记录；若确认未创建，可在原会话再次执行 /pi-init fresh 选择放弃交接。')
+      console.warn('[pi-devflow] session交接结果未确认；旧队列保持冻结。请检查当前session的交接记录；若确认未创建，可在原会话再次执行 /devflow fresh 选择放弃交接。')
     }
     finally {
       switching = false
@@ -626,7 +626,7 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
     }
     const message = [
       `交接 ${intent.id} 未在会话目录中找到接收方（已检查 ${dirname(sourceFile)}）。`,
-      '确认后：记录本次交接已取消，之后出现的未激活目标会话也无法再激活；工作流回到当前会话，可重新 /pi-init fresh，或 /pi-init workflow resume 留在这里。',
+      '确认后：记录本次交接已取消，之后出现的未激活目标会话也无法再激活；工作流回到当前会话，可重新 /devflow fresh，或 /devflow workflow resume 留在这里。',
       '如果你已在另一个会话继续这个工作流，请选择取消。',
     ].join('\n')
     confirming = true
@@ -654,17 +654,17 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
     // A boundary with a blocked task can only have been a task-blocked pause before freezing.
     if (restored.tasks.some(task => task.status === 'blocked')) {
       restored.pauseReason = 'task-blocked'
-      restored.taskPauseReason = '跨session交接已放弃；原阻塞任务保留，核对后使用 /pi-init workflow retry <taskId>。'
+      restored.taskPauseReason = '跨session交接已放弃；原阻塞任务保留，核对后使用 /devflow workflow retry <taskId>。'
     }
     else {
       restored.pauseReason = SESSION_HANDOFF_REVIEW
-      restored.taskPauseReason = '跨session交接已放弃；可重新执行 /pi-init fresh，或 /pi-init workflow resume 留在当前会话。'
+      restored.taskPauseReason = '跨session交接已放弃；可重新执行 /devflow fresh，或 /devflow workflow resume 留在当前会话。'
     }
     try {
       deps.persist(restored, ctx)
     }
     catch (error) {
-      ctx.ui.notify('交接已记录为取消，但工作流状态未保存：' + textOf(error) + '；修复后再次执行 /pi-init fresh 完成恢复。', 'error')
+      ctx.ui.notify('交接已记录为取消，但工作流状态未保存：' + textOf(error) + '；修复后再次执行 /devflow fresh 完成恢复。', 'error')
       return
     }
     ctx.ui.notify(restored.taskPauseReason, 'info')

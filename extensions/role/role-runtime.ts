@@ -281,7 +281,7 @@ export function createRoleRuntime(
       model = hasExplicitModel ? ctx.modelRegistry.find(target.provider, target.model) : undefined
       if (hasExplicitModel && !model) {
         const error = new Error(
-          `角色 ${roleLabel(normalizedRole)} 显式配置的模型不存在：${target.provider}/${target.model}；请在 /pi-init config 中修改`,
+          `角色 ${roleLabel(normalizedRole)} 显式配置的模型不存在：${target.provider}/${target.model}；请在 /devflow config 中修改`,
         )
         Object.assign(error, { code: 'ROLE_MODEL_NOT_AVAILABLE' })
         throw error

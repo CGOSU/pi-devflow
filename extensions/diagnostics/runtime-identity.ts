@@ -74,5 +74,5 @@ export const loadedRuntimeIdentity = captureRuntimeIdentity()
 
 export function formatRuntimeIdentity() {
   const identity = loadedRuntimeIdentity
-  return `已加载运行身份：pi-init ${identity.extensionVersion}；SDK ${identity.sdkVersion}；commit ${identity.sourceCommit?.slice(0, 12) ?? '不可用'}；源码指纹 ${identity.sourceFingerprint?.slice(0, 12) ?? '不可用'}；PID ${identity.pid}；加载 ${identity.loadedAt}。指纹为模块加载时的磁盘源码观察，不证明热重载的所有模块同步更新。`
+  return `已加载运行身份：pi-devflow ${identity.extensionVersion}；SDK ${identity.sdkVersion}；commit ${identity.sourceCommit?.slice(0, 12) ?? '不可用'}；源码指纹 ${identity.sourceFingerprint?.slice(0, 12) ?? '不可用'}；PID ${identity.pid}；加载 ${identity.loadedAt}。指纹为模块加载时的磁盘源码观察，不证明热重载的所有模块同步更新。`
 }

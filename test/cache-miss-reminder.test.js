@@ -74,7 +74,7 @@ test('cache miss advice follows the current session workflow at notification tim
     h.reminder.observe(h.ctx, message(0, 100000))
     h.state.workflowState = { sessionId, status }
     h.reminder.observe(h.ctx, message(100000, 0, 0.7))
-    assert.match(h.notices[0], /\/pi-init fresh/)
+    assert.match(h.notices[0], /\/devflow fresh/)
     if (unfinished) {
       assert.doesNotMatch(h.notices[0], /session_handoff/)
       assert.match(h.notices[0], /工作流.*交接条件/)

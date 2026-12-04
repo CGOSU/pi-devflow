@@ -503,7 +503,7 @@ export function scanTransferAbandonBlocker(key: TransferCoordinationKey): { leve
   if (scan.found) {
     return {
       level: 'warning',
-      message: `[TRANSFER_PENDING] 已找到接收此交接的会话：${scan.found}。请在该会话执行 /pi-init fresh 核对，不在来源放弃或重建。`,
+      message: `[TRANSFER_PENDING] 已找到接收此交接的会话：${scan.found}。请在该会话执行 /devflow fresh 核对，不在来源放弃或重建。`,
     }
   }
   if (scan.incomplete) {
@@ -532,12 +532,12 @@ export async function cancelTransferUnderLock(options: {
   appendCancelled: () => void
 }): Promise<StalledCancelOutcome> {
   if (!options.isUnchanged()) {
-    return { ok: false, level: 'warning', message: '确认期间会话或交接记录已变化；来源保持冻结，请重新执行 /pi-init fresh。' }
+    return { ok: false, level: 'warning', message: '确认期间会话或交接记录已变化；来源保持冻结，请重新执行 /devflow fresh。' }
   }
   try {
     return await withTransferLock(options.key, () => {
       if (!options.isUnchanged()) {
-        return { ok: false, level: 'warning', message: '确认期间会话或交接记录已变化；来源保持冻结，请重新执行 /pi-init fresh。' }
+        return { ok: false, level: 'warning', message: '确认期间会话或交接记录已变化；来源保持冻结，请重新执行 /devflow fresh。' }
       }
       const preflight = preflightTransferAbandon(options.key)
       if (preflight.status === 'blocked')

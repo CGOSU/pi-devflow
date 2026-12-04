@@ -26,7 +26,7 @@ pi --no-extensions -e ./extensions/index.ts
 
 ## 离线统计
 
-在 pi-init 仓库运行（已安装 package 时使用其 scripts/handoff-report.js 的实际路径）：
+在 pi-devflow 仓库运行（已安装 package 时使用其 scripts/handoff-report.js 的实际路径）：
 
 ```sh
 # 使用 /blackbox status session 显示的实际路径替换下面的示例

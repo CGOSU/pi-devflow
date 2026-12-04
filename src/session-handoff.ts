@@ -293,7 +293,7 @@ export function importedWorkflow(packet: Pick<SessionHandoffSnapshot, 'workflow'
   next.recoveryGeneration++
   next.status = 'paused'
   next.pauseReason = SESSION_HANDOFF_IMPORTED
-  next.taskPauseReason = '新会话交接待核对；执行 /pi-init workflow fresh 完成激活，不会再次创建session'
+  next.taskPauseReason = '新会话交接待核对；执行 /devflow workflow fresh 完成激活，不会再次创建session'
   for (const task of next.tasks) {
     delete task.verificationEvidenceIds
     if (task.status === 'completed')

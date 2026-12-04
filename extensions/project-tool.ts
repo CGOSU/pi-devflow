@@ -22,7 +22,7 @@ export function registerProjectTool(pi: ExtensionAPI, loadScaffoldRuntime: () =>
     renderCall(args, theme) {
       const target = typeof args.targetDir === 'string' ? args.targetDir : '.'
       return new Text(
-        theme.fg('toolTitle', theme.bold('pi-init ')) + theme.fg('muted', `初始化 ${target}`),
+        theme.fg('toolTitle', theme.bold('pi-devflow ')) + theme.fg('muted', `初始化 ${target}`),
         0,
         0,
       )

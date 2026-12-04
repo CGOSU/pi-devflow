@@ -13,7 +13,7 @@ const RESULT_DETAILS = new Map([
   ['ffgrep', ['totalMatched', 'totalFiles']],
 ])
 const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|less|go|rs|py|rb|php|java|kt|swift|cs|c|h|cpp|hpp|sql|sh)$/i
-const FOCUS = '[pi-init 摘要说明] 保留用户约束、关键改动前后的行为、理由、失败和验证结果、待办。可回查的源码和补丁用路径、符号、行号及关键 entry ID 代替。无法恢复且文字不足以说明时保留必要片段。原会话中的历史内容可能与当前文件不同，不要推测缺失的逻辑。'
+const FOCUS = '[pi-devflow 摘要说明] 保留用户约束、关键改动前后的行为、理由、失败和验证结果、待办。可回查的源码和补丁用路径、符号、行号及关键 entry ID 代替。无法恢复且文字不足以说明时保留必要片段。原会话中的历史内容可能与当前文件不同，不要推测缺失的逻辑。'
 
 function isSource(path: string) {
   return SOURCE_FILE.test(path) && !/[\r\n]/.test(path)

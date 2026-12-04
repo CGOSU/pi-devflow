@@ -1,6 +1,6 @@
-# pi-init 本地诊断采集
+# pi-devflow 本地诊断采集
 
-此功能面向 pi-init 扩展自身的规划、角色交接、恢复、工具观察和运行成本分析。宿主项目（例如 FlClash）的 Pi session 仅作为关联证据，不为宿主应用添加业务日志。首版输出本地派生报告，不调用模型、不上传，也不修改运行策略。
+此功能面向 pi-devflow 扩展自身的规划、角色交接、恢复、工具观察和运行成本分析。宿主项目（例如 FlClash）的 Pi session 仅作为关联证据，不为宿主应用添加业务日志。首版输出本地派生报告，不调用模型、不上传，也不修改运行策略。
 
 ## 结构与耦合
 
@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    A[Pi 公开生命周期与 pi-init 事件] --> B[本地运行黑匣子]
+    A[Pi 公开生命周期与 pi-devflow 事件] --> B[本地运行黑匣子]
     A --> C[按需详细 handoff 日志]
     D[明确指定的关联 session] --> E[离线采集与分类]
     B --> E
@@ -23,7 +23,7 @@ flowchart LR
 
 受信任项目默认采集黑匣子。黑匣子与详细交接日志分别存放在 Pi Agent 目录下的 `diagnostics/pi-init/sessions/<projectKey>/` 和 `diagnostics/pi-init/handoff/<projectKey>/`，每个会话各自使用 `<sessionKey>.jsonl` 和最多一个 `.1` 轮转段。单段上限 2 MiB、两个类别合计留存最多 128 组；详见[运行诊断](runtime-diagnostics.md)。离线入口不会开启采集或设置常驻任务。
 
-在 pi-init 仓库执行，或使用已安装 package 内脚本的实际路径：
+在 pi-devflow 仓库执行，或使用已安装 package 内脚本的实际路径：
 
 ```sh
 node scripts/diagnostics-report.js \
@@ -47,7 +47,7 @@ node scripts/diagnostics-report.js \
   --output /path/to/new-diagnostic-bundle
 ```
 
-不使用 `--project` 时，至少显式指定一个项目 runtime 文件。没有 `.1` 就省略它，不存在或无法读取的显式输入会报错。可显式添加 `--handoff /path/to/project/.pi/logs/handoff.jsonl`；其 `.1` 也要单列。`--session` 仅汇总有 pi-init 工具/会话标记或由输入 runtime 的 sessionId 确认关联的会话。[全局诊断](runtime-diagnostics.md)是另一种格式，不作为项目 runtime；未支持的记录会披露。
+不使用 `--project` 时，至少显式指定一个项目 runtime 文件。没有 `.1` 就省略它，不存在或无法读取的显式输入会报错。可显式添加 `--handoff /path/to/project/.pi/logs/handoff.jsonl`；其 `.1` 也要单列。`--session` 仅汇总有扩展工具或 `pi-init` 会话标记或由输入 runtime 的 sessionId 确认关联的会话。[全局诊断](runtime-diagnostics.md)是另一种格式，不作为项目 runtime；未支持的记录会披露。
 
 输出目录必须不存在，其父目录必须存在。文件只在该新目录创建，不覆盖已有报告，不修改输入文件：
 

@@ -7,7 +7,7 @@ import { summarizeRuntime } from './diagnostics/runtime-report.js'
 import { summarizeSessions } from './diagnostics/session-report.js'
 import { summarizeHandoff } from './diagnostics/handoff-report.js'
 
-export const HELP = `pi-init 本地诊断采集（离线，不上传）
+export const HELP = `pi-devflow 本地诊断采集（离线，不上传）
 用法：node scripts/diagnostics-report.js --project <路径> [--session-id <ID>] [--since <时长>] --output <新目录>
    或 node scripts/diagnostics-report.js --runtime <文件> --output <新目录>
 两种方式均可追加 --runtime/--handoff/--session <文件>，可重复，显式输入的轮转文件需单列。
@@ -104,7 +104,7 @@ function cell(value) {
 
 export function renderReport(report) {
   const runtime = report.runtime
-  const lines = ['# pi-init 本地诊断报告', '', `采集时间：${report.generatedAt}`, '', `成功读取 ${report.sources.length} 个文件。来源读取缺口：${report.sourceIntegrity.hasReadGaps ? '存在，见 report.json' : '未发现；不代表日志覆盖完整'}。`, '']
+  const lines = ['# pi-devflow 本地诊断报告', '', `采集时间：${report.generatedAt}`, '', `成功读取 ${report.sources.length} 个文件。来源读取缺口：${report.sourceIntegrity.hasReadGaps ? '存在，见 report.json' : '未发现；不代表日志覆盖完整'}。`, '']
   const discovery = report.sourceIntegrity.discovery
   if (discovery) {
     lines.push('## 项目侧车发现', '', `按段文件修改时间选取（起点：${discovery.since ?? '不限'}）。`)
@@ -149,7 +149,7 @@ async function main() {
   const found = options.project && await discoverDiagnosticSources(options, options.inputs.length)
   const bundle = await collectDiagnostics([...options.inputs, ...(found ? found.inputs : [])], found ? found.selection : undefined)
   await writeBundle(options.output, bundle)
-  console.log(`pi-init 本地诊断已保存：${options.output}`)
+  console.log(`pi-devflow 本地诊断已保存到 ${options.output}`)
 }
 
 if (import.meta.main) {

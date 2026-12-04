@@ -250,8 +250,8 @@ test('暂停摘要精简已完成任务内容且保留全部真实阻塞原因�
   assert.equal((pauseSummary.match(/缺少产品决策/g) ?? []).length, 1)
   assert.match(pauseSummary, /未记录（历史状态未保存阻塞原因）/)
   assert.equal((pauseSummary.match(/恢复建议：/g) ?? []).length, 2)
-  assert.match(pauseSummary, /\/pi-init workflow retry blocked/)
-  assert.match(pauseSummary, /\/pi-init workflow retry legacy-blocked/)
+  assert.match(pauseSummary, /\/devflow workflow retry blocked/)
+  assert.match(pauseSummary, /\/devflow workflow retry legacy-blocked/)
   assert.doesNotMatch(pauseSummary, /已完成任务的长描述|重复展示时应隐藏的完整完成摘要/)
 
   const unknownState = {
@@ -270,7 +270,7 @@ test('暂停摘要精简已完成任务内容且保留全部真实阻塞原因�
       : task),
   }
   assert.match(report.formatWorkflowPauseSummary(reviewState), /等待架构师审阅/)
-  assert.match(report.formatWorkflowPauseSummary(reviewState), /\/pi-init workflow resume/)
+  assert.match(report.formatWorkflowPauseSummary(reviewState), /\/devflow workflow resume/)
 
   const fullStatus = report.formatWorkflowState(workflowState)
   assert.match(fullStatus, /已完成任务的长描述/)
@@ -294,7 +294,7 @@ test('暂停工具结果突出原因和恢复操作，完整技术状态仅在�
   assert.match(compact, /工作流已暂停/)
   assert.doesNotMatch(compact, /✓ 工作流/)
   assert.match(compact, /缺少产品决策/)
-  assert.match(compact, /\/pi-init workflow retry blocked/)
+  assert.match(compact, /\/devflow workflow retry blocked/)
   assert.doesNotMatch(compact, /workflowId：/)
 
   const expanded = workflow.renderResult(
@@ -372,10 +372,10 @@ test('block 工具结果精简且不会再发出重复阻塞通知', async () =>
 
     const content = result.content[0].text
     assert.equal((content.match(/缺少产品决策/g) ?? []).length, 1)
-    assert.match(content, /\/pi-init workflow retry blocked/)
+    assert.match(content, /\/devflow workflow retry blocked/)
     assert.doesNotMatch(content, /已完成任务的长描述|重复展示时应隐藏的完整完成摘要/)
     assert.equal(harness.notifications.some(({ message }) => message.includes('缺少产品决策')), false)
-    assert.equal(harness.notifications.some(({ message }) => message.includes('/pi-init workflow retry blocked')), false)
+    assert.equal(harness.notifications.some(({ message }) => message.includes('/devflow workflow retry blocked')), false)
     assert.equal(result.details.tasks.find(task => task.id === 'completed').completionSummary, '重复展示时应隐藏的完整完成摘要')
   })
 })

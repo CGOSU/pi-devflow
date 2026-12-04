@@ -117,11 +117,11 @@ export function createControlCenter(deps: ControlCenterDependencies) {
 
   async function configureWorkflow(ctx: ExtensionCommandContext) {
     if (!ctx.isProjectTrusted()) {
-      ctx.ui.notify('/pi-init config 仅允许在受信任项目中运行；请先信任当前项目', 'error')
+      ctx.ui.notify('/devflow config 仅允许在受信任项目中运行；请先信任当前项目', 'error')
       return
     }
     if (!ctx.hasUI) {
-      ctx.ui.notify('/pi-init config workflow 需要交互式 UI', 'error')
+      ctx.ui.notify('/devflow config workflow 需要交互式 UI', 'error')
       return
     }
 
@@ -169,7 +169,7 @@ export function createControlCenter(deps: ControlCenterDependencies) {
       return
     }
     if (!ctx.isProjectTrusted()) {
-      ctx.ui.notify('/pi-init config 仅允许在受信任项目中运行；请先信任当前项目', 'error')
+      ctx.ui.notify('/devflow config 仅允许在受信任项目中运行；请先信任当前项目', 'error')
       return
     }
     const config = await roleRuntime.readSessionRoleConfig(ctx)
@@ -187,7 +187,7 @@ export function createControlCenter(deps: ControlCenterDependencies) {
       return
     }
     if (!ctx.hasUI) {
-      ctx.ui.notify('/pi-init config 需要交互式 UI', 'error')
+      ctx.ui.notify('/devflow config 需要交互式 UI', 'error')
       return
     }
 
@@ -228,7 +228,7 @@ export function createControlCenter(deps: ControlCenterDependencies) {
       ctx.ui.notify(
         alreadySaved
           ? `角色配置已保存并应用：${roleLabel(result.role)} · ${shortModelName(result.model)}/${result.thinkingLevel}。`
-          : `角色配置已修改，尚未保存。已暂存 ${roleLabel(result.role)}：${shortModelName(result.model)}/${result.thinkingLevel}；仅当前会话生效，执行 /pi-init save 才写入项目文件。`,
+          : `角色配置已修改，尚未保存。已暂存 ${roleLabel(result.role)}：${shortModelName(result.model)}/${result.thinkingLevel}；仅当前会话生效，执行 /devflow save 才写入项目文件。`,
         'info',
       )
     }
@@ -239,7 +239,7 @@ export function createControlCenter(deps: ControlCenterDependencies) {
 
   async function configureRoleCenter(ctx: ExtensionCommandContext) {
     if (!ctx.isProjectTrusted()) {
-      ctx.ui.notify('/pi-init config 仅允许在受信任项目中运行；请先信任当前项目', 'error')
+      ctx.ui.notify('/devflow config 仅允许在受信任项目中运行；请先信任当前项目', 'error')
       return
     }
 
@@ -353,11 +353,11 @@ export function createControlCenter(deps: ControlCenterDependencies) {
         `工作流状态  ${roleRuntime.workflowStateLabel()}`,
       ]
       if (showGuide)
-        summary.push('', '快速初始化适合大多数项目；高级初始化可修改全部配置。')
-      const section = await showMenu(ctx, 'Pi Init 控制中心', [
-        { value: 'init', label: '初始化', description: '快速初始化或高级初始化当前项目' },
-        { value: 'change', label: '变更', description: '模型策略、角色映射与工作流策略' },
+        summary.push('', '可直接使用工作流。需要补齐项目协作文件时，再选择初始化。')
+      const section = await showMenu(ctx, 'Pi DevFlow 控制中心', [
         { value: 'workflow', label: '工作流', description: '查看、留在本会话继续、新会话交接、重试或取消任务' },
+        { value: 'change', label: '变更', description: '模型策略、角色映射与工作流策略' },
+        { value: 'init', label: '初始化（可选）', description: '补齐缺少的项目协作文件，保留已有文件' },
         ...(deps.diagnosticsCommand ? [{ value: 'diagnostics', label: '运行诊断', description: '项目与全局状态、脱敏导出、确认清理（仅本机）' }] : []),
         { value: 'exit', label: '← 返回' },
       ], { summary, selectedValue: selectedSection, ...saveMenuOptions(ctx) })

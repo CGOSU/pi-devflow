@@ -146,8 +146,8 @@ export function createCacheMissReminder(
     try {
       const workflow = state.workflowState
       const advice = isWorkflowUnfinished(workflow) && workflow.sessionId === sessionId
-        ? '如需交接未结束的工作流，请让当前执行角色准备交接。至少完成一项交付、无活动任务且当前回合结束后，运行 /pi-init fresh 核验交接条件并预览确认。'
-        : '如需交接，请在当前执行结束后让执行角色用 session_handoff 准备短交接，再运行 /pi-init fresh 预览确认。'
+        ? '如需交接未结束的工作流，请让当前执行角色准备交接。至少完成一项交付、无活动任务且当前回合结束后，运行 /devflow fresh 核验交接条件并预览确认。'
+        : '如需交接，请在当前执行结束后让执行角色用 session_handoff 准备短交接，再运行 /devflow fresh 预览确认。'
       ctx.ui.notify(`Miss 估算额外成本约 $${extra.toFixed(2)}，本会话累计约 $${totalUsd.toFixed(2)}（非账单金额）。${advice}本提醒每会话最多一次，不会自动准备、切换或暂停任务。`, 'warning')
     }
     catch {

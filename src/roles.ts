@@ -261,7 +261,7 @@ export function getRoleNames(config: unknown): RoleConfigResult<string[]> {
 
 export function validateAutomaticSwitching(config: ResolvedRoleConfig): RoleConfigResult<ResolvedRoleConfig> {
   if (config.requiresAutomaticMigration) {
-    return failure('AUTOMATIC_MIGRATION_REQUIRED', '旧配置限制自动切换；请在 /pi-init config 的角色与模型中显式启用全自动。加载或保存不会自动提升授权。')
+    return failure('AUTOMATIC_MIGRATION_REQUIRED', '旧配置限制自动切换；请在 /devflow config 的角色与模型中显式启用全自动。加载或保存不会自动提升授权。')
   }
   return { ok: true, value: config }
 }

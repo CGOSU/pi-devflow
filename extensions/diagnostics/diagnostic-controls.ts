@@ -264,7 +264,7 @@ export function createDiagnosticControls(deps: {
         : result.ok && result.value ? `发现 ${result.value} 个可读日志文件` : '尚无诊断文件'
       lines.push(`${labels[scope]}：${location.path}（${location.name ? '及 .1 备份' : '各会话及 .1 备份'}）；${description}。`)
     }
-    lines.push('状态仅代表本次检查，不是跨进程健康证明。全局仅含 pi-init 自身可观测故障。导出为有限脱敏样本（最多 256 条），不含正文、快照、配置或工具内容，不上传。清理后仍可能有新记录；resume 仅探测当前会话并接收后续新事件，不重放、不改变记录模式。遗留 runtime.lock 或 sidecar.lock 不会自动移除。')
+    lines.push('状态仅代表本次检查，不是跨进程健康证明。全局仅含 pi-devflow 自身可观测故障。导出为有限脱敏样本（最多 256 条），不含正文、快照、配置或工具内容，不上传。清理后仍可能有新记录；resume 仅探测当前会话并接收后续新事件，不重放、不改变记录模式。遗留 runtime.lock 或 sidecar.lock 不会自动移除。')
     return lines.join('\n')
   }
 

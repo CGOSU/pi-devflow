@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 更名
+
+- 包名改为 `pi-devflow`。在 Pi 中用 `/devflow` 打开控制中心，需要补齐协作文件时用 `/devflow init`。旧 `/pi-init` 仍可用，现有项目与会话无需迁移。
+
 ### 兼容性
 
 - 最低支持版本提高到 Pi 1.6.1。仍在使用 Pi 1.5.x 或 1.6.0 的用户须先升级 Pi，或继续使用旧版 `pi-init`。Node.js 最低版本不变。

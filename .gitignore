@@ -1,4 +1,5 @@
 node_modules/
+/pi-devflow-*.tgz
 /pi-init-*.tgz
 /dist/
 .pi

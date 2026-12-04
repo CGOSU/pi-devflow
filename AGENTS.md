@@ -1,4 +1,4 @@
-# pi-init AI 协作指南
+# pi-devflow AI 协作指南
 
 本文件定义本项目长期有效的 AI Coding 协作规则。通用任务执行流程、证据门控、工具调用和角色交接规则由随 package 发布的 `pi-init-role-routing` Skill 统一维护；执行相关任务时按需读取该 Skill 及对应的 `roles/*.md`，不要在本文件复制其内容。
 
@@ -10,7 +10,7 @@
 
 ## 项目定位
 
-用于 Pi 的项目初始化扩展，生成 AGENTS.md 和项目记忆文档，并通过公共 Skill 支持智能职责路由和自动模型切换。
+Pi 开发工作流扩展，通过 `/devflow` 管理职责、模型、任务、会话交接和诊断。手动初始化按需生成缺失的项目协作文件。旧入口 `/pi-init` 和公共 Skill 名称 `pi-init-role-routing` 保持兼容。
 
 ## 公共协作规则
 

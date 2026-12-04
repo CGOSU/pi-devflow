@@ -53,7 +53,7 @@ export function recoverWorkflowState(
     && migrated.continuation?.phase === 'compacting' && migrated.status !== 'paused') {
     migrated.status = 'paused'
     migrated.pauseReason = 'boundary-compaction-interrupted'
-    migrated.taskPauseReason = '任务边界压缩在恢复前未确认完成；结果已保留，核对后执行 /pi-init workflow resume。'
+    migrated.taskPauseReason = '任务边界压缩在恢复前未确认完成；结果已保留，核对后执行 /devflow workflow resume。'
   }
   const currentTask = migrated.currentTaskId
     ? migrated.tasks.find(task => task.id === migrated.currentTaskId)

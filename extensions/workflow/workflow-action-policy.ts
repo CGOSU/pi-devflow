@@ -22,7 +22,7 @@ export function newTaskReleaseBlockReason(state: RuntimeStateView): string | und
 }
 
 export const NEW_TASK_PANEL_LABEL = '解除暂停，开始新任务'
-const NEW_TASK_PANEL_GUIDANCE = '旧工作流已结束，会话仍暂停；请在 /pi-init workflow status 的操作页选择「' + NEW_TASK_PANEL_LABEL + '」。'
+const NEW_TASK_PANEL_GUIDANCE = '旧工作流已结束，会话仍暂停；请在 /devflow workflow status 的操作页选择「' + NEW_TASK_PANEL_LABEL + '」。'
 
 export type WorkflowNextAction = {
   action: 'none' | 'recover' | 'finish-current-task' | 'schedule-replan'
@@ -68,7 +68,7 @@ export function nextWorkflowAction(state: PolicyState): WorkflowNextAction {
   if (isAwaitingArchitectureReview(workflow) && !unknownTasks.length) {
     return { action: 'recover', recovery: 'wait', nextAction: '架构规划等待用户审阅；普通问题直接回答，不轮询 task_workflow(action="status")。'
       + (state.roleRecoveryPending ? '确需工具时先按恢复门确认当前职责，不切到待执行任务的角色。' : '')
-      + '确需只读核对时使用原生 read/grep/find/ls，不重试被拒的搜索工具。用户可用 /pi-init workflow resume 批准执行当前计划，或发送「重规划：<新方向>」修订计划；修订后仍待审。' }
+      + '确需只读核对时使用原生 read/grep/find/ls，不重试被拒的搜索工具。用户可用 /devflow workflow resume 批准执行当前计划，或发送「重规划：<新方向>」修订计划；修订后仍待审。' }
   }
   if (!state.roleRecoveryPending && workflow?.status === 'paused'
     && ['session-handoff-review', 'session-transfer-pending', 'session-handoff-imported'].includes(workflow.pauseReason ?? '')) {
@@ -81,10 +81,10 @@ export function nextWorkflowAction(state: PolicyState): WorkflowNextAction {
       ? `${requiredRole ? `重新确认职责 ${requiredRole}；` : '按用户目标确认职责；'}${roleAction}恢复前不要执行其他工具。${nextTask ? '确认后结束本回合，由现有调度器派发待办；收到新的任务交接前不要执行待调度任务。' : workflow?.status === 'paused' ? '职责确认不解除任务暂停。' : ''}`
       : ''
     const userConfirmation = unknownTask
-      ? `核对实际副作用后，由用户执行 /pi-init workflow retry ${unknownTask.id} --confirm-unknown-outcome，或在工作流面板确认该任务的未知结果并重试。`
+      ? `核对实际副作用后，由用户执行 /devflow workflow retry ${unknownTask.id} --confirm-unknown-outcome，或在工作流面板确认该任务的未知结果并重试。`
       : `待核对任务：${unknownTasks.map(item => item.id).join('、')}；由用户在工作流面板选择已核对副作用的任务，确认未知结果并重试，不猜测授权目标。`
     const recovery = unknownTasks.length
-      ? '当前为任务执行结果待核对；不要用 /pi-init fresh 处理此暂停。' + userConfirmation + '普通‘继续’、职责确认及模型填写确认参数都不授权重试；不得自动重放副作用或沿用旧 attempt/handoff。'
+      ? '当前为任务执行结果待核对；不要用 /devflow fresh 处理此暂停。' + userConfirmation + '普通‘继续’、职责确认及模型填写确认参数都不授权重试；不得自动重放副作用或沿用旧 attempt/handoff。'
       : '按现有恢复守卫核对当前身份和暂停原因；不得自动重放副作用或沿用旧 attempt/handoff。'
     return { action: 'recover', recovery: 'workflow', ...taskScope, ...(state.roleRecoveryPending
       ? { code: 'ROLE_RECOVERY_PENDING', message: '职责恢复尚未确认。' }

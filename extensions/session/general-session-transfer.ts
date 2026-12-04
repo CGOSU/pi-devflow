@@ -99,7 +99,7 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
       [() => ctx.signal?.aborted || state.runtimeDisposed, ['CONTEXT_INACTIVE', '当前运行已中止或上下文失效，先核对会话状态。']],
       [() => state.userStopRequested, ['USER_STOPPED', '用户停止保护仍生效，请先核对停止原因；交接不能解除停止。']],
       [() => state.roleRecoveryPersistenceFailed, ['ROLE_STORAGE', '职责恢复记录保存失败，请先修复持久化问题。']],
-      [() => state.roleRecoveryPending, ['ROLE_RECOVERY', '当前职责尚未确认，请先用 /pi-init role <职责> 确认，再重新准备交接。']],
+      [() => state.roleRecoveryPending, ['ROLE_RECOVERY', '当前职责尚未确认，请先用 /devflow role <职责> 确认，再重新准备交接。']],
       [() => state.workflowRestoreError || state.pendingWorkflowRecovery, ['WORKFLOW_RECOVERY', '工作流恢复尚未确认，不能通过普通交接绕过。']],
       [() => state.workflowDispatchInFlight || state.internalContinuationPending, ['CONTINUATION_PENDING', '派发或内部续接尚未结束，请先等待执行收敛。']],
       [() => Object.keys(state.sessionRoleConfigOverrides).length > 0, ['UNSAVED_CONFIG', '存在会话临时模型配置；请保存所需配置或撤销覆盖后再准备交接。']],
@@ -274,7 +274,7 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
       }
     }
     if (!result.ok) {
-      ctx.ui.notify('目标交接未确认；修复后在当前目标执行 /pi-init fresh 重新核对，不创建第二个会话：[' + result.code + '] ' + result.message, 'warning')
+      ctx.ui.notify('目标交接未确认；修复后在当前目标执行 /devflow fresh 重新核对，不创建第二个会话：[' + result.code + '] ' + result.message, 'warning')
       return
     }
     // No scheduling, sendUserMessage, role restoration or old execution identity.
@@ -344,7 +344,7 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
           return
         }
         storageUncertain = false
-        ctx.ui.notify('已放弃本次交接，当前会话恢复可用；如需交接，请先用 session_handoff 重新准备，再执行 /pi-init fresh。', 'info')
+        ctx.ui.notify('已放弃本次交接，当前会话恢复可用；如需交接，请先用 session_handoff 重新准备，再执行 /devflow fresh。', 'info')
         return
       }
       const scanBlocker = scanTransferAbandonBlocker(key)
@@ -382,11 +382,11 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
       }
     }
     else if (!isUnchanged()) {
-      ctx.ui.notify('确认期间会话或交接记录已变化；来源保持冻结，请重新执行 /pi-init fresh。', 'warning')
+      ctx.ui.notify('确认期间会话或交接记录已变化；来源保持冻结，请重新执行 /devflow fresh。', 'warning')
       return
     }
     storageUncertain = false
-    ctx.ui.notify('已放弃本次交接，当前会话恢复可用；如需交接，请先用 session_handoff 重新准备，再执行 /pi-init fresh。', 'info')
+    ctx.ui.notify('已放弃本次交接，当前会话恢复可用；如需交接，请先用 session_handoff 重新准备，再执行 /devflow fresh。', 'info')
   }
   async function fresh(ctx: ExtensionCommandContext) {
     if (switching) {
@@ -437,7 +437,7 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
     }
     const prepared = deps.read(ctx)
     if (!prepared.ok) {
-      ctx.ui.notify(prepared.message + '。请让当前执行角色用 session_handoff 准备/更新目标、约束、进度、来源和下一步，再执行 /pi-init fresh。', 'warning')
+      ctx.ui.notify(prepared.message + '。请让当前执行角色用 session_handoff 准备/更新目标、约束、进度、来源和下一步，再执行 /devflow fresh。', 'warning')
       return
     }
     if (newAttempt && prepared.value.source.toolCallId !== attemptId) {
@@ -529,7 +529,7 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
         },
         uncertain() {
           storageUncertain = true
-          console.warn('[pi-init] 普通会话交接结果未知；来源保持冻结。请核对目标；若确认未创建，可在来源再次执行 /pi-init fresh 选择放弃交接。')
+          console.warn('[pi-devflow] 普通会话交接结果未知；来源保持冻结。请核对目标；若确认未创建，可在来源再次执行 /devflow fresh 选择放弃交接。')
         },
       })
     }

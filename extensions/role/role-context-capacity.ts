@@ -51,7 +51,7 @@ export function registerContextCapacity(pi: ExtensionAPI, state: ExtensionRuntim
   boundaryHints.set(state, (ctx) => {
     if (!state.runtimeDisposed && pressured && identity === key(ctx)) {
       try {
-        ctx.ui.setStatus('pi-init-capacity', '容量估算偏高；手动交接入口：/pi-init workflow fresh（仅在安全交接条件仍满足时可用，确认后创建新会话）。队列不会自动暂停；开始下一任务后须重新满足交接条件。')
+        ctx.ui.setStatus('pi-init-capacity', '容量估算偏高；手动交接入口：/devflow workflow fresh（仅在安全交接条件仍满足时可用，确认后创建新会话）。队列不会自动暂停；开始下一任务后须重新满足交接条件。')
       }
       catch { /* A hint cannot block scheduling. */ }
     }

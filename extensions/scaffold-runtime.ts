@@ -232,7 +232,7 @@ async function collectOptions(
     }
 
     const value = await showMenu(ctx, '角色模型', [
-      { value: 'default', label: '沿用会话默认模型', description: '不写入固定角色模型映射；后续可在 /pi-init config 中单独配置角色' },
+      { value: 'default', label: '沿用会话默认模型', description: '不写入固定角色模型映射；后续可在 /devflow config 中单独配置角色' },
       { value: 'custom', label: '逐个配置', description: '为标准角色逐个选择独立模型和推理强度' },
       { value: 'cancel', label: '取消' },
     ], { selectedValue: roleConfiguration })
@@ -301,7 +301,7 @@ export async function quickInit(targetDir: string, ctx: ExtensionCommandContext)
 
 export async function advancedInit(targetDir: string, ctx: ExtensionCommandContext) {
   if (!ctx.hasUI) {
-    throw new Error('高级初始化需要交互式 UI；无 UI 环境请使用 /pi-init init <目录>')
+    throw new Error('高级初始化需要交互式 UI；无 UI 环境请使用 /devflow init <目录>')
   }
 
   let draft: AdvancedOptions | undefined

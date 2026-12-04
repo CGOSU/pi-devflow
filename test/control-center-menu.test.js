@@ -29,14 +29,15 @@ async function waitForRoleModelConfig(directory, expected) {
   assert.fail(`角色模型配置未持久化：${JSON.stringify(expected)}`)
 }
 
-test('控制中心不再提供改写项目规则的同步菜单', async () => {
+test('/devflow 默认选中工作流，退出控制中心不初始化或改写项目规则', async () => {
   await withTempDirectory(async (directory) => {
     let rendered = ''
     const h = createExtensionHarness([], { cwd: directory, mode: 'tui', custom: async (call) => {
       rendered = call.component.render(120).join('\n')
       call.component.handleInput('\u001b')
     } })
-    await h.commands.get('pi-init').handler('', h.context)
+    await h.commands.get('devflow').handler('', h.context)
+    assert.match(rendered, /→ 工作流/)
     assert.doesNotMatch(rendered, /同步项目模板/)
     assert.equal(h.reloadCalls.length, 0)
     await assert.rejects(readFile(path.join(directory, 'AGENTS.md')), { code: 'ENOENT' })
@@ -224,7 +225,7 @@ test('上一级菜单按 Ctrl+S 后覆盖此前的未保存提示', async () => 
           call.component.handleInput('\n')
         }
         const screen = render()
-        if (screen.includes('Pi Init 控制中心')) {
+        if (screen.includes('Pi DevFlow 控制中心')) {
           if (!rootVisited) {
             rootVisited = true
             await choose('变更')
@@ -395,9 +396,7 @@ test('fresh-session action closes the entire control-center stack before capture
   const state = createExtensionRuntimeState()
   let configReads = 0
   const h = createExtensionHarness([], { mode: 'tui', custom: async (call) => {
-    call.component.render(120)
-    call.component.handleInput('\u001b[B')
-    call.component.handleInput('\u001b[B')
+    assert.match(call.component.render(120).join('\n'), /→ 工作流/)
     call.component.handleInput('\r')
   } })
   const center = createControlCenter({ state, roleRuntime: {

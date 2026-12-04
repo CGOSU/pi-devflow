@@ -72,7 +72,7 @@ export function createGlobalDiagnostics(options: {
     status,
     report: () => {
       const current = status()
-      return `全局本地诊断：已写入 ${current.written}，未记录 ${current.dropped}，待写入 ${current.pending}；${current.failure ? '写入异常（' + current.failure + '）' : '当前未停录'}。仅包含 pi-init 可观测的自身故障，不覆盖扩展加载前或宿主未暴露的故障。`
+      return `全局本地诊断：已写入 ${current.written}，未记录 ${current.dropped}，待写入 ${current.pending}；${current.failure ? '写入异常（' + current.failure + '）' : '当前未停录'}。仅包含 pi-devflow 可观测的自身故障，不覆盖扩展加载前或宿主未暴露的故障。`
     },
   }
 }

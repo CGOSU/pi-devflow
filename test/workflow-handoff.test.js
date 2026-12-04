@@ -361,7 +361,7 @@ test('旧工作流中的 architect 执行任务只报告错误，不改写或派
     assert.equal(status.details.recovery.kind, 'recoverable')
     assert.equal(status.details.recovery.action, 'cancel-valid-state')
     assert.equal(status.details.recovery.stateAllowsAction, true)
-    assert.match(status.content[0].text, /可执行 \/pi-init workflow cancel/)
+    assert.match(status.content[0].text, /可执行 \/devflow workflow cancel/)
     assert.match(status.content[0].text, /不会改写原记录或派发任务/)
     assert.equal(JSON.stringify(harness.branch[0].data), original)
     assert.equal(harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 0)

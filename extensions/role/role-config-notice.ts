@@ -24,7 +24,7 @@ export function showRoleConfigNotice(ctx: ExtensionContext, config: ResolvedRole
   ctx.ui.setWidget(
     ROLE_CONFIG_WIDGET,
     sections.length > 0
-      ? () => new Text(`📌 Pi Init · 角色模型配置\n\n${sections.join('\n\n')}`, 1, 0)
+      ? () => new Text(`📌 Pi DevFlow · 角色模型配置\n\n${sections.join('\n\n')}`, 1, 0)
       : undefined,
   )
 }

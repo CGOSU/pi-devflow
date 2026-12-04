@@ -27,6 +27,7 @@ test('插件安装包不携带测试，且保留运行所需文件', async () =>
     assert.equal(result.status, 0, result.stderr)
 
     const [archive] = JSON.parse(result.stdout)
+    assert.equal(archive.filename, `pi-devflow-${archive.version}.tgz`)
     const files = new Set(archive.files.map(file => file.path))
     const developmentFiles = [...files].filter(
       file =>
@@ -76,6 +77,7 @@ test('精简分发目录经 Git 克隆后不携带测试或开发依赖', async 
     }
     const original = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     const installed = JSON.parse(readFileSync(path.join(clone, 'package.json'), 'utf8'))
+    assert.equal(installed.name, original.name)
     assert.equal(installed.devDependencies, undefined)
     assert.equal(installed.overrides?.['@antfu/eslint-config'], undefined)
     assert.deepEqual(installed.dependencies, original.dependencies)
