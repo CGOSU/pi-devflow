@@ -3,7 +3,7 @@ description = "按 package-lock.json 重装开发依赖，跳过安装脚本"
 run = "npm ci --ignore-scripts"
 
 [tasks.test]
-description = "运行测试，可指定文件和 Node 测试选项"
+description = "日常传入相关测试文件，可加 Node 筛选选项。省略文件会遍历全部测试文件"
 run = "npm test --"
 
 [tasks.check]

@@ -23,6 +23,8 @@ test('扩展在子目录识别仓库任务，遇到嵌套 Git 项目或撤销信
       return sections.pi_init_project_tasks
     }
     const hint = await refresh()
+    assert.match(sections.pi_init_policy, /默认增量验证/)
+    assert.match(hint, /不得调用会跑全量的 test 或 check/)
     assert.ok(hint.includes('../.mise.toml'))
     assert.match(hint, /声明了 check/)
     assert.doesNotMatch(hint, /private/)
