@@ -77,13 +77,10 @@ test('精简分发目录经 Git 克隆后不携带测试或开发依赖', async 
     const installed = JSON.parse(readFileSync(path.join(clone, 'package.json'), 'utf8'))
     assert.equal(installed.devDependencies, undefined)
     assert.equal(installed.overrides?.['@antfu/eslint-config'], undefined)
-    for (const name of ['test', 'typecheck', 'lint', 'lint:fix', 'format', 'format:check', 'fix', 'check', 'pack:plugin', 'build:dist']) {
-      assert.equal(installed.scripts[name], undefined)
-    }
     assert.deepEqual(installed.dependencies, original.dependencies)
     assert.deepEqual(installed.peerDependencies, original.peerDependencies)
     assert.deepEqual(installed.pi, original.pi)
-    assert.equal(installed.scripts.postinstall, original.scripts.postinstall)
+    assert.deepEqual(installed.scripts, { postinstall: original.scripts.postinstall })
     assert.ok(existsSync(path.join(clone, 'extensions/index.ts')))
     assert.ok(existsSync(path.join(clone, 'scripts/install-launchers.js')))
   })

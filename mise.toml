@@ -7,23 +7,27 @@ description = "运行测试，可指定文件和 Node 测试选项"
 run = "npm test --"
 
 [tasks.check]
-description = "依次检查代码质量、格式和类型"
+description = "完整质量门禁，依次运行 lint、typecheck 和全量 test"
 run = "npm run check"
 
 [tasks.fix]
-description = "依次修复代码质量和格式问题"
+description = "自动修复可修复的问题，再格式化全仓代码"
 run = "npm run fix"
 
 [tasks.lint]
-description = "用 Oxlint 检查代码质量"
-run = "npm run lint --"
+description = "用 Oxlint 和 ESLint 检查代码质量和格式，不修改源码"
+run = "npm run lint"
 
 [tasks."lint:fix"]
 description = "用 Oxlint 自动修复代码"
 run = "npm run lint:fix --"
 
+[tasks.fmt]
+description = "用 ESLint 格式化代码，可指定文件"
+run = "npm run fmt --"
+
 [tasks.format]
-description = "用 ESLint 格式化代码"
+description = "fmt 的别名"
 run = "npm run format --"
 
 [tasks."format:check"]

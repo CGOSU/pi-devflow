@@ -26,16 +26,18 @@
     "pack:plugin": "npm pack",
     "build:dist": "bash scripts/build-dist.sh",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint",
+    "lint": "oxlint && npm run format:check",
     "lint:fix": "oxlint --fix",
-    "format": "eslint . --fix",
+    "fmt": "eslint --fix",
+    "format": "npm run fmt --",
     "format:check": "eslint . --max-warnings 0",
-    "fix": "npm run lint:fix && npm run format",
-    "check": "npm run lint && npm run format:check && npm run typecheck",
+    "fix": "npm run lint:fix && npm run fmt",
+    "check": "npm run lint && npm run typecheck && npm test",
     "postinstall": "node scripts/install-launchers.js"
   },
   "dependencies": {
-    "@duckdb/node-api": "1.5.5-r.3"
+    "@duckdb/node-api": "1.5.5-r.3",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "@antfu/eslint-config": "8.3.0",

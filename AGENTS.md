@@ -29,8 +29,9 @@
 ## 常用命令
 
 - 用 `mise tasks` 查看本仓库的工程任务。
-- 用 `mise run test test/文件名.test.js` 运行相关测试。需要全量回归时运行 `mise run test`。
-- 用 `mise run check` 检查代码质量、风格和类型。
+- 日常按需用 `mise run lint` 检查代码质量和风格、`mise run typecheck` 检查类型、`mise run test test/文件名.test.js` 运行相关测试。
+- 格式化时用 `mise run fmt 文件路径` 限定本次改动。无参数的 `fmt` 和 `fix` 会修改全仓代码。
+- 仅在符合下方全量验证条件时运行 `mise run check`。它依次执行 `lint`、`typecheck` 和全量 `test`，任一步失败即停止。只需全量测试时运行 `mise run test`。
 - 未安装 mise 时可用同名 npm 脚本，例如 `npm test -- test/文件名.test.js` 和 `npm run check`。
 
 ## 工作约定

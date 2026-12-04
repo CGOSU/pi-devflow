@@ -7,8 +7,17 @@
 - 初始化项目的 `AGENTS.md`、`docs/` 项目记忆和 `.pi/role-models.json`，只创建缺失文件，已有文件原样保留。
 - 使用随 package 发布的 `pi-init-role-routing` Skill 提供通用职责规则；支持按职责模型映射或固定模型 Auto 强度自适应。
 - 在 Pi 中切换职责、配置自动换角方式，并查看或管理任务工作流。
+- 在 Pi 已信任的项目中自动识别 mise 任务，提示模型优先使用项目已有的任务入口。
 - 提供 `/blackbox` 运行诊断，以及独立的 `pi-usage` 用量统计命令。
 - 支持[本地诊断采集](docs/diagnostics-collection.md)：将明确指定的 pi-init 日志与关联 session 汇成带来源的离线报告，用于比较版本和排查优化候选。
+
+## Pi 如何识别 mise 任务
+
+加载新版插件后，每轮提问都会重新检查项目，无需运行 `/pi-init` 或修改 `AGENTS.md`。如果 Pi 已在运行，先确保它加载的插件副本已更新，再执行 `/reload`。之后增删任务，下一轮即可生效。
+
+插件从当前目录向上查到最近的 Git 仓库根目录。没有 Git 仓库时只检查当前目录。它查找常见的共享 [mise 配置](https://mise.jdx.dev/configuration.html) 中的 `tasks` 或 `task_config.includes`，以及非空的[默认任务目录](https://mise.jdx.dev/tasks/task-discovery.html)。只有 `[tools]` 的配置不会触发提示。
+
+这是静态识别。插件只提示首个匹配位置和其中已声明的常用任务名，不发送脚本或环境变量，不执行 mise，也不自动授予信任。它跳过符号链接、超过 256 KiB 或无法解析的配置，不合并全局、环境专用或本地覆盖配置。具体任务、参数和副作用以项目定义为准。需要时可在确认配置可信后用 `mise tasks` 核对。
 
 ## 安装
 
@@ -195,14 +204,19 @@ pi-usage 2026-08-01 2026-08-25 --output usage.svg
 源码仓库使用 [mise tasks](https://mise.jdx.dev/tasks/)，沿用当前环境中的 Node.js（≥ 22.19.0）和 npm。安装插件无需 mise。首次在仓库根目录审阅 [mise.toml](mise.toml) 后运行 `mise trust`，用 `mise tasks` 查看所有任务。
 
 ```sh
-mise run setup   # 首次开发或依赖变更时运行，会重建 node_modules
-mise run check   # 依次运行 Oxlint、Antfu ESLint 和 TypeScript 检查
-mise run fix     # 自动修复代码质量和格式问题，会修改文件
+mise run setup       # 首次开发或依赖变更时运行，会重建 node_modules
+mise run lint        # 用 Oxlint 和 Antfu ESLint 检查代码质量和风格
+mise run typecheck   # 检查 TypeScript 类型
+mise run fmt src/scaffold.ts  # 只格式化指定文件，省略路径会格式化全仓
+mise run fix         # 自动修复可修复的问题，再格式化全仓代码
+mise run check       # 完整质量门禁，依次运行 lint、typecheck 和全量 test
 ```
+
+`lint` 和 `check` 不修改源码，任一步失败即停止并返回非零退出码。`fmt` 和 `fix` 会修改源码。原有 `format` 是 `fmt` 的别名，`format:check` 和 `lint:fix` 仍可单独运行。
 
 `setup` 执行 `npm ci --ignore-scripts`，避免安装本机 Pi 启动器。其他任务复用同名 npm 脚本。未安装 mise 时仍可用 `npm run check`、`npm test -- test/文件名.test.js` 或 `npm run build:dist -- 输出目录`。Antfu 8.3 和其作用域内的 `eslint-plugin-regexp` 版本固定用于保留 Node 22.19.0 支持，升级时需在该版本重新验证干净安装。
 
-日常按改动选择测试文件，文件名和筛选选项直接跟在任务名后。
+日常按改动选择测试文件，文件名和筛选选项直接跟在任务名后。仅在需要全量回归时使用 `check` 或不指定文件的 `test`。
 
 ```sh
 mise run test test/runtime-diagnostics.test.js test/handoff-diagnostics.test.js

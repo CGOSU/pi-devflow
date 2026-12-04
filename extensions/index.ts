@@ -10,6 +10,7 @@ import { createWorkflowDirectionInput } from './workflow/workflow-direction-inpu
 import { isExternalRunSource } from '../src/run-timing.ts'
 import { registerExtensionCommand } from './extension-command.ts'
 import { registerProjectTool } from './project-tool.ts'
+import { projectTaskContext } from './project-task-context.ts'
 import { registerWorkflowTool } from './workflow/workflow-tool.ts'
 import { registerRoleTool } from './role/role-tool.ts'
 import { createRoleRuntime } from './role/role-runtime.ts'
@@ -190,6 +191,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     getActiveRole: roleRuntime.activeRoleFor,
     getThinkingLevel: () => pi.getThinkingLevel(),
   })
+  pi.on('before_agent_start', projectTaskContext)
   pi.on('before_agent_start', runtimeRoutingContext.beforeAgentStart)
   pi.on('context_with_system', runtimeRoutingContext.contextWithSystem)
   createArchitectBoundary(pi, ctx => roleRuntime.activeRoleFor(ctx)?.role)

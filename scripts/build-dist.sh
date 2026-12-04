@@ -36,9 +36,7 @@ node --input-type=module -e '
     delete manifest.overrides["@antfu/eslint-config"];
     if (Object.keys(manifest.overrides).length === 0) delete manifest.overrides;
   }
-  for (const name of ["test", "typecheck", "lint", "lint:fix", "format", "format:check", "fix", "check", "pack:plugin", "build:dist"]) {
-    delete manifest.scripts[name];
-  }
+  manifest.scripts = { postinstall: manifest.scripts.postinstall };
   writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
 ' "$output/package.json"
 echo "已生成精简 Git 分发目录：$output"
