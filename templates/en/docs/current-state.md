@@ -18,4 +18,4 @@ Keep only current facts and unfinished work that later work will need. Do not ap
 ## Pending Work
 
 - Document the technology stack and current goals.
-- Confirm the test command: `{{TEST_COMMAND}}`
+- Confirm the [project commands](../AGENTS.md#common-commands) and test filtering options.

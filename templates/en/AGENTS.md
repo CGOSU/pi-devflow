@@ -17,6 +17,9 @@ Maintainers describe important directories, module responsibilities and project-
 ## Common Commands
 
 - Test: `{{TEST_COMMAND}}`
+- Checks — {{CHECK_COMMANDS}}
+
+Check each command's scope and filtering options before running it. For routine changes, select directly affected tests and skip checks that run the entire suite.
 
 ## Project-specific Constraints
 

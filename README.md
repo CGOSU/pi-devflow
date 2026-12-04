@@ -7,8 +7,17 @@
 - 初始化项目的 `AGENTS.md`、`docs/` 项目记忆和 `.pi/role-models.json`，只创建缺失文件，已有文件原样保留。
 - 使用随 package 发布的 `pi-init-role-routing` Skill 提供通用职责规则；支持按职责模型映射或固定模型 Auto 强度自适应。
 - 在 Pi 中切换职责、配置自动换角方式，并查看或管理任务工作流。
+- 在 Pi 已信任的项目中自动识别 mise 任务，提示模型优先使用项目已有的任务入口。
 - 提供 `/blackbox` 运行诊断，以及独立的 `pi-usage` 用量统计命令。
 - 支持[本地诊断采集](docs/diagnostics-collection.md)：将明确指定的 pi-init 日志与关联 session 汇成带来源的离线报告，用于比较版本和排查优化候选。
+
+## Pi 如何识别 mise 任务
+
+加载新版插件后，每轮提问都会重新检查项目，无需运行 `/pi-init` 或修改 `AGENTS.md`。如果 Pi 已在运行，先确保它加载的插件副本已更新，再执行 `/reload`。之后增删任务，下一轮即可生效。
+
+插件从当前目录向上查到最近的 Git 仓库根目录。没有 Git 仓库时只检查当前目录。它查找常见的共享 [mise 配置](https://mise.jdx.dev/configuration.html) 中的 `tasks` 或 `task_config.includes`，以及非空的[默认任务目录](https://mise.jdx.dev/tasks/task-discovery.html)。只有 `[tools]` 的配置不会触发提示。
+
+这是静态识别。插件只提示首个匹配位置和其中已声明的常用任务名，不发送脚本或环境变量，不执行 mise，也不自动授予信任。它跳过符号链接、超过 256 KiB 或无法解析的配置，不合并全局、环境专用或本地覆盖配置。具体任务、参数和副作用以项目定义为准。需要时可在确认配置可信后用 `mise tasks` 核对。
 
 ## 安装
 
@@ -22,14 +31,14 @@ pi install git:github.com/CGOSU/pi-init@dist
 
 `dist` 分支只包含 npm 白名单中的运行文件，不含 `test/`、测试运行脚本或开发依赖声明；测试仍保留在开发分支。Git 本身不会按 npm 白名单过滤，因此必须显式指定 `@dist`。已有完整仓库安装可先执行 `pi remove https://github.com/CGOSU/pi-init`，再执行上述命令切换。
 
-维护者可在 GitHub Actions 中手动运行 **Update dist branch**；推送 `v*` 标签时也会触发。工作流先验证安装包，再构建、提交并推送 `dist`，保留该分支已有历史，不强推；内容未变时不创建提交。首次运行需要仓库允许 Actions 写入内容；若 `dist` 受分支保护限制，需配置对应写入权限。
+维护者可在 GitHub Actions 中手动运行 **Update dist branch**。推送到 `master` 或推送 `v*` 标签也会触发。工作流通过 mise 验证安装包并构建分发目录，内容有变时才提交并推送 `dist`，保留该分支已有历史。首次运行需要仓库允许 Actions 写入内容。若 `dist` 受分支保护限制，需配置对应写入权限。
 
-本地只构建、不推送：
+在源码仓库按[开发与测试](#开发与测试)配置 mise 后，可在本地构建，无需安装开发依赖或推送分支。
 
 ```bash
-npm run build:dist
+mise run build:dist
 # 或指定一个不存在或为空的输出目录
-npm run build:dist -- /tmp/pi-init-dist
+mise run build:dist /tmp/pi-init-dist
 ```
 
 构建需要 Bash、Node/npm 和 tar；默认输出 `dist/`，不会覆盖非空目录，也不会安装依赖或同步本机插件。生成的分发目录没有开发依赖及开发命令，Pi 安装时仍会安装运行依赖并执行启动器安装脚本。
@@ -39,7 +48,7 @@ npm run build:dist -- /tmp/pi-init-dist
 在源码仓库运行以下命令，生成按 `package.json` 的 `files` 白名单打包的 `pi-init-<版本号>.tgz`；测试目录和测试运行脚本不会包含在内：
 
 ```bash
-npm run pack:plugin
+mise run pack:plugin
 ```
 
 将安装包复制到目标机器后，在其所在目录执行（文件名替换为实际版本；下例适用于 Bash）：
@@ -80,7 +89,9 @@ pi --no-extensions -e ./extensions/index.ts
 
 默认中英文模板面向 CGOSU 项目，包含知识库、仓库 Git 身份及任务完成后默认中文提交的约定，push 仍需明确授权。其他团队使用前应调整这些项目约定。
 
-JS/TS项目无既定工具链时默认使用pnpm。快速/高级初始化推断测试命令时，优先使用 `package.json` 的 `packageManager`，其次识别已有锁文件（包含npm的 `package-lock.json` 和 `npm-shrinkwrap.json`），没有这些标记才采用pnpm。只为实际存在的 `test`、`check` 或 `lint` 脚本生成命令，用户明确填写的命令优先；不安装工具或转换锁文件。
+初始化优先保留用户填写的测试命令，明确留空则标为待补充。自动推断时优先使用[静态识别](#pi-如何识别-mise-任务)到的同名 mise 任务，其次使用已有的包脚本。只有 `test` 列为测试入口，`lint`、`typecheck` 和 `check` 单列为检查入口。初始化不执行这些命令，也不根据文件任务目录猜测任务名。
+
+包脚本优先采用 `package.json` 的 `packageManager`，其次根据已有锁文件判断。无声明且锁文件对应不同管理器时，不推断包脚本命令。没有声明或锁文件可供判断时默认使用 pnpm。初始化不安装工具或转换锁文件。
 
 旧 `/pi-init sync` 命令及托管模板同步机制已移除。项目文档由维护者维护；公共 Skill 与角色规则随插件更新，通过 `/reload` 或重启生效，不会自动覆盖已有项目文档。
 
@@ -140,7 +151,9 @@ JS/TS项目无既定工具链时默认使用pnpm。快速/高级初始化推断�
 
 可选工具pi-graph、rg与codemode的分工也由公共Skill及其[协作细则](skills/pi-init-role-routing/references/collaboration-details.md#执行与验证)统一指导；按当前可用能力选择，不要求全部安装，不在初始化模板复制工具细则。
 
-工作流中的任务文件清单默认用于定位，目标与公共契约不变时可自主补充必要的直接关联文件；明确的禁止、隔离及硬范围仍须遵守。长任务的阶段进展不等于完成，无进展暂停也不等于操作结果未知；具体边界见公共[工作流规则](skills/pi-init-role-routing/SKILL.md#单一扁平工作流)。工作流状态栏和最终完成报告中的总耗时不包含已记录的暂停区间，也不包含用户停止自动续跑到明确继续之间的时间；报告含开始时间、结束时间与运行耗时。默认摘要只展示目标、最终结果/进度、时间与必要提醒；逐项任务、验证和约束保留在展开详情中。历史数据缺少可靠暂停计时时显示不可用，不推算旧暂停时间。
+计划顶层的 `constraints` 适用于整个工作流。普通重规划时省略它即可保留原约束，传列表会替换原值，传 `[]` 会清空。插入目标时它只适用于新目标。单项限制写入 `task`，通过条件写入 `acceptanceCriteria`。误填 `tasks[i].constraints` 会报错，原计划不变。
+
+工作流中的任务文件清单默认用于定位，目标与公共契约不变时可自主补充必要的直接关联文件；明确的禁止、隔离及硬范围仍须遵守。长任务的阶段进展不等于完成，无进展暂停也不等于操作结果未知；具体边界见公共[工作流规则](skills/pi-init-role-routing/SKILL.md#模型与单一工作流)。工作流状态栏和最终完成报告中的总耗时不包含已记录的暂停区间，也不包含用户停止自动续跑到明确继续之间的时间；报告含开始时间、结束时间与运行耗时。默认摘要只展示目标、最终结果/进度、时间与必要提醒；逐项任务、验证和约束保留在展开详情中。历史数据缺少可靠暂停计时时显示不可用，不推算旧暂停时间。
 
 - **直接用自然语言改方向**：在受信任项目中，执行中任务或待审计划可以直接收到方向指令。pi-init 用一次无工具、低开销（推理档位封顶 `low`，Auto 下遵守 `minThinkingLevel` 下限，超时 30 秒，容忍单一 JSON 代码块围栏）的架构模型请求判断：普通问答原样放行；只改变做法、不改变任务目标、验收、公共契约或权限时，把原指令作为当前任务的一条纠偏输入；这些条件改变或不能确认不变时，等当前任务到达安全边界再重规划。待审计划没有执行中任务，方向变更只能重规划。已有待处理重规划/新目标请求或未配置架构模型时跳过判断并放行普通输入。
 - **架构模型与数据范围**：roles 仅使用显式配置的 `architect` 模型（未配置时普通输入直接放行，不借用当前执行模型）；Auto 使用固定模型和受控低档推理。只传本次输入和必要的计划/任务契约，不附带历史会话、仓库文件或凭据；请勿在指令或计划中粘贴敏感信息。判断不会切换当前会话的角色、模型或强度；已配置模型不可用、判断失败、超时或返回多余字段/正文时，交互式对话且有可用确认 UI 时会弹出一次确认，允许按普通问答/消息原样发送（取消则保持拦截，非交互或无确认 UI 时保持拦截），均不自动重试。
@@ -163,7 +176,9 @@ pi-init 直接使用宿主 `ctx.getContextUsage()` 的百分比，与状态栏�
 
 提醒不阻断请求或工作流、不主动压缩，也不额外请求模型摘要。同一 session/模型/窗口的容量提醒会去重；模型或窗口变化、压缩和新 session 后重新评估，启动、模型切换及压缩回调先清除观察结果；在下一次请求上下文事件或 Agent 收尾时重新读取宿主用量。
 
-当同一 session 已报告过缓存使用，且单次缓存失配的估算额外成本严格超过 **$0.50** 时，Pi Init 会给出一次短交接建议；同一 session 最多提醒一次。提醒会显示本次额外成本及本 session 累计的缓存失配额外成本估算；状态栏显示已成功持久化的合格样本数和累计金额，例如：`Miss 2 次 ≈$1.85`，次数不是提醒次数。累计金额和样本数只包含单次估算严格超过 $0.50 且成功观测并持久化的样本；等于或低于门槛的样本不计入，重开 session 时从该 session 中保存的有效样本恢复。估算使用 Provider 用量和 Pi 的模型价格，不是账单金额。提醒不会自动准备快照、切换 session、暂停或停止任务；无可见 UI 时不发送也不累计。
+在受信任且有可见 UI 的项目中，如果当前会话报告过缓存使用，单次估算失配超过 1,024 个 token 且额外成本严格超过 **$0.50**，Pi Init 会记录该样本。状态栏显示已成功保存的合格样本数和累计估算金额，重开会话时恢复。比如 `Miss 2 次 ≈$1.85` 表示已记录两次失配。金额根据 Provider 用量和模型价格估算，实际费用以账单为准。
+
+每个会话最多提醒一次，显示本次和累计估算金额。普通会话可用 `session_handoff` 准备短交接。未结束的工作流按下文的工作流交接条件准备。两种情况都由用户运行 `/pi-init fresh` 核验并确认。提醒不会自动准备快照、切换会话或暂停任务。
 
 同一 Provider 和模型进入新的工作流任务时，如果历史筛选改变了上一轮保留的消息序列，Pi Init 将交接首轮作为新的比较基准。该轮照常显示缓存用量，跳过额外成本累计和短交接提醒。仅追加消息的交接和同一任务内的后续请求仍按上述门槛判断。Pi 自带的英文 `Cache miss` 提示由 `/settings` → `Notices` → `Cache misses` 单独控制。
 
@@ -192,15 +207,28 @@ pi-usage 2026-08-01 2026-08-25 --output usage.svg
 
 ## 开发与测试
 
-使用 `npm ci --ignore-scripts` 安装开发依赖，避免运行本机 Pi 启动器安装脚本。`npm run check` 依次运行 Oxlint 质量检查、Antfu ESLint 风格检查和 TypeScript 类型检查；`npm run fix` 只应用 lint 和风格自动修复。Antfu 8.3 和其作用域内的 `eslint-plugin-regexp` 版本固定用于保留 Node 22.19.0 支持；升级时需在该版本重新验证干净安装。
-
-日常按改动选择测试文件：
+源码仓库使用 [mise tasks](https://mise.jdx.dev/tasks/)，沿用当前环境中的 Node.js（≥ 22.19.0）和 npm。安装插件无需 mise。首次在仓库根目录审阅 [mise.toml](mise.toml) 后运行 `mise trust`，用 `mise tasks` 查看所有任务。
 
 ```sh
-npm test -- test/runtime-diagnostics.test.js test/handoff-diagnostics.test.js
-npm test -- --test-name-pattern='故障风暴' test/global-diagnostics.test.js
-# 需要整体回归时运行；默认只发现 test/**/*.test.js
-npm test
+mise run setup       # 首次开发或依赖变更时运行，会重建 node_modules
+mise run lint        # 用 Oxlint 和 Antfu ESLint 检查代码质量和风格
+mise run typecheck   # 检查 TypeScript 类型
+mise run fmt src/scaffold.ts  # 只格式化指定文件，省略路径会格式化全仓
+mise run fix src/scaffold.ts  # 只修复并格式化指定文件，省略路径会修改全仓
+mise run check       # 完整质量门禁，依次运行 lint、typecheck 和全量 test
+```
+
+`lint` 和 `check` 不修改源码。`check` 不接受参数，定向测试请使用 `test`。`fix` 把同一组路径依次传给 Oxlint 和 ESLint，例如 `npm run fix -- src/scaffold.ts "test/example file.test.js"`。组合任务任一步失败即停止并返回非零退出码。原有 `format` 是 `fmt` 的别名，`format:check` 和 `lint:fix` 仍可单独运行。
+
+`setup` 执行 `npm ci --ignore-scripts`，避免安装本机 Pi 启动器。其他任务复用同名 npm 脚本。未安装 mise 时仍可用 `npm run check`、`npm test -- test/文件名.test.js` 或 `npm run build:dist -- 输出目录`。Antfu 8.3 和其作用域内的 `eslint-plugin-regexp` 版本固定用于保留 Node 22.19.0 支持，升级时需在该版本重新验证干净安装。
+
+日常按改动选择测试文件，文件名和筛选选项直接跟在任务名后。仅在需要全量回归时使用 `check` 或不指定文件的 `test`。
+
+```sh
+mise run test test/runtime-diagnostics.test.js test/handoff-diagnostics.test.js
+mise run test --test-name-pattern='故障风暴' test/global-diagnostics.test.js
+# 需要整体回归时运行，默认只发现 test/**/*.test.js
+mise run test
 ```
 
 无文件参数时，包括仅提供名称过滤选项时，使用上述受限发现范围；`test/support` 中的普通辅助模块不会被当作独立测试入口。Node 负责文件匹配和执行，[项目最低版本 Node 22.19 已支持测试 glob 与 mock timers](https://nodejs.org/download/release/v22.19.0/docs/api/test.html)。启动器保留隔离预加载与真实退出码，不解析改动来猜测应该跳过哪些测试。

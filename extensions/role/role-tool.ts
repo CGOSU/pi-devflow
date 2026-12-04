@@ -51,9 +51,12 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
       return new Text(theme.fg('toolTitle', theme.bold(label)) + theme.fg('muted', roleLabel(args.role)), 0, 0)
     },
     renderResult(result, _options, theme, context) {
-      const failure = result.details as { ok?: boolean, operation?: string, code?: string } | undefined
-      if (context.isError || failure?.ok === false) {
+      const failure = result.details as { ok?: boolean, operation?: string, code?: string, persistFailed?: boolean, handoffFailure?: string } | undefined
+      const rejected = context.isError || failure?.ok === false
+      if (rejected || failure?.persistFailed || failure?.handoffFailure) {
         const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n')
+        if (!rejected)
+          return new Text(theme.fg('warning', '⚠ ' + text), 0, 0)
         const label = context.args?.thinkingLevel !== undefined ? 'Auto 强度评估被拒绝' : '角色切换失败'
         const feedback = failure?.operation
           ? text

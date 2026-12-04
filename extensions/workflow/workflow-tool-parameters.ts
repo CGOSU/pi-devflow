@@ -40,7 +40,7 @@ export const taskWorkflowParameters = Type.Object({
   evidenceIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.evidenceIdLength }), { maxItems: TASK_MEMORY_LIMITS.evidencePerRequest, description: 'status读取当前任务或已完成直接依赖的声明来源；complete可引用本任务成功工具结果。仅证明历史观察，不证明需求全部满足或当前版本有效' })),
   parentGoalId: Type.Optional(Type.String({ description: '目标归属ID，只分组、不创建执行栈' })),
   summary: Type.Optional(Type.String({ description: '规划摘要或修正方向' })),
-  constraints: Type.Optional(Type.Array(Type.String(), { description: '已确认的目标、非目标及硬约束；明确禁止修改、隔离与权限边界不可越过。普通文件预估放files，不将helper、调用方、测试或构建接线细节写成额外审批条件' })),
+  constraints: Type.Optional(Type.Array(Type.String(), { description: '顶层共同约束。普通 replan 省略时继承，显式列表替换，仅明确撤销全部时传 []。插入目标时仅约束新目标。单项限制写入 task，通过条件写入 acceptanceCriteria。' })),
   revisionId: Type.Optional(Type.String()),
   retainTaskIds: Type.Optional(Type.Array(Type.String(), { description: 'replan时仅填写需要原样保留的pending任务ID；已完成任务自动保留，不要填入' })),
   tasks: Type.Optional(Type.Array(workflowTaskSchema, { minItems: 0, description: '依赖优先的顺序任务；建议不超过 ' + WORKFLOW_RECOMMENDED_TASKS + ' 项，不是硬上限；replan时仅放新增或替换任务，须使用未出现过的新ID，并同步更新依赖' })),

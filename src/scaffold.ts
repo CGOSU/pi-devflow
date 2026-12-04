@@ -216,7 +216,8 @@ export async function createScaffold(targetDir: string, options: ScaffoldOptions
     const projectDescription = validateSingleLine(description, '项目描述', 'SCAFFOLD_DESCRIPTION')
     if (!projectDescription.ok)
       return projectDescription
-    const requestedTestCommand = options.testCommand === undefined ? (await readProjectMetadata(absoluteTarget)).testCommand : options.testCommand
+    const metadata = await readProjectMetadata(absoluteTarget)
+    const requestedTestCommand = options.testCommand === undefined ? metadata.testCommand : options.testCommand
     const testCommand = validateSingleLine(requestedTestCommand === undefined || requestedTestCommand === '' ? placeholder : requestedTestCommand, '测试命令', 'SCAFFOLD_TEST_COMMAND')
     if (!testCommand.ok)
       return testCommand
@@ -227,6 +228,7 @@ export async function createScaffold(targetDir: string, options: ScaffoldOptions
       PROJECT_NAME: projectName.value,
       PROJECT_DESCRIPTION: projectDescription.value,
       TEST_COMMAND: escapeInlineCode(testCommand.value),
+      CHECK_COMMANDS: metadata.checkCommands.map(command => `\`${command}\``).join(language.value === 'en' ? ', ' : '、') || placeholder,
       ENVIRONMENT_CONTEXT: formatEnvironmentInstructions(language.value),
     }
     const files = await renderTemplateFiles(absoluteTarget, language.value, variables)

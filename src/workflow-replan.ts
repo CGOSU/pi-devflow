@@ -191,7 +191,11 @@ export function applyWorkflowReplan(
   if (!pendingRevision || pendingRevision.revisionId !== id) {
     throw new Error(`工作流重规划 revisionId 已过期或不匹配：${id}`)
   }
-  const plan = normalizeReplanPlan({ summary, constraints, tasks })
+  const plan = normalizeReplanPlan({
+    summary,
+    constraints: constraints === undefined ? state.plan.constraints : constraints,
+    tasks,
+  })
   const unknownWithoutClarification = state.tasks.some(task => task.outcomeUnknown)
   let outcomeResolution: string | undefined
   if (unknownWithoutClarification && plan.tasks.length) {

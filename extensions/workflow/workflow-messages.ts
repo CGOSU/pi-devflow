@@ -206,7 +206,8 @@ export function createWorkflowMessages(
       ...(request.reviewRequired ? ['只按用户方向提交修订计划。提交后仍待用户审阅，不执行任务；已有信息够用时不要重复调查。'] : []),
       '已有任务与真实成果：' + JSON.stringify(tasks),
       request.kind === 'goal' ? '目标插入仍使用同一队列，显式retainTaskIds保留所有仍有效的pending任务；目标分组不是子工作流。' : '只修改未完成的后续计划；用retainTaskIds保留仍有效的pending任务，已完成成果自动保留。对因疑问受阻的任务，问题解决后用新任务 ID 把结论和剩余工作交回原执行角色，保留既定验收并调整受影响的依赖。',
-      '关键疑问先依据已有事实和必要的只读核对作判断。仍无法判断时向用户说明缺口及影响，等待答复，不猜测或派回同一疑问。方向明确后调用task_workflow(action="replan", summary=..., constraints=[...], tasks=[...], retainTaskIds=[...])；未知结果必须先核对副作用，由用户明确确认，不自动重试。',
+      request.kind === 'goal' ? '顶层 constraints 仅约束新目标，原计划约束继续有效。' : '共同约束不变就省略顶层 constraints。需要变更时传完整的新列表，仅明确撤销全部时传 []。',
+      '关键疑问先依据已有事实和必要的只读核对作判断。仍无法判断时向用户说明缺口及影响，等待答复，不猜测或派回同一疑问。方向明确后调用 task_workflow(action="replan", summary=..., tasks=[...], retainTaskIds=[...])。未知结果必须先核对副作用，由用户明确确认，不自动重试。',
     ].join('\n\n')
   }
 

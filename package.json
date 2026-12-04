@@ -13,6 +13,7 @@
     "templates",
     "skills",
     "scripts",
+    "!scripts/quality.js",
     "!scripts/test.js",
     "!scripts/test-bootstrap.js",
     "!scripts/build-dist.sh",
@@ -25,7 +26,8 @@
     "postinstall": "node scripts/install-launchers.js"
   },
   "dependencies": {
-    "@duckdb/node-api": "1.5.5-r.3"
+    "@duckdb/node-api": "1.5.5-r.3",
+    "smol-toml": "1.9.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.6.1",

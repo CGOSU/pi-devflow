@@ -14,7 +14,7 @@ export function registerProjectTool(pi: ExtensionAPI, loadScaffoldRuntime: () =>
     promptSnippet: 'Initialize project context files and use the package-published pi-init-role-routing Skill',
     promptGuidelines: [
       'Use init_project when the user asks to initialize a project with AI Coding collaboration context.',
-      'Before calling init_project, inspect available project metadata and provide description and testCommand when known.',
+      'Provide a known project description. Omit testCommand for automatic discovery unless the user or project explicitly specifies a test command. Preserve an explicit blank. Do not substitute lint or check for tests.',
       'init_project records the current Pi host platform in AGENTS.md; if the target runs in WSL, a container, or a remote environment, mention that difference and update the generated context.',
       'Use init_project with dryRun=true first when the target project may already contain generated files.',
     ],

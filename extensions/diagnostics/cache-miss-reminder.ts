@@ -2,7 +2,7 @@ import { isRecord as record } from '../../src/value-guards.ts'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { getSessionEntries } from '../session/session-entries.ts'
-import { onEvents } from '../runtime-state.ts'
+import { isWorkflowUnfinished, onEvents, type RuntimeStateView } from '../runtime-state.ts'
 
 export const CACHE_MISS_NOTICE = 'pi-init-cache-miss-reminder'
 export const CACHE_MISS_TOTAL = 'pi-init-cache-miss-total'
@@ -73,7 +73,11 @@ export function cacheMissSample(message: AssistantMessage, ctx: ExtensionContext
   }
 }
 
-export function createCacheMissReminder(pi: ExtensionAPI, setCount: (ctx: ExtensionContext, count: number | undefined, totalUsd?: number) => void) {
+export function createCacheMissReminder(
+  pi: ExtensionAPI,
+  setCount: (ctx: ExtensionContext, count: number | undefined, totalUsd?: number) => void,
+  state: Pick<RuntimeStateView, 'workflowState'>,
+) {
   let sessionId: string | undefined
   let previous: (Sample & { provider: string, model: string, history?: RequestHistory }) | undefined
   let suppressed = false
@@ -140,7 +144,11 @@ export function createCacheMissReminder(pi: ExtensionAPI, setCount: (ctx: Extens
     }
     suppressed = true
     try {
-      ctx.ui.notify(`Miss：估算额外成本约 $${extra.toFixed(2)}，本会话累计约 $${totalUsd.toFixed(2)}（非账单金额）。建议在当前执行结束后让执行角色用 session_handoff 准备短交接，再运行 /pi-init fresh 预览确认。不会自动准备、切换或暂停任务；本会话仅提醒一次。`, 'warning')
+      const workflow = state.workflowState
+      const advice = isWorkflowUnfinished(workflow) && workflow.sessionId === sessionId
+        ? '如需交接未结束的工作流，请让当前执行角色准备交接。至少完成一项交付、无活动任务且当前回合结束后，运行 /pi-init fresh 核验交接条件并预览确认。'
+        : '如需交接，请在当前执行结束后让执行角色用 session_handoff 准备短交接，再运行 /pi-init fresh 预览确认。'
+      ctx.ui.notify(`Miss 估算额外成本约 $${extra.toFixed(2)}，本会话累计约 $${totalUsd.toFixed(2)}（非账单金额）。${advice}本提醒每会话最多一次，不会自动准备、切换或暂停任务。`, 'warning')
     }
     catch {
       return
