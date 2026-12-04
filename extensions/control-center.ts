@@ -18,12 +18,14 @@ import {
 } from './ui.ts'
 import type { WorkflowCommandResult } from './workflow/workflow-panel-actions.ts'
 import { configureAutoModel, configureModelStrategy, stageAutoModel } from './role/model-strategy-menu.ts'
+import { type registerSkillReview, skillSetupItems } from './skill-config.ts'
 
 export type ControlCenterDependencies = {
   state: ExtensionRuntimeState
   roleRuntime: RoleRuntime
   quickInit: (targetDir: string, ctx: ExtensionCommandContext) => Promise<void>
   advancedInit: (targetDir: string, ctx: ExtensionCommandContext) => Promise<void | typeof MENU_BACK>
+  skills: ReturnType<typeof registerSkillReview>
   getThinkingLevel: () => string
   diagnosticsCommand?: (args: string, ctx: ExtensionCommandContext) => Promise<void>
   workflowCommand: (
@@ -348,11 +350,11 @@ export function createControlCenter(deps: ControlCenterDependencies) {
         `工作流状态  ${roleRuntime.workflowStateLabel()}`,
       ]
       if (showGuide)
-        summary.push('', '可直接使用工作流。需要补齐项目协作文件时，再选择初始化。')
+        summary.push('', '可直接使用工作流。在初始化中可配置本机、配置项目或补齐协作文件。')
       const section = await showMenu(ctx, 'Pi DevFlow 控制中心', [
         { value: 'workflow', label: '工作流', description: '查看、留在本会话继续、新会话交接、重试或取消任务' },
         { value: 'change', label: '变更', description: '模型策略、角色映射与工作流策略' },
-        { value: 'init', label: '初始化（可选）', description: '补齐缺少的项目协作文件，保留已有文件' },
+        { value: 'init', label: '初始化（可选）', description: '配置本机或项目的 Skill、扩展与 mise，核对清单或补齐协作文件' },
         ...(deps.diagnosticsCommand ? [{ value: 'diagnostics', label: '运行诊断', description: '项目与全局状态、脱敏导出、确认清理（仅本机）' }] : []),
         { value: 'exit', label: '← 返回' },
       ], { summary, selectedValue: selectedSection, ...saveMenuOptions(ctx) })
@@ -365,11 +367,20 @@ export function createControlCenter(deps: ControlCenterDependencies) {
           const action = await showMenu(ctx, '初始化', [
             { value: 'quick', label: '快速初始化当前项目', description: '自动读取项目元数据，只确认一次' },
             { value: 'advanced', label: '高级初始化', description: '编辑项目名称、语言、测试命令和角色模型' },
+            ...skillSetupItems,
+            { value: 'review', label: '查看资源差异', description: '离线查看当前项目的 Skill 和扩展变化' },
+            { value: 'sync', label: '核查资源与 mise', description: '请 Agent 核查差异，获准后才修改' },
+            { value: 'ack', label: '确认已审阅', description: '记录看过的清单版本，不修改安装' },
             { value: MENU_BACK, label: '← 返回上一级', description: '返回控制中心' },
           ], { selectedValue: selectedInitializationAction, ...saveMenuOptions(ctx) })
           if (!action || isMenuBack(action))
             break
           selectedInitializationAction = action
+          const setup = skillSetupItems.find(item => item.value === action)
+          if (setup)
+            return deps.skills.setup(setup, ctx)
+          if (action === 'review' || action === 'sync' || action === 'ack')
+            return deps.skills.reviewCommand(action === 'review' ? '' : action, ctx)
           if (action === 'quick')
             return deps.quickInit('.', ctx)
           if (action === 'advanced') {

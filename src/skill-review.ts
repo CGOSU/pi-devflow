@@ -59,14 +59,18 @@ function describe(item: CatalogResource) {
   return [item.source, item.kind, item.language ?? '通用', item.dependency, item.required ? '必需' : '可选', item.names?.join(', ')].filter(Boolean).join(' · ')
 }
 
-export async function reviewSkills(cwd: string, agentDir: string, guideFile: string, names: string[]) {
+export async function readSkillGuide(guideFile: string) {
   const guide = await readLocalManifest(guideFile)
   if (!guide?.trim())
     throw new Error('指南入口已失效')
   const raw = await readLocalManifest(join(dirname(guideFile), 'references', 'catalog.json'))
   if (raw === undefined)
     throw new Error('指南缺少 references/catalog.json')
-  const catalog = parseCatalog(raw)
+  return { guide, raw, catalog: parseCatalog(raw) }
+}
+
+export async function reviewSkills(cwd: string, agentDir: string, guideFile: string, names: string[]) {
+  const { guide, raw, catalog } = await readSkillGuide(guideFile)
   const { directory, targets, fingerprint: projectHash } = await detectSkillProject(cwd)
   const path = join(agentDir, 'devflow-skills', hash(directory) + '.json')
   const [baseline, ledger, personal, project, local] = await Promise.all([

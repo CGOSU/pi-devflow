@@ -21,6 +21,7 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
   trace: ReturnType<typeof createHandoffDiagnostics>['trace']
 }) {
   const { roleRuntime, workflowActions, userControl, sessionHandoff, loadScaffoldRuntime, diagnosticsCommand, trace } = dependencies
+  const skills = registerSkillReview(pi, runtimeState)
   let controlCenterPromise: Promise<ControlCenter> | undefined
   function loadControlCenter() {
     return controlCenterPromise ??= import('./control-center.ts').then(({ createControlCenter }) =>
@@ -32,11 +33,11 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
         getThinkingLevel: () => pi.getThinkingLevel(),
         workflowCommand: workflowActions.workflowCommand,
         diagnosticsCommand,
+        skills,
       }),
     )
   }
 
-  const skillsCommand = registerSkillReview(pi, runtimeState)
   const actions = ['init', 'advanced', 'config', 'save', 'role', 'workflow', 'fresh', 'diagnostics', 'skills']
   const usage = `用法：/devflow [${actions.join('|')}] [参数]`
   pi.registerCommand('devflow', {
@@ -73,7 +74,7 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
           return
         }
         if (action === 'skills') {
-          await skillsCommand(tokens.join(' '), ctx)
+          await skills.reviewCommand(tokens.join(' '), ctx)
           return
         }
         if (action === 'fresh') {

@@ -24,7 +24,7 @@ async function fixture(run) {
     const previous = process.env.PI_CODING_AGENT_DIR
     process.env.PI_CODING_AGENT_DIR = agent
     try {
-      const commands = [{ source: 'skill', name: 'skill:skill-config', sourceInfo: { path } }]
+      const commands = [{ source: 'skill', name: 'skill:skill-config', sourceInfo: { path, scope: 'user' } }]
       const options = { cwd, mode: 'tui', trusted: true, getCommands: () => commands }
       const h = createExtensionHarness([], options)
       const skills = async (action = '') => {
@@ -43,6 +43,63 @@ async function fixture(run) {
     }
   })
 }
+
+async function chooseInitialization({ h, options }, action) {
+  const steps = ['初始化（可选）', action]
+  options.custom = ({ component }) => {
+    if (!steps.length)
+      return component.handleInput('\u001b')
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (component.render(120).some(line => line.trim() === `→ ${steps[0]}`)) {
+        steps.shift()
+        return component.handleInput('\n')
+      }
+      component.handleInput('\u001b[B')
+    }
+    component.handleInput('\u001b')
+  }
+  await h.commands.get('devflow').handler('', h.context)
+  assert.deepEqual(steps, [])
+}
+
+test('初始化菜单按所选范围调用并展开 skill-config，不创建协作文件', () => fixture(async (env) => {
+  env.h.branch.push({ type: 'thinking_level_change', thinkingLevel: 'high' })
+  await env.start()
+  const actions = ['配置项目', '配置本机']
+  for (const action of actions)
+    await chooseInitialization(env, action)
+  assert.deepEqual(env.h.sentUserMessages.map(item => item.message), [
+    '/skill:skill-config 配置项目并配置 mise',
+    '/skill:skill-config 配置本机',
+  ])
+  assert.ok(env.h.sentUserMessages.every(item => item.options?.expandPromptTemplates === true))
+  assert.equal(env.h.branch.findLast(item => item.customType === 'pi-init-role-recovery')?.data.status, 'pending')
+  await assert.rejects(readFile(join(env.cwd, 'AGENTS.md')), { code: 'ENOENT' })
+}))
+
+test('菜单查看和确认只记录基准，核查操作保留单独授权', () => fixture(async (env) => {
+  await chooseInitialization(env, '查看资源差异')
+  assert.match(env.h.notifications.at(-1).message, /首次检查/)
+  await chooseInitialization(env, '确认已审阅')
+  assert.equal((await readdir(env.baseline)).length, 1)
+  assert.equal(env.h.sentUserMessages.length, 0)
+  await chooseInitialization(env, '核查资源与 mise')
+  assert.match(env.h.sentUserMessages[0].message, /不授权/)
+}))
+
+test('忙碌、未受信任或指南缺失时不发起配置，项目指南不能配置本机', () => fixture(async (env) => {
+  env.options.isIdle = false
+  await chooseInitialization(env, '配置项目')
+  env.options.isIdle = true
+  env.options.trusted = false
+  await chooseInitialization(env, '配置项目')
+  env.options.trusted = true
+  env.commands[0].sourceInfo.scope = 'project'
+  await chooseInitialization(env, '配置本机')
+  env.commands.length = 0
+  await chooseInitialization(env, '配置项目')
+  assert.equal(env.h.sentUserMessages.length, 0)
+}))
 
 test('受信任时才检查清单，确认后无变化不再提醒，过期预览不能写入基准', () => fixture(async ({ options, skills, start, baseline, setCatalog }) => {
   options.trusted = false
