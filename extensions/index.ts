@@ -85,7 +85,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     roleHandoff.reset()
     ctx.abort()
     if (reason)
-      ctx.ui.notify(`${reason}本轮已停止，计划仍待审。批准当前计划：/pi-init workflow resume；要改方向：发送「重规划：<新方向>」，修订后仍待审。`, 'warning')
+      ctx.ui.notify(`${reason}本轮已停止，计划仍待审。批准当前计划：/devflow workflow resume；要改方向：发送「重规划：<新方向>」，修订后仍待审。`, 'warning')
   }
   const workflowProgressObserver = createWorkflowProgressObserver(pi, runtimeState, {
     onRepeatedRead: (ctx, stop) => {

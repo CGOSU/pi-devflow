@@ -35,13 +35,14 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
     )
   }
 
-  pi.registerCommand('pi-init', {
-    description: '打开 Pi Init 控制中心：初始化项目、配置角色和切换模型',
+  const actions = ['init', 'advanced', 'config', 'save', 'role', 'workflow', 'fresh', 'diagnostics']
+  const usage = `用法：/devflow [${actions.join('|')}] [参数]`
+  pi.registerCommand('devflow', {
+    description: '打开 Pi DevFlow 控制中心，管理角色、模型和任务工作流，按需初始化项目',
     getArgumentCompletions: (prefix) => {
       const tokens = prefix.trim().split(/\s+/).filter(Boolean)
       if (tokens.length <= 1 && !prefix.endsWith(' ')) {
-        const values = ['init', 'advanced', 'config', 'save', 'role', 'workflow', 'fresh', 'diagnostics']
-        const matches = values.filter(value => value.startsWith(tokens[0] ?? ''))
+        const matches = actions.filter(value => value.startsWith(tokens[0] ?? ''))
         return matches.length > 0 ? matches.map(value => ({ value, label: value })) : null
       }
       const action = tokens[0]
@@ -50,7 +51,7 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
         : action === 'config'
           ? [...runtimeState.configuredRoleNames, 'workflow']
           : action === 'workflow'
-            ? ['status', 'acknowledge', 'resume', 'retry', 'cancel', 'fresh']
+            ? ['status', 'acknowledge', 'resume', 'retry', 'cancel', 'fresh', 'stop']
             : []
       const partial = prefix.endsWith(' ') ? '' : tokens.at(-1) ?? ''
       const matches = values.filter(value => value.startsWith(partial))
@@ -61,12 +62,17 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
       const action = tokens.shift()
       try {
         if (!action) {
-          await (await loadControlCenter()).showControlCenter(ctx)
+          if (ctx.mode === 'tui')
+            await (await loadControlCenter()).showControlCenter(ctx)
+          else if (ctx.mode === 'print' || ctx.mode === 'json')
+            process.stderr.write(`${usage}\n`)
+          else
+            ctx.ui.notify(usage, 'info')
           return
         }
         if (action === 'fresh') {
           if (tokens.length) {
-            ctx.ui.notify('用法：/pi-init fresh', 'error')
+            ctx.ui.notify('用法：/devflow fresh', 'error')
             return
           }
           await sessionHandoff.fresh(ctx)
@@ -104,7 +110,7 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
           const workflowAction = tokens.shift()
           if (workflowAction === 'fresh') {
             if (tokens.length) {
-              ctx.ui.notify('用法：/pi-init workflow fresh', 'error')
+              ctx.ui.notify('用法：/devflow workflow fresh', 'error')
               return
             }
             await workflowActions.workflowCommand('fresh', undefined, ctx)
@@ -119,7 +125,7 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
           await workflowActions.workflowCommand(workflowAction, tokens.shift(), ctx, tokens.includes('--confirm-unknown-outcome'))
           return
         }
-        ctx.ui.notify('用法：/pi-init [init|advanced|config|save|role|workflow|fresh|diagnostics] [参数]', 'error')
+        ctx.ui.notify(usage, 'error')
       }
       catch (error) {
         trace(ctx, 'pi-init.command_failed')

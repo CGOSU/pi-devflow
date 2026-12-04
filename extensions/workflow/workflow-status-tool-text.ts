@@ -29,7 +29,7 @@ export function workflowStatusToolSummary(state: ExtensionRuntimeState, memory?:
     ...(!current && step.taskId && step.requiredRole ? [`待调度任务：${step.taskId} · ${step.requiredRole}（尚无执行身份）`] : []),
     ...(view.recovery ? [`执行阻断：${view.recovery.code} · ${excerpt(view.recovery.message)}`] : []),
     ...(workflow.pauseReason ? [`暂停类别：${workflow.pauseReason}`] : []),
-    ...(workflow.taskPauseReason ? [`暂停原因：${excerpt(workflow.taskPauseReason)}`] : []),
+    ...(view.taskPauseReason ? [`暂停原因：${excerpt(view.taskPauseReason)}`] : []),
     ...blocked.slice(0, 3).map(task => `阻塞任务：${task.id} · ${excerpt(task.blockReason ?? '原因未记录', 240)}`),
     ...(blocked.length > 3 ? [`另有 ${blocked.length - 3} 个阻塞任务，完整原因见 detail=full。`] : []),
     ...(unknown.length ? [`结果未知：${unknown.length} 项（${unknown.slice(0, 4).map(task => task.id).join('、')}${unknown.length > 4 ? '等' : ''}）；必须核对副作用，不得自动重放。`] : []),

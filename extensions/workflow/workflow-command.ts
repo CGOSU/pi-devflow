@@ -32,7 +32,7 @@ export function createWorkflowCommand(state: ExtensionRuntimeState, deps: Workfl
     }
     if (action === 'acknowledge') {
       if (taskId !== undefined || confirmUnknownOutcome) {
-        ctx.ui.notify('用法：/pi-init workflow acknowledge（只确认当前工作流告警，不接受来源参数）', 'error')
+        ctx.ui.notify('用法：/devflow workflow acknowledge（只确认当前工作流告警，不接受来源参数）', 'error')
         return
       }
       try {
@@ -127,7 +127,7 @@ export function createWorkflowCommand(state: ExtensionRuntimeState, deps: Workfl
           + (state.userStopRequested ? ' 会话仍暂停；请在工作流状态面板解除暂停后再发送新任务。' : ''), 'info')
         return
       }
-      ctx.ui.notify('用法：/pi-init workflow [status|acknowledge|resume|retry <taskId> [--confirm-unknown-outcome]|cancel|cancel-all|discard-recovery <entryId> --confirm-unknown-outcome]', 'error')
+      ctx.ui.notify('用法：/devflow workflow [status|acknowledge|resume|retry <taskId> [--confirm-unknown-outcome]|cancel|cancel-all|discard-recovery <entryId> --confirm-unknown-outcome]', 'error')
     }
     catch (error) {
       state.traceHandoff?.(ctx, 'pi-init.workflow_failed')

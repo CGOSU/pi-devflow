@@ -77,7 +77,7 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
     if (state.userStopRequested || noticed.has(notice))
       return
     noticed.add(notice)
-    ctx.ui.notify(`任务记忆仍不可用（${reason}）：已按你的继续执行，不再自动停止；此后的进展可能无法作为可恢复记忆保存。可用 /pi-init workflow status 核对，需要中止请说“停止工作”。`, 'warning')
+    ctx.ui.notify(`任务记忆仍不可用（${reason}）：已按你的继续执行，不再自动停止；此后的进展可能无法作为可恢复记忆保存。可用 /devflow workflow status 核对，需要中止请说“停止工作”。`, 'warning')
   }
   function identity(ctx: ExtensionContext): TaskMemoryParseResult<WorkflowHandoffIdentity | undefined> {
     const workflow = ctx.isProjectTrusted() ? state.workflowState : undefined

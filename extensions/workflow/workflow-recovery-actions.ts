@@ -39,11 +39,11 @@ export function createWorkflowRecoveryActions(
         return '当前已有可读取的工作流状态；检查后使用合法 cancel，不要隔离记录。'
       if (!error.sourceEntryId)
         return '缺少稳定的原 Session entry ID；当前不能安全隔离，请检查当前 branch。'
-      return `仅在项目受信任且 Agent 空闲时，核对原记录及潜在外部副作用后执行 /pi-init workflow discard-recovery ${error.sourceEntryId} --confirm-unknown-outcome。隔离保留原记录，不代表任务成功或已取消。`
+      return `仅在项目受信任且 Agent 空闲时，核对原记录及潜在外部副作用后执行 /devflow workflow discard-recovery ${error.sourceEntryId} --confirm-unknown-outcome。隔离保留原记录，不代表任务成功或已取消。`
     }
     if (classification.value.kind === 'recoverable'
       && classification.value.action === 'cancel-valid-state' && state.workflowState) {
-      return '核对当前任务后，可执行 /pi-init workflow cancel。'
+      return '核对当前任务后，可执行 /devflow workflow cancel。'
     }
     return classification.value.message
   }

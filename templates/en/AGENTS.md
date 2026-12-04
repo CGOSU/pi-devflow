@@ -1,6 +1,6 @@
 # {{PROJECT_NAME}} AI Collaboration Guide
 
-This file is project-maintainer-owned context. pi-init creates it only when missing; repeated initialization and plugin updates never overwrite existing content. General execution rules and role boundaries come from the installed pi-init package rather than copied rules here.
+Project maintainers own this file. Pi DevFlow creates it only when missing. Repeated initialization and extension updates preserve existing content. The installed extension supplies general execution rules and role boundaries. Do not copy those rules here.
 
 ## Project Purpose
 
@@ -44,4 +44,4 @@ Update only when later work will need the information. Put routine completion no
 
 ## Plugin Policy Source
 
-pi-init supplies package-owned common rules and the current role profile at turn start; plugin updates take effect after reload. Existing project files and history are neither migrated nor deleted, and general guidance must not silently replace explicit project constraints.
+Pi DevFlow supplies common rules and the current role profile at the start of each turn. Run `/reload` after updating the extension to load the new rules. Existing project files and history are neither migrated nor deleted. General guidance must respect explicit project constraints.

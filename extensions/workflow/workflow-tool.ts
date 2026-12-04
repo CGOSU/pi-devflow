@@ -40,7 +40,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
       `Architect 负责规划与决策；为当前决策可使用本地只读白名单（${ARCHITECT_STATIC_READ_ONLY_GUIDANCE}），不得执行、写入或连接 MCP，恢复与停止守卫优先。复用已有调查，独立调查才交 docs-commit，不因切角重复取证。普通任务无需正式取证协议。`,
       '本轮工具调用的工作流与协调身份由运行时绑定，通常只提交业务参数和真实结果，无需手填 workflow/session/attempt/handoff 等身份。兼容显式身份仍严格校验；不能套用最新状态提交旧回合结果。',
       'status默认返回可行动摘要。缺少checkpoint的有效来源ID时按需一次status(detail=full)，从任务记忆正文取observations[].id及revision；已知有效来源和当前revision直接复用，已有ID的原文用status(evidenceIds)定向读取，不重复查询无变化状态。checkpoint按需保存，不是complete、block或交接的新增前置条件。',
-      '用户明确要求准备会话交接时，checkpoint只保存进展，不暂停活动任务。由当前执行角色按需保留进展，再对未完成任务如实block并保留未知结果；不伪造complete，不仅因保存checkpoint自动block。已task-blocked无需为交接retry；reload后先确认原执行职责，职责确认不解除业务暂停。工具与回合结束后由用户执行/pi-init fresh预览并核验其余安全条件，不提前声称可交接。',
+      '用户明确要求准备会话交接时，checkpoint只保存进展，不暂停活动任务。由当前执行角色按需保留进展，再对未完成任务如实block并保留未知结果；不伪造complete，不仅因保存checkpoint自动block。已task-blocked无需为交接retry；reload后先确认原执行职责，职责确认不解除业务暂停。工具与回合结束后由用户执行/devflow fresh预览并核验其余安全条件，不提前声称可交接。',
       `Architect 在 task_workflow 上只允许 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}；实现、验证与结果提交必须由当前执行角色负责。`,
       '每项任务用 task 写清交付物、非目标和单项限制，用 acceptanceCriteria 写明通过条件。共同约束只填顶层 constraints。不要按读取→修改→测试机械拆分。必要事实先调查，远期不确定内容在边界细化。关键疑问阻塞执行时按运行时下一步交 architect 判断，缺少权限时直接 block，不建立正式证据或嵌套协议。',
       'files通常用于定位和预估涉及范围；目标、验收与公共契约不变时，执行者可自主补充必要直接关联的helper、调用方、测试和构建接线，不仅因文件未列出就block、换角或request-replan。明确禁止修改、隔离和权限边界仍是硬约束，不借关联文件扩展业务目标；目标、验收、公共契约或硬边界确需改变时走原重规划与确认流程。',

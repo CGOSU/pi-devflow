@@ -69,7 +69,7 @@ export function formatWorkflowStatusText(view: WorkflowStatusView) {
       ? `当前不能隔离记录：${classification.error.message}`
       : classification.value.kind === 'discardable'
         ? view.sourceEntryId
-          ? `仅在项目受信任且 Agent 空闲时，核对原记录及潜在外部副作用后执行 /pi-init workflow discard-recovery ${view.sourceEntryId} --confirm-unknown-outcome。此操作保留原记录，不代表任务成功或已取消。`
+          ? `仅在项目受信任且 Agent 空闲时，核对原记录及潜在外部副作用后执行 /devflow workflow discard-recovery ${view.sourceEntryId} --confirm-unknown-outcome。此操作保留原记录，不代表任务成功或已取消。`
           : '无法安全定位原 Session entry；当前不能隔离，请检查 Session branch 后重新加载。'
         : classification.value.kind === 'recoverable'
           ? classification.value.message

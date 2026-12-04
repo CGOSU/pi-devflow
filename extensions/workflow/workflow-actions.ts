@@ -88,7 +88,7 @@ export function createWorkflowActions(
   function shouldOrchestrateConfiguredWorkflow(mode: WorkflowMode, taskCount: number, orchestration?: unknown) {
     if (typeof shouldOrchestrateWorkflow !== 'function') {
       throw new Error(
-        '检测到 pi-init 运行时版本不一致：扩展与 src/roles.ts 不是同一版本，缺少 shouldOrchestrateWorkflow。请先执行 pi update --extensions，然后在 Pi 中执行 /reload；本地开发请重启 Pi，并确保使用同一份扩展和 src/roles.ts。',
+        '检测到 pi-devflow 运行时版本不一致：扩展与 src/roles.ts 不是同一版本，缺少 shouldOrchestrateWorkflow。请先执行 pi update --extensions，然后在 Pi 中执行 /reload；本地开发请重启 Pi，并确保使用同一份扩展和 src/roles.ts。',
       )
     }
     return shouldOrchestrateWorkflow({ mode, taskCount, orchestration })
@@ -196,7 +196,7 @@ export function createWorkflowActions(
         if (!deps.taskMemory)
           throw Object.assign(new Error('任务记忆运行时不可用'), { code: 'TASK_MEMORY_UNAVAILABLE' })
         const memory = deps.taskMemory.checkpoint(ctx, identity, params.checkpoint, params.expectedMemoryRevision, params.memoryFiles)
-        return { content: [{ type: 'text', text: '任务记忆已保存；任务仍在执行，未暂停、完成或重新派发。checkpoint不建立可换会话边界；若用户明确要求交接，由当前执行角色对未完成任务如实block并保留未知结果。工具与回合结束后再由用户执行 /pi-init fresh 核验其余安全条件。\n' + taskMemoryText(memory) }], details: { taskMemory: memory, checkpointSaved: true } }
+        return { content: [{ type: 'text', text: '任务记忆已保存；任务仍在执行，未暂停、完成或重新派发。checkpoint不建立可换会话边界；若用户明确要求交接，由当前执行角色对未完成任务如实block并保留未知结果。工具与回合结束后再由用户执行 /devflow fresh 核验其余安全条件。\n' + taskMemoryText(memory) }], details: { taskMemory: memory, checkpointSaved: true } }
       }
       case 'request-replan':
       case 'request-goal': {
@@ -240,7 +240,7 @@ export function createWorkflowActions(
         assertConfiguredTaskRoles(config, plan.tasks, deps.roleRuntime.currentRole('architect', ctx))
         if (config.workflowMode === 'off') {
           throw new Error(
-            'task_workflow 当前策略为 off；请先执行 /pi-init config workflow 选择 on 或 auto，或在 .pi/role-models.json 中将 workflowMode 设为 on/auto',
+            'task_workflow 当前策略为 off；请先执行 /devflow config workflow 选择 on 或 auto，或在 .pi/role-models.json 中将 workflowMode 设为 on/auto',
           )
         }
         if (!shouldOrchestrateConfiguredWorkflow(config.workflowMode, plan.tasks.length, params.orchestration)) {
@@ -262,7 +262,7 @@ export function createWorkflowActions(
         resetDispatchLock(state)
 
         if (next.status === 'paused') {
-          ctx.ui.notify('架构规划已保存，等待用户审阅。审阅后执行 /pi-init workflow resume。', 'info')
+          ctx.ui.notify('架构规划已保存，等待用户审阅。审阅后执行 /devflow workflow resume。', 'info')
         }
         return {
           content: [{ type: 'text', text: `已保存架构规划。\n${deps.report.formatWorkflowState(next)}${next.status === 'paused' ? '\n\n当前按用户要求暂停，审阅后再执行。' : '\n\n将自动切换到第一个任务。'}` }],

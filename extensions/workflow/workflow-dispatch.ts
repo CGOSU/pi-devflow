@@ -96,7 +96,7 @@ export function createWorkflowDispatch(
         return
       if (selection.result.role !== 'architect') {
         ctx.ui.notify(
-          `工作流已暂停等待架构师重规划：当前角色为 ${selection.result.role}，请切换到架构设计后执行 /pi-init workflow resume。`,
+          `工作流已暂停等待架构师重规划：当前角色为 ${selection.result.role}，请切换到架构设计后执行 /devflow workflow resume。`,
           'warning',
         )
         return

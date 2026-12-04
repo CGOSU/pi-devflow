@@ -22,6 +22,7 @@ import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { createWorkflowPauseView, type WorkflowPauseView } from './workflow-pause-view.ts'
 import { workflowGoalProgress } from '../../src/workflow-goals.ts'
 import { nextWorkflowAction } from './workflow-action-policy.ts'
+import { displayTaskPauseReason } from './workflow-pause-labels.ts'
 
 export type WorkflowStatusActivity
   = | 'awaiting-replan'
@@ -207,7 +208,7 @@ export function createWorkflowStatusView(
     pause,
     ...(recovery ? { recovery } : {}),
     ...(workflowState.pauseReason ? { pauseCode: workflowState.pauseReason } : {}),
-    ...(workflowState.taskPauseReason ? { taskPauseReason: workflowState.taskPauseReason } : {}),
+    ...(workflowState.taskPauseReason ? { taskPauseReason: displayTaskPauseReason(workflowState) } : {}),
     ...(workflowState.pendingRevision
       ? {
           pendingRevision: {
