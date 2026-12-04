@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fauxAssistantMessage, fauxProvider, getCurrentSystemMessage } from '@earendil-works/pi-ai'
@@ -7,6 +7,18 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import { projectTaskContext } from '../extensions/project-task-context.ts'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
+
+test('已有项目未识别到 mise 任务时仍加载创建条件，运行钩子不写配置', async () => {
+  await withTempDirectory(async (cwd) => {
+    await writeFile(join(cwd, 'package.json'), '{"scripts":{"test":"node --test"}}')
+    const harness = createExtensionHarness([], { cwd, trusted: true })
+    const sections = {}
+    await emitExtensionEvent(harness, 'before_agent_start', { prompt: '查看项目', systemPromptOptions: { sections } })
+    assert.equal(sections.pi_init_project_tasks, undefined)
+    assert.match(sections.pi_init_policy, /确认.*没有.*mise 配置.*默认.*创建 `mise\.toml`/)
+    await assert.rejects(lstat(join(cwd, 'mise.toml')), { code: 'ENOENT' })
+  })
+})
 
 test('扩展在子目录识别仓库任务，遇到嵌套 Git 项目或撤销信任时清除提示', async () => {
   await withTempDirectory(async (root) => {

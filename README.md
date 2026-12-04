@@ -17,6 +17,8 @@
 
 插件从当前目录向上查到最近的 Git 仓库根目录。没有 Git 仓库时只检查当前目录。它查找常见的共享 [mise 配置](https://mise.jdx.dev/configuration.html) 中的 `tasks` 或 `task_config.includes`，以及非空的[默认任务目录](https://mise.jdx.dev/tasks/task-discovery.html)。只有 `[tools]` 的配置不会触发提示。
 
+无论项目新旧，Pi 在获准修改工程配置时，按[公共 Skill](skills/pi-init-role-routing/SKILL.md#mise-配置)核实配置是否缺失。确认没有 mise 配置或文件任务且有可用命令时，AI 默认在项目根目录创建 `mise.toml`。没有任务提示并不能证明配置缺失。仅启动 Pi、只读咨询或运行初始化脚手架都不会自动写入此文件。
+
 这是静态识别。插件只提示首个匹配位置和其中已声明的常用任务名，不发送脚本或环境变量，不执行 mise，也不自动授予信任。它跳过符号链接、超过 256 KiB 或无法解析的配置，不合并全局、环境专用或本地覆盖配置。具体任务、参数和副作用以项目定义为准。需要时可在确认配置可信后用 `mise tasks` 核对。
 
 ## 安装
