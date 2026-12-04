@@ -4,7 +4,7 @@
 
 ### 更名
 
-- 包名改为 `pi-devflow`。在 Pi 中用 `/devflow` 打开控制中心，需要补齐协作文件时用 `/devflow init`。旧 `/pi-init` 仍可用，现有项目与会话无需迁移。
+- 包名改为 `pi-devflow`。移除旧命令 `/pi-init`，所有子命令改用 `/devflow`。非交互模式需要显式运行 `/devflow init` 才会快速初始化。现有项目配置和历史会话无需迁移。
 
 ### 兼容性
 

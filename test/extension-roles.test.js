@@ -240,7 +240,7 @@ test('角色模型选择器展示全部已注册模型并可暂存跨 Provider �
           ? items[0]
           : undefined,
     })
-    const command = harness.commands.get('pi-init')
+    const command = harness.commands.get('devflow')
     await command.handler('config architect', harness.context)
 
     const selectedItems = harness.selectCalls[0]?.items ?? []
@@ -268,7 +268,7 @@ test('非 TUI 工作流状态继续使用通知文本', async () => {
     { mode: 'rpc' },
   )
   await emitExtensionEvent(harness, 'session_start')
-  await harness.commands.get('pi-init').handler('workflow status', harness.context)
+  await harness.commands.get('devflow').handler('workflow status', harness.context)
 
   assert.equal(harness.customCalls.length, 0)
   assert.equal(harness.notifications.length, 1)

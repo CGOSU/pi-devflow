@@ -96,7 +96,7 @@ test('Auto 启动提示支持空角色映射，重新加载空配置时清除旧
   })
 })
 
-test('/pi-init save 在命令面板中反馈保存成功与信任校验失败', async () => {
+test('/devflow save 在命令面板中反馈保存成功与信任校验失败', async () => {
   await withTempDirectory(async (directory) => {
     await mkdir(path.join(directory, '.pi'), { recursive: true })
     await writeFile(path.join(directory, '.pi', 'role-models.json'), JSON.stringify({
@@ -107,14 +107,14 @@ test('/pi-init save 在命令面板中反馈保存成功与信任校验失败', 
     }))
 
     const trustedHarness = createExtensionHarness([], { cwd: directory, trusted: true })
-    await trustedHarness.commands.get('pi-init').handler('save', trustedHarness.context)
+    await trustedHarness.commands.get('devflow').handler('save', trustedHarness.context)
     assert.deepEqual(trustedHarness.notifications.at(-1), {
       message: '角色配置已保存。',
       level: 'info',
     })
 
     const untrustedHarness = createExtensionHarness([], { cwd: directory, trusted: false })
-    await untrustedHarness.commands.get('pi-init').handler('save', untrustedHarness.context)
+    await untrustedHarness.commands.get('devflow').handler('save', untrustedHarness.context)
     assert.deepEqual(untrustedHarness.notifications.at(-1), {
       message: '保存角色配置仅允许在受信任项目中运行；请先信任当前项目',
       level: 'error',
@@ -143,7 +143,7 @@ test('自动角色切换不会把目标模型写回旧角色', async () => {
       emitModelSelectOnSetModel: true,
     })
     await emitExtensionEvent(harness, 'session_start')
-    await harness.commands.get('pi-init').handler('role architect', harness.context)
+    await harness.commands.get('devflow').handler('role architect', harness.context)
     assert.deepEqual(harness.context.model, architect)
 
     const persisted = JSON.parse(await readFile(path.join(directory, '.pi', 'role-models.json'), 'utf8'))

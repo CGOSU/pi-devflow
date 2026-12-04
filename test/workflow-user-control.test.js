@@ -232,7 +232,7 @@ test('活动任务停止后进入未知结果保护，继续输入不授权重�
 })
 const lastWorkflow = h => h.branch.findLast(entry => entry.customType === 'pi-init-workflow').data
 const lastStop = h => h.branch.findLast(entry => entry.customType === 'pi-init-user-control').data
-const command = (h, args) => h.commands.get('pi-init').handler(args, h.context)
+const command = (h, args) => h.commands.get('devflow').handler(args, h.context)
 const messages = h => [h.sentMessages.length, h.sentUserMessages.length]
 
 for (const source of ['command', 'panel']) {
@@ -509,7 +509,7 @@ test('架构审阅无当前任务时，交替撞同一门禁只结束本轮，�
       assert.deepEqual(latest(), before)
       assert.equal(h.sentMessages.length, 0)
 
-      await h.commands.get('pi-init').handler('workflow resume', h.context)
+      await h.commands.get('devflow').handler('workflow resume', h.context)
       assert.equal(latest().status, 'running')
       assert.equal(latest().currentTaskId, 'first')
       assert.equal(h.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 1)
@@ -559,7 +559,7 @@ test('待审计划重复读取同一原生结果只结束本轮，仍待用户�
       await emitExtensionEvent(h, 'agent_settled')
       assert.deepEqual(latest(), before)
 
-      await h.commands.get('pi-init').handler('workflow resume', h.context)
+      await h.commands.get('devflow').handler('workflow resume', h.context)
       assert.equal(latest().status, 'running')
       assert.equal(latest().currentTaskId, 'first')
       assert.equal(h.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 1)

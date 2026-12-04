@@ -189,7 +189,7 @@ test('真实控制中心导航到同一诊断入口，按选择范围导出且�
     for (let i = 0; i < moves; i++) component.handleInput('\u001b[B')
     component.handleInput('\r')
   }, input: () => destination })
-  await harness.commands.get('pi-init').handler('', harness.context)
+  await harness.commands.get('devflow').handler('', harness.context)
   const exported = JSON.parse(await fs.readFile(destination, 'utf8'))
   assert.equal(exported.scope, 'project')
   assert.equal(exported.records[0].count, 7)

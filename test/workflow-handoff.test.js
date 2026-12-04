@@ -260,7 +260,7 @@ test('恢复已排队/已启动的任务转为未知结果，旧回调被隔离�
       { code: 'WORKFLOW_ACTION_IDENTITY_STALE' },
     )
 
-    const command = harness.commands.get('pi-init')
+    const command = harness.commands.get('devflow')
     await command.handler('workflow retry first', harness.context)
     assert.equal(harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 1)
     assert.equal(harness.notifications.some(({ message }) => message.includes('核对外部副作用')), true)
@@ -307,7 +307,7 @@ test('排队状态持久化失败时按未知结果暂停，不能以普通 bloc
 
     await emitExtensionEvent(harness, 'agent_settled')
     assert.equal(harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 1)
-    await harness.commands.get('pi-init').handler('workflow retry first', harness.context)
+    await harness.commands.get('devflow').handler('workflow retry first', harness.context)
     assert.equal(harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 1)
     assert.equal(harness.notifications.some(({ message }) => message.includes('执行结果未知')), true)
   })
@@ -367,11 +367,11 @@ test('旧工作流中的 architect 执行任务只报告错误，不改写或派
     assert.equal(harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-task').length, 0)
 
     const branchLength = harness.branch.length
-    await harness.commands.get('pi-init').handler('workflow discard-recovery unrelated-entry --confirm-unknown-outcome', harness.context)
+    await harness.commands.get('devflow').handler('workflow discard-recovery unrelated-entry --confirm-unknown-outcome', harness.context)
     assert.equal(harness.branch.length, branchLength)
     assert.match(harness.notifications.at(-1).message, /可恢复状态/)
 
-    await harness.commands.get('pi-init').handler('workflow cancel', harness.context)
+    await harness.commands.get('devflow').handler('workflow cancel', harness.context)
     assert.equal(JSON.stringify(harness.branch[0].data), original)
     assert.equal(harness.branch.at(-1).data.status, 'cancelled')
   })
@@ -512,7 +512,7 @@ test('结果未知恢复不接受模型自签确认，用户重试命令仍可�
       await assert.rejects(tool.execute('self-authorized', validated, undefined, undefined, harness.context), /模型布尔值不构成用户授权/)
       assert.equal(harness.branch.findLast(entry => entry.customType === 'pi-init-workflow').data.tasks[0].outcomeUnknown, true)
     }
-    await harness.commands.get('pi-init').handler('workflow retry first --confirm-unknown-outcome', harness.context)
+    await harness.commands.get('devflow').handler('workflow retry first --confirm-unknown-outcome', harness.context)
     const retried = harness.branch.findLast(entry => entry.customType === 'pi-init-workflow').data
     assert.equal(retried.status, 'running')
     assert.equal(retried.tasks[0].outcomeUnknown, undefined)

@@ -4,6 +4,7 @@ import { roleLabel, isValidRoleId } from '../../src/roles.ts'
 import type { ActiveRole, RuntimeStateView } from '../runtime-state.ts'
 
 import { nextWorkflowAction, type WorkflowNextAction } from '../workflow/workflow-action-policy.ts'
+import { displayTaskPauseReason } from '../workflow/workflow-pause-labels.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -52,7 +53,7 @@ function workflowSummary(state: RuntimeStateView) {
     return '无活动工作流'
   const task = workflow.currentTaskId ? getWorkflowTask(workflow, workflow.currentTaskId) : undefined
   const taskSummary = task ? `${task.id}（${task.role}/${task.status}）` : '等待任务'
-  const pause = workflow.status === 'paused' ? `，暂停原因：${workflow.pauseReason ?? '未记录'}${workflow.taskPauseReason ? `（${workflow.taskPauseReason}）` : ''}。暂停不是当前任务执行授权，不沿用旧 attempt/handoff` : ''
+  const pause = workflow.status === 'paused' ? `，暂停原因：${workflow.pauseReason ?? '未记录'}${workflow.taskPauseReason ? `（${displayTaskPauseReason(workflow)}）` : ''}。暂停不是当前任务执行授权，不沿用旧 attempt/handoff` : ''
   return `未结束工作流：${workflow.executor}/${workflow.status}，当前任务：${taskSummary}${pause}`
 }
 

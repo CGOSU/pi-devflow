@@ -165,14 +165,14 @@ test('真实命令故障保持原失败提示，自动和详细模式都接入�
       ${mode === 'blocked' ? `await writeFile(${JSON.stringify(agent)}, 'blocked');` : ''}
       const h=createExtensionHarness([], {trusted:true}); h.context.cwd=${JSON.stringify(join(root, 'project'))};
       h.context.ui.confirm=h.context.ui.select=h.context.ui.custom=async()=>{throw new Error('original-command-failure')};
-      await h.commands.get('pi-init').handler('',h.context);
+      await h.commands.get('devflow').handler('init',h.context);
       if(!h.notifications.some(n=>JSON.stringify(n).includes('original-command-failure'))) throw new Error('failure changed: '+JSON.stringify(h.notifications));
       await emitExtensionEvent(h,'session_shutdown');
       ${mode === 'blocked'
         ? `if(!h.notifications.some(n=>JSON.stringify(n).includes('全局本地诊断写入失败'))) throw new Error('missing diagnostic failure');`
         : `const rows=(await readFile(${JSON.stringify(join(agent, 'diagnostics', 'pi-init', 'runtime.jsonl'))},'utf8')).trim().split('\\n').map(JSON.parse);
       if(!rows.some(r=>r.event==='pi-init.command_failed')) throw new Error('missing command failure');`}
-      await h.commands.get('pi-init').handler('save',h.context);
+      await h.commands.get('devflow').handler('save',h.context);
       if(h.notifications.at(-1)?.level!=='info') throw new Error('successful command changed');`
     await new Promise((res, rej) => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', source], { cwd: resolve('.'), env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_INIT_HANDOFF_LOG: mode }, stdio: ['ignore', 'pipe', 'pipe'] })

@@ -37,7 +37,8 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
 
   const actions = ['init', 'advanced', 'config', 'save', 'role', 'workflow', 'fresh', 'diagnostics']
   const usage = `用法：/devflow [${actions.join('|')}] [参数]`
-  const command: Parameters<ExtensionAPI['registerCommand']>[1] = {
+  pi.registerCommand('devflow', {
+    description: '打开 Pi DevFlow 控制中心，管理角色、模型和任务工作流，按需初始化项目',
     getArgumentCompletions: (prefix) => {
       const tokens = prefix.trim().split(/\s+/).filter(Boolean)
       if (tokens.length <= 1 && !prefix.endsWith(' ')) {
@@ -61,7 +62,12 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
       const action = tokens.shift()
       try {
         if (!action) {
-          await (await loadControlCenter()).showControlCenter(ctx)
+          if (ctx.mode === 'tui')
+            await (await loadControlCenter()).showControlCenter(ctx)
+          else if (ctx.mode === 'print' || ctx.mode === 'json')
+            process.stderr.write(`${usage}\n`)
+          else
+            ctx.ui.notify(usage, 'info')
           return
         }
         if (action === 'fresh') {
@@ -126,20 +132,5 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
         ctx.ui.notify(textOf(error), 'error')
       }
     },
-  }
-  pi.registerCommand('devflow', {
-    ...command,
-    description: '打开 Pi DevFlow 控制中心，管理角色、模型和任务工作流，按需初始化项目',
-    handler: async (args, ctx) => {
-      if (!args.trim() && ctx.mode !== 'tui') {
-        if (ctx.mode === 'print' || ctx.mode === 'json')
-          process.stderr.write(`${usage}\n`)
-        else
-          ctx.ui.notify(usage, 'info')
-        return
-      }
-      await command.handler(args, ctx)
-    },
   })
-  pi.registerCommand('pi-init', { ...command, description: '/devflow 的兼容入口，非 TUI 模式下无参数时快速初始化项目' })
 }

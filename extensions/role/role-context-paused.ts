@@ -4,6 +4,7 @@ import type { ContextEventResult, ExtensionContext } from '@earendil-works/pi-co
 import { isDeepStrictEqual } from 'node:util'
 import { hydrateWorkflowState, workflowActionIdentity } from '../../src/workflow.ts'
 import { latestWorkflowRecoverySource } from '../workflow/workflow-recovery-source.ts'
+import { displayTaskPauseReason } from '../workflow/workflow-pause-labels.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { type ContextMessage, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE, carriesUserConstraints, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, toolCallIds, hasCompleteToolPairs, diagnosticMessage } from './role-context-protocol.ts'
 
@@ -141,7 +142,7 @@ export function pausedContextView(
       ...identity,
       status: workflow.status,
       pauseReason: workflow.pauseReason,
-      taskPauseReason: workflow.taskPauseReason,
+      taskPauseReason: displayTaskPauseReason(workflow),
       plan: workflow.plan,
       pendingRevision: workflow.pendingRevision,
       tasks: workflow.tasks.map(task => ({

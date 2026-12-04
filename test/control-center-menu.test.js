@@ -176,7 +176,7 @@ test('搜索与推理强度菜单保存的模型配置均已持久化', async ()
       },
     })
 
-    await harness.commands.get('pi-init').handler('config architect', harness.context)
+    await harness.commands.get('devflow').handler('config architect', harness.context)
 
     assert.equal(interactionError, undefined, String(interactionError))
     const persisted = JSON.parse(await readFile(path.join(directory, '.pi', 'role-models.json'), 'utf8'))
@@ -266,7 +266,7 @@ test('上一级菜单按 Ctrl+S 后覆盖此前的未保存提示', async () => 
       },
     })
 
-    await harness.commands.get('pi-init').handler('', harness.context)
+    await harness.commands.get('devflow').handler('', harness.context)
 
     const persisted = JSON.parse(await readFile(path.join(directory, '.pi', 'role-models.json'), 'utf8'))
     assert.equal(persisted.roleModels.architect.model, model.id)
@@ -302,7 +302,7 @@ test('选择已持久化的角色模型不会误报尚未保存', async () => {
       },
     })
 
-    await harness.commands.get('pi-init').handler('config architect', harness.context)
+    await harness.commands.get('devflow').handler('config architect', harness.context)
 
     assert.equal(harness.notifications.some(({ message }) => message.includes('尚未保存')), false)
   })
@@ -436,7 +436,7 @@ test('配置 Auto 固定模型后立即应用到当前会话，即使宿主尚�
         for (const key of keys[step++] ?? ['\u001b']) call.component.handleInput(key)
       },
     })
-    await harness.commands.get('pi-init').handler('config', harness.context)
+    await harness.commands.get('devflow').handler('config', harness.context)
     assert.deepEqual(harness.context.model, fixed)
     assert.equal(harness.getThinkingLevel(), 'medium')
   })

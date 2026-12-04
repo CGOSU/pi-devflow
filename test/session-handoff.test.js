@@ -223,7 +223,7 @@ test('confirmed fresh session imports only remaining execution, preserves histor
       replacements++
       return replaceSession(h, options)
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(replacements, 1, JSON.stringify(h.notifications))
     const target = h.target
     assert.ok(target)
@@ -252,7 +252,7 @@ test('cross-session historical evidence keeps the end of long tool output', asyn
   await withTempDirectory(async (cwd) => {
     const h = await fixture(cwd, { evidence: true, evidenceText: 'head ' + 'x'.repeat(6000) + ' TAIL-FAILURE-LINE' })
     h.context.newSession = options => replaceSession(h, options)
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const target = h.target
     assert.ok(target, JSON.stringify(h.notifications))
     const status = await target.tools.find(t => t.name === 'task_workflow').execute('history', { action: 'status', evidenceIds: h.evidenceIds }, undefined, undefined, target.context)
@@ -276,7 +276,7 @@ test('workflow handoff preview is a readable bounded summary, not the raw packet
       return false
     }
     h.context.newSession = () => assert.fail('a declined preview must not replace the session')
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.ok(preview, JSON.stringify(h.notifications))
     assert.doesNotMatch(preview, /^\s*[{[]/)
     assert.match(preview, /目标：安全换会话/)
@@ -295,9 +295,9 @@ test('cancelled native switch leaves source offer resumable without creating ano
   await withTempDirectory(async (cwd) => {
     const h = await fixture(cwd)
     h.context.newSession = options => replaceSession(h, options, { cancel: true })
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     assert.equal(latest(h).pauseReason, 'session-handoff-review')
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(latest(h).currentTaskId, 'second')
     assert.equal(h.target, undefined)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -313,17 +313,17 @@ test('uncertain replacement freezes the old owner and repeated fresh cannot crea
       calls++
       throw new Error('unknown switch outcome')
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     let asked = 0
     h.context.ui.confirm = async () => {
       asked++
       return false
     } // decline the abandon offer
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     assert.equal(asked, 1)
     assert.equal(calls, 1)
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     await assert.rejects(h.tools.find(t => t.name === 'task_workflow').execute('old-plan', { action: 'plan', summary: '旧会话重排', tasks: [] }, undefined, undefined, h.context), error => error.code === 'WORKFLOW_SESSION_TRANSFERRED')
     await emitExtensionEvent(h, 'session_shutdown')
@@ -342,19 +342,19 @@ test('a transfer that never reached a target can be abandoned after confirmation
       calls++
       throw new Error('failed before setup')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     let asked = 0
     h.context.ui.confirm = async () => {
       asked++
       return true
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 1)
     assert.equal(calls, 1, 'abandoning must not create a session')
     assert.equal(latestOutgoing(h).phase, 'cancelled')
     assert.equal(latest(h).pauseReason, 'session-handoff-review')
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(latest(h).status, 'running', JSON.stringify(h.notifications))
     assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 2)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -367,11 +367,11 @@ test('an abandoned transfer can be retried with a fresh session', async () => {
     h.context.newSession = async () => {
       throw new Error('failed before setup')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
-    await h.commands.get('pi-init').handler('fresh', h.context) // confirm defaults to true
+    await h.commands.get('devflow').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context) // confirm defaults to true
     assert.equal(latest(h).pauseReason, 'session-handoff-review')
     h.context.newSession = options => replaceSession(h, options)
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.ok(h.target, JSON.stringify(h.notifications))
     assert.equal(latest(h.target).workflowId, latest(h).workflowId)
     assert.equal(latest(h.target).pauseReason, undefined)
@@ -383,7 +383,7 @@ test('abandoning is refused while a session that received the transfer exists', 
   await withTempDirectory(async (cwd) => {
     const h = await fixture(cwd)
     h.context.newSession = options => replaceSession(h, options, { skipActivate: true })
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     await emitExtensionEvent(h, 'session_start') // the source session is reopened
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     let asked = 0
@@ -391,7 +391,7 @@ test('abandoning is refused while a session that received the transfer exists', 
       asked++
       return true
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 0)
     assert.ok(h.notifications.some(n => n.message.includes(h.target.manager.getSessionFile())), JSON.stringify(h.notifications))
     assert.equal(latestOutgoing(h).phase, 'prepared')
@@ -404,14 +404,14 @@ test('an unactivated target that was missed by the search cannot activate after 
   await withTempDirectory(async (cwd) => {
     const h = await fixture(cwd)
     h.context.newSession = options => replaceSession(h, options, { skipActivate: true })
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const target = h.target
     await mkdir(path.join(cwd, 'elsewhere'))
     await rename(target.manager.getSessionFile(), path.join(cwd, 'elsewhere', path.basename(target.manager.getSessionFile())))
     await emitExtensionEvent(h, 'session_start')
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(latestOutgoing(h).phase, 'cancelled')
-    await target.commands.get('pi-init').handler('fresh', target.context)
+    await target.commands.get('devflow').handler('fresh', target.context)
     assert.equal(latest(target).pauseReason, 'session-handoff-imported')
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 0)
     assert.ok(target.notifications.some(n => n.message.includes('交接未确认')), JSON.stringify(target.notifications))
@@ -426,7 +426,7 @@ test('a recorded abandon whose workflow restore failed completes on the next fre
     h.context.newSession = async () => {
       throw new Error('failed before setup')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const append = h.manager.appendCustomEntry.bind(h.manager)
     let fail = true
     h.manager.appendCustomEntry = (type, data) => {
@@ -441,10 +441,10 @@ test('a recorded abandon whose workflow restore failed completes on the next fre
       asked++
       return true
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(latestOutgoing(h).phase, 'cancelled')
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 1)
     assert.equal(latest(h).pauseReason, 'session-handoff-review')
     await emitExtensionEvent(h, 'session_shutdown')
@@ -478,7 +478,7 @@ test('active tools, unknown outcomes, pending messages, lost trust and missing s
         calls++
         return { cancelled: false }
       }
-      await h.commands.get('pi-init').handler('workflow fresh', h.context)
+      await h.commands.get('devflow').handler('workflow fresh', h.context)
       assert.equal(calls, 0)
       assert.equal(latest(h).pauseReason, undefined)
       assert.match(h.notifications.at(-1).message, reason)
@@ -494,7 +494,7 @@ test('large workflows transfer through a bounded manifest without truncating con
     const before = structuredClone(latest(h))
     assert.ok(Buffer.byteLength(JSON.stringify(before)) >= 259576)
     h.context.newSession = options => replaceSession(h, options)
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     const target = h.target
     assert.ok(target, JSON.stringify(h.notifications))
     assert.deepEqual(latest(target).plan, before.plan)
@@ -521,7 +521,7 @@ test('a settled known block can transfer without resuming or losing the original
     await emitExtensionEvent(h, 'agent_end')
     const before = structuredClone(latest(h))
     h.context.newSession = options => replaceSession(h, options, { cancel })
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const owner = cancel ? h : h.target
     assert.ok(owner, JSON.stringify(h.notifications))
     assert.equal(latest(owner).status, 'paused')
@@ -535,7 +535,7 @@ test('a settled known block can transfer without resuming or losing the original
         replacements++
         return { cancelled: true }
       }
-      await owner.commands.get('pi-init').handler('fresh', owner.context)
+      await owner.commands.get('devflow').handler('fresh', owner.context)
       assert.equal(replacements, 0)
       assert.equal(latest(owner).tasks[1].status, 'blocked')
     }
@@ -557,7 +557,7 @@ test('handoff preparation distinguishes an active checkpoint from a blocked work
     await workflow.execute('save-progress', { action: 'checkpoint', ...workflowMessageIdentity(h), expectedMemoryRevision: 0, checkpoint }, undefined, undefined, h.context)
     await emitExtensionEvent(h, 'agent_end')
     h.context.newSession = options => replaceSession(h, options)
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(h.target, undefined)
     assert.match(h.notifications.at(-1).message, /ACTIVE_TASK.*checkpoint.*block/)
     assert.equal(latest(h).tasks[1].status, 'in_progress')
@@ -567,14 +567,14 @@ test('handoff preparation distinguishes an active checkpoint from a blocked work
     await emitExtensionEvent(h, 'agent_end')
     await emitExtensionEvent(h, 'session_start', { reason: 'reload' })
     const blocked = structuredClone(latest(h))
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(h.target, undefined)
     assert.match(h.notifications.at(-1).message, /ROLE_RECOVERY_PENDING.*switch_role.*不.*retry/)
     assert.deepEqual(latest(h), blocked, 'a rejected handoff must preserve the business pause')
 
     const dispatched = h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length
     await h.tools.find(t => t.name === 'switch_role').execute('confirm-role', { role: 'developer-test' }, undefined, undefined, h.context)
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.ok(h.target, JSON.stringify(h.notifications))
     assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, dispatched)
     assert.equal(latest(h.target).pauseReason, 'task-blocked')
@@ -601,7 +601,7 @@ test('large handoffs deliver unfinished checkpoints or an exact retrievable sour
     await h.tools.find(t => t.name === 'task_workflow').execute('handoff-block', { action: 'block', ...workflowMessageIdentity(h), reason: '用户要求在已保存进度处交接' }, undefined, undefined, h.context)
     await emitExtensionEvent(h, 'agent_end')
     h.context.newSession = options => replaceSession(h, options)
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const target = h.target
     assert.ok(target, JSON.stringify(h.notifications))
     const seed = target.branch.find(e => e.type === 'message' && e.message.role === 'user').message.content
@@ -630,12 +630,12 @@ test('large handoffs deliver unfinished checkpoints or an exact retrievable sour
     }
     // A later explicitly resumed attempt can be blocked again without losing old progress.
     await target.tools.find(t => t.name === 'switch_role').execute('confirm', { role: 'developer-test' }, undefined, undefined, target.context)
-    await target.commands.get('pi-init').handler('workflow retry second', target.context)
+    await target.commands.get('devflow').handler('workflow retry second', target.context)
     await emitExtensionEvent(target, 'agent_start')
     await target.tools.find(t => t.name === 'task_workflow').execute('block-again', { action: 'block', ...workflowMessageIdentity(target), reason: '新的交接暂停' }, undefined, undefined, target.context)
     await emitExtensionEvent(target, 'agent_end')
     target.context.newSession = options => replaceSession(target, options)
-    await target.commands.get('pi-init').handler('fresh', target.context)
+    await target.commands.get('devflow').handler('fresh', target.context)
     assert.ok(target.target, JSON.stringify(target.notifications))
     const second = target.target.branch.find(e => e.customType === 'pi-init-session-handoff' && e.data.kind === 'incoming').data
     assert.deepEqual(resolveHandoffSnapshot(second.packet, target.manager.getEntries()).context.checkpoints[0].checkpoint, checkpoint)
@@ -652,7 +652,7 @@ test('blocked fresh accepts a complete read-only codemode failure but keeps inco
     await h.tools.find(t => t.name === 'task_workflow').execute('handoff-block', { action: 'block', ...workflowMessageIdentity(h), reason: '用户要求停在这里交接' }, undefined, undefined, h.context)
     await emitExtensionEvent(h, 'agent_end')
     h.context.newSession = args => replaceSession(h, args)
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const safe = !Object.keys(options).length
     assert.equal(Boolean(h.target), safe, JSON.stringify(h.notifications))
     assert.equal(latest(h.target ?? h).tasks[1].status, 'blocked')
@@ -685,7 +685,7 @@ test('missing, tampered and duplicate large snapshots prevent activation and nev
     const h = await fixture(cwd)
     enlargeWorkflow(h)
     h.context.newSession = options => replaceSession(h, options, { skipActivate: true })
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     const target = h.target
     assert.ok(target)
     const sourceFile = h.manager.getSessionFile()
@@ -705,13 +705,13 @@ test('missing, tampered and duplicate large snapshots prevent activation and nev
       replacements++
       return { cancelled: false }
     }
-    await target.commands.get('pi-init').handler('fresh', target.context)
+    await target.commands.get('devflow').handler('fresh', target.context)
     assert.equal(replacements, 0)
     assert.equal(latest(target).pauseReason, 'session-handoff-imported')
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 0)
     await writeFile(sourceFile, original)
-    await target.commands.get('pi-init').handler('fresh', target.context)
+    await target.commands.get('devflow').handler('fresh', target.context)
     assert.equal(replacements, 0)
     assert.equal(latest(target).currentTaskId, 'second')
     await emitExtensionEvent(target, 'session_shutdown')
@@ -730,7 +730,7 @@ test('a failed large snapshot write never creates a target or changes the source
       return append(type, data)
     }
     h.context.newSession = () => assert.fail('snapshot was not saved')
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.deepEqual(latest(h), before)
     assert.equal(h.manager.getEntries().some(e => e.customType === 'pi-init-session-handoff' && e.data.kind === 'outgoing'), false)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -741,18 +741,18 @@ test('target activation is idempotent and can be explicitly retried without anot
   await withTempDirectory(async (cwd) => {
     const h = await fixture(cwd)
     h.context.newSession = options => replaceSession(h, options, { skipActivate: true })
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     const target = h.target
     let replacements = 0
     target.context.newSession = async () => {
       replacements++
       return { cancelled: false }
     }
-    await target.commands.get('pi-init').handler('workflow fresh', target.context)
+    await target.commands.get('devflow').handler('workflow fresh', target.context)
     assert.equal(latest(target).currentTaskId, 'second')
     const record = target.branch.find(e => e.customType === 'pi-init-session-handoff' && e.data.kind === 'incoming').data
     await emitExtensionEvent(target, 'message_end', { message: { role: 'custom', customType: 'pi-init-session-handoff-activate', content: '', details: { id: record.id, hash: record.packetHash } } })
-    await target.commands.get('pi-init').handler('workflow fresh', target.context)
+    await target.commands.get('devflow').handler('workflow fresh', target.context)
     assert.equal(replacements, 0)
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
     await emitExtensionEvent(target, 'session_shutdown')
@@ -763,14 +763,14 @@ test('corrupted incoming packets never activate or create another owner', async 
   await withTempDirectory(async (cwd) => {
     const h = await fixture(cwd)
     h.context.newSession = options => replaceSession(h, options, { corruptPacket: true })
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     const target = h.target
     let replacements = 0
     target.context.newSession = async () => {
       replacements++
       return { cancelled: false }
     }
-    await target.commands.get('pi-init').handler('workflow fresh', target.context)
+    await target.commands.get('devflow').handler('workflow fresh', target.context)
     assert.equal(replacements, 0)
     assert.equal(latest(target).pauseReason, 'session-handoff-imported')
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 0)
@@ -784,11 +784,11 @@ test('a partial target write is recoverable in that target without recreating a 
     const h = await fixture(cwd)
     enlargeWorkflow(h)
     h.context.newSession = options => replaceSession(h, options, { failWorkflowWrite: true })
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     const target = h.target
     assert.ok(target)
     assert.equal(target.branch.some(e => e.customType === 'pi-init-workflow'), false)
-    await target.commands.get('pi-init').handler('workflow fresh', target.context)
+    await target.commands.get('devflow').handler('workflow fresh', target.context)
     assert.equal(latest(target).currentTaskId, 'second')
     assert.equal(latest(target).tasks[0].status, 'completed')
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
@@ -803,11 +803,11 @@ test('an old source branch remains locked by the session-wide transfer intent', 
     h.context.newSession = async () => {
       throw new Error('switch outcome unknown')
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     h.branch.splice(0, h.branch.length, { type: 'custom', id: 'older-branch', customType: 'pi-init-workflow', data: previous })
     await emitExtensionEvent(h, 'session_tree', { oldLeafId: 'current', newLeafId: 'older-branch' })
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -820,7 +820,7 @@ test('a damaged latest workflow intent cannot revive an older intent or unlock a
     h.context.newSession = async () => {
       throw new Error('switch outcome unknown')
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     h.manager.appendCustomEntry('pi-init-session-handoff', {
       ...latestOutgoing(h),
       phase: 'cancelled',
@@ -836,14 +836,14 @@ test('a damaged latest workflow intent cannot revive an older intent or unlock a
       replacements++
       return { cancelled: false }
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
 
     // The oldest branch has no workflow state at all, but the source is still frozen.
     h.branch.splice(1)
     await emitExtensionEvent(h, 'session_tree', { newLeafId: h.branch[0].id })
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(confirmations, 0)
     assert.equal(replacements, 0)
     assert.match(h.notifications.at(-1).message, /冻结记录损坏/)
@@ -874,8 +874,8 @@ test('source preparation failure never creates a target and does not unlock unce
       calls++
       return { cancelled: false }
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(calls, 0)
     assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -893,7 +893,7 @@ test('source file identity is verified before freezing or replacing anything', a
       calls++
       return { cancelled: false }
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     assert.equal(calls, 0)
     assert.equal(latest(h).pauseReason, undefined)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -905,7 +905,7 @@ test('successive handoffs keep the original declared evidence read-only without 
     const original = await fixture(cwd, { evidence: true, threeTasks: true })
     enlargeWorkflow(original)
     original.context.newSession = options => replaceSession(original, options)
-    await original.commands.get('pi-init').handler('workflow fresh', original.context)
+    await original.commands.get('devflow').handler('workflow fresh', original.context)
     const middle = original.target
     middle.context.getContextUsage = () => ({ tokens: 90000, contextWindow: 100000, percent: 90 })
     await emitExtensionEvent(middle, 'agent_start')
@@ -913,7 +913,7 @@ test('successive handoffs keep the original declared evidence read-only without 
     await emitExtensionEvent(middle, 'agent_end')
     assert.equal(latest(middle).pauseReason, undefined)
     middle.context.newSession = options => replaceSession(middle, options)
-    await middle.commands.get('pi-init').handler('workflow fresh', middle.context)
+    await middle.commands.get('devflow').handler('workflow fresh', middle.context)
     const target = middle.target
     assert.equal(latest(target).currentTaskId, 'third')
     const status = await target.tools.find(t => t.name === 'task_workflow').execute('history', { action: 'status', evidenceIds: original.evidenceIds }, undefined, undefined, target.context)
@@ -937,7 +937,7 @@ test('missing or empty source archives are never created or rewritten by preflig
       calls++
       return { cancelled: false }
     }
-    await h.commands.get('pi-init').handler('workflow fresh', h.context)
+    await h.commands.get('devflow').handler('workflow fresh', h.context)
     assert.equal(calls, 0)
     assert.equal(await readFile(empty, 'utf8'), '')
     assert.equal(latest(h).pauseReason, undefined)
@@ -958,7 +958,7 @@ test('workflow preview cancellation or changing source state cannot freeze or re
     h.context.newSession = () => {
       throw new Error('must not replace changed source')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(latest(h).pauseReason, undefined)
     assert.equal(h.manager.getEntries().some(e => e.customType === 'pi-init-session-handoff'), false)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -1004,7 +1004,7 @@ test('incomplete directory scan (>500 files) keeps frozen workflow source locked
     h.context.newSession = async () => {
       throw new Error('uncertain switch outcome')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
 
     const dir = path.dirname(h.manager.getSessionFile())
@@ -1015,13 +1015,13 @@ test('incomplete directory scan (>500 files) keeps frozen workflow source locked
       asked++
       return true
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 0)
     assert.equal(latestOutgoing(h).phase, 'prepared')
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     assert.match(h.notifications.at(-1).message, /超过 500 个文件.*来源保持冻结/)
 
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
     await emitExtensionEvent(h, 'session_shutdown')
@@ -1036,7 +1036,7 @@ test('target appearing or activating during abandon confirmation blocks abandon 
       savedOptions = options
       throw new Error('uncertain after intent')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
 
     let target
@@ -1046,12 +1046,12 @@ test('target appearing or activating during abandon confirmation blocks abandon 
       target = await createIndependentTarget(cwd, h, savedOptions, { activate })
       return true
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 1)
     assert.ok(target)
     assert.equal(latestOutgoing(h).phase, 'prepared')
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
-    await h.commands.get('pi-init').handler('workflow resume', h.context)
+    await h.commands.get('devflow').handler('workflow resume', h.context)
     assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
 
     if (activate) {
@@ -1060,7 +1060,7 @@ test('target appearing or activating during abandon confirmation blocks abandon 
     }
     else {
       assert.equal(latest(target).pauseReason, 'session-handoff-imported')
-      await target.commands.get('pi-init').handler('fresh', target.context)
+      await target.commands.get('devflow').handler('fresh', target.context)
       assert.equal(latest(target).currentTaskId, 'second')
       assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
     }
@@ -1077,7 +1077,7 @@ test('concurrent target activation and source abandon are strictly mutually excl
       savedOptions = options
       throw new Error('uncertain outcome')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
 
     const hiddenDir = path.join(cwd, 'elsewhere')
     await mkdir(hiddenDir)
@@ -1088,7 +1088,7 @@ test('concurrent target activation and source abandon are strictly mutually excl
       await gate.promise
       return true
     }
-    const abandonPromise = h.commands.get('pi-init').handler('fresh', h.context)
+    const abandonPromise = h.commands.get('devflow').handler('fresh', h.context)
     await new Promise(resolve => setTimeout(resolve, 10))
     gate.resolve()
     const activatePromise = savedOptions.withSession(target.context)
@@ -1104,7 +1104,7 @@ test('concurrent target activation and source abandon are strictly mutually excl
     }))
     if (sourceCancelled) {
       assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 0)
-      await h.commands.get('pi-init').handler('workflow resume', h.context)
+      await h.commands.get('devflow').handler('workflow resume', h.context)
       assert.equal(h.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 2)
     }
     else {
@@ -1125,7 +1125,7 @@ test('committed atomic abandon completes source entry on retry without re-confir
       savedOptions = options
       throw new Error('uncertain before target')
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
 
     const hiddenDir = path.join(cwd, 'elsewhere')
     await mkdir(hiddenDir)
@@ -1146,17 +1146,17 @@ test('committed atomic abandon completes source entry on retry without re-confir
       asked++
       return true
     }
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 1)
     assert.equal(latestOutgoing(h).phase, 'prepared')
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
 
-    await h.commands.get('pi-init').handler('fresh', h.context)
+    await h.commands.get('devflow').handler('fresh', h.context)
     assert.equal(asked, 1)
     assert.equal(latestOutgoing(h).phase, 'cancelled')
     assert.equal(latest(h).pauseReason, 'session-handoff-review')
 
-    await target.commands.get('pi-init').handler('fresh', target.context)
+    await target.commands.get('devflow').handler('fresh', target.context)
     assert.equal(latest(target).pauseReason, 'session-handoff-imported')
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 0)
     await emitExtensionEvent(h, 'session_shutdown')

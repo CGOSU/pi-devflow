@@ -205,7 +205,7 @@ test('模式命令已退役且不能被旧命令重新启用，项目加载不�
     const { path, original } = await writeConfig(cwd, { schemaVersion: 3, roleModels })
     const harness = createExtensionHarness([], { cwd, trusted: true, model: mappedModel, availableModels: [mappedModel] })
     await emitExtensionEvent(harness, 'session_start')
-    const command = harness.commands.get('pi-init')
+    const command = harness.commands.get('devflow')
     assert.equal(command.getArgumentCompletions('mo'), null)
     assert.equal(command.getArgumentCompletions('mode '), null)
     await command.handler('mode manual', harness.context)

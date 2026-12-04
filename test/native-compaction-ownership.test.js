@@ -108,7 +108,7 @@ test('legacy interrupted boundary resumes explicitly without recompressing or re
     assert.equal(latest(recovered).status, 'paused')
     assert.equal(latest(recovered).pauseReason, 'boundary-compaction-interrupted')
     assert.equal(taskMessages(recovered).length, 0)
-    await recovered.commands.get('pi-init').handler('workflow resume', recovered.context)
+    await recovered.commands.get('devflow').handler('workflow resume', recovered.context)
     assert.equal(compactions, 0)
     assert.equal(latest(recovered).tasks[0].status, 'completed')
     assert.equal(latest(recovered).currentTaskId, 'second')

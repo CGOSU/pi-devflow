@@ -1,6 +1,6 @@
 import { workflowProgress } from '../../src/workflow.ts'
 import type { WorkflowState } from '../runtime-state.ts'
-import { workflowPauseReasonLabel } from './workflow-pause-labels.ts'
+import { displayTaskPauseReason, workflowPauseReasonLabel } from './workflow-pause-labels.ts'
 
 export type WorkflowPauseAction
   = | { kind: 'verify-external-effects' }
@@ -45,7 +45,7 @@ const PAUSE_REASON_KINDS: Record<string, Exclude<WorkflowPauseReason['kind'], 't
 
 function describePauseReason(state: WorkflowState): WorkflowPauseReason {
   const code = state.pauseReason?.trim()
-  const detail = state.taskPauseReason?.trim()
+  const detail = displayTaskPauseReason(state)?.trim()
   const kind = code
     ? PAUSE_REASON_KINDS[code] ?? 'unrecognized'
     : detail ? 'task-pause-reason' : 'unrecorded'

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
+import { workflowStatusToolSummary } from '../extensions/workflow/workflow-status-tool-text.ts'
 import {
   formatWorkflowControlCenterLabel,
   formatWorkflowStatusDetailsText,
@@ -37,8 +38,8 @@ import {
 const idleRuntime = { workflowDispatchInFlight: false }
 const theme = { fg: (_color, text) => text, bold: text => text }
 
-function createRunningWorkflow() {
-  const planned = createWorkflowState({
+function createPlannedWorkflow() {
+  return createWorkflowState({
     summary: '状态视图测试',
     sessionId: 'status-session',
     workflowId: 'status-workflow',
@@ -47,9 +48,36 @@ function createRunningWorkflow() {
       { id: 'task-b', task: '保留历史', files: ['src/history.ts'], acceptanceCriteria: ['历史完整'] },
     ],
   }, 100)
+}
+
+function createRunningWorkflow() {
+  const planned = createPlannedWorkflow()
   const queued = setWorkflowHandoffPhase(startWorkflowTask(planned, 'task-a', 110), 'queued', 115)
   return markWorkflowTaskStarted(queued, 'task-a', 120)
 }
+
+test('旧交接的可操作提示使用新命令，保留记录、用户文本和路径', () => {
+  const saved = '跨session交接已放弃；可重新执行 /pi-init fresh，或 /pi-init workflow resume 留在当前会话。'
+  const state = {
+    ...createPlannedWorkflow(),
+    status: 'paused',
+    pauseReason: 'session-handoff-review',
+    taskPauseReason: saved,
+  }
+  const view = createWorkflowStatusView(state, idleRuntime)
+  assert.match(view.taskPauseReason, /\/devflow fresh.*\/devflow workflow resume/)
+  assert.equal(view.pause.reason.text, view.taskPauseReason)
+  const summary = workflowStatusToolSummary({ ...idleRuntime, workflowState: state })
+  assert.match(summary, /下一步：.*\/devflow fresh/)
+  assert.doesNotMatch(summary, /\/pi-init/)
+  assert.equal(state.taskPauseReason, saved)
+
+  const blocked = blockWorkflowTask(createRunningWorkflow(), { taskId: 'task-a', reason: saved }, 130)
+  blocked.taskPauseReason = '请核对 ~/code/pi-init 和历史 /pi-init fresh 记录'
+  const other = createWorkflowStatusView(blocked, idleRuntime)
+  assert.equal(other.taskPauseReason, blocked.taskPauseReason)
+  assert.equal(other.pause.blockedTasks[0].reason, saved)
+})
 
 test('恢复阻断覆盖持久 running 状态，保留原任务身份且给出既有恢复策略', () => {
   const state = createRunningWorkflow()

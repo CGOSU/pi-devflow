@@ -83,7 +83,7 @@ test('workflow acknowledge 只收起当前告警、按 branch/reload 重新提�
   await emitExtensionEvent(harness, 'message_end', {
     message: { role: 'assistant', stopReason: 'stop', usage: { cacheRead: 2048, cacheWrite: 0 } },
   })
-  await harness.commands.get('pi-init').handler('workflow acknowledge', harness.context)
+  await harness.commands.get('devflow').handler('workflow acknowledge', harness.context)
 
   assert.deepEqual(latestWorkflow(harness), workflowBeforeAck)
   assert.equal(harness.branch.length, branchLengthBeforeAck)
@@ -108,19 +108,19 @@ test('workflow acknowledge 只收起当前告警、按 branch/reload 重新提�
   await emitExtensionEvent(reloadHarness, 'session_start')
   assert.match(latestActivityStatus(reloadHarness), /已暂停/)
   assert.doesNotMatch(latestActivityStatus(reloadHarness), /待处理：/)
-  assert.ok(reloadHarness.commands.get('pi-init').getArgumentCompletions('workflow ').some(({ value }) => value === 'acknowledge'))
+  assert.ok(reloadHarness.commands.get('devflow').getArgumentCompletions('workflow ').some(({ value }) => value === 'acknowledge'))
 
   await emitExtensionEvent(reloadHarness, 'before_provider_request')
   await emitExtensionEvent(reloadHarness, 'message_end', {
     message: { role: 'assistant', stopReason: 'stop', usage: { cacheRead: 2048, cacheWrite: 0 } },
   })
-  await reloadHarness.commands.get('pi-init').handler('workflow acknowledge', reloadHarness.context)
+  await reloadHarness.commands.get('devflow').handler('workflow acknowledge', reloadHarness.context)
   assert.match(latestActivityStatus(reloadHarness), /待处理：已暂停工作流/)
-  await reloadHarness.commands.get('pi-init').handler('workflow cancel', reloadHarness.context)
+  await reloadHarness.commands.get('devflow').handler('workflow cancel', reloadHarness.context)
   assert.doesNotMatch(latestActivityStatus(reloadHarness), /待处理：|已暂停/)
   assert.match(latestActivityStatus(reloadHarness), /本次 R2k/)
   const branchLengthAfterCancel = reloadHarness.branch.length
-  await reloadHarness.commands.get('pi-init').handler('workflow acknowledge', reloadHarness.context)
+  await reloadHarness.commands.get('devflow').handler('workflow acknowledge', reloadHarness.context)
   assert.equal(reloadHarness.branch.length, branchLengthAfterCancel)
   assert.match(reloadHarness.notifications.at(-1).message, /当前没有可确认的工作流告警/)
 })

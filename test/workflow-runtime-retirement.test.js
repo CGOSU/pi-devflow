@@ -107,7 +107,7 @@ test('显式命令和工具取消都清除工作流状态段', async () => {
       assert.match(currentStatus(), /已暂停/)
 
       if (source === 'command') {
-        await harness.commands.get('pi-init').handler('workflow cancel', harness.context)
+        await harness.commands.get('devflow').handler('workflow cancel', harness.context)
       }
       else {
         const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
@@ -244,7 +244,7 @@ test('retired coordination and nested records share the protected recovery dispo
       assert.equal(status.details.recovery.kind, 'discardable')
       assert.equal(h.sentMessages.length, 0)
       assert.deepEqual(h.branch[0], before)
-      await h.commands.get('pi-init').handler('workflow discard-recovery retired-source --confirm-unknown-outcome', h.context)
+      await h.commands.get('devflow').handler('workflow discard-recovery retired-source --confirm-unknown-outcome', h.context)
       assert.ok(h.branch.some(entry => entry.customType === 'pi-init-workflow-recovery-disposition' && entry.data.sourceEntryId === 'retired-source'))
       assert.deepEqual(h.branch[0], before)
       await emitExtensionEvent(h, 'session_start')

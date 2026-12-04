@@ -156,7 +156,7 @@ test('待审计划按用户方向修订，恢复后仍须审批修订版才派�
       await emitExtensionEvent(h, 'agent_settled')
       assert.equal(dispatches(h).length, 0)
 
-      await h.commands.get('pi-init').handler('workflow resume', h.context)
+      await h.commands.get('devflow').handler('workflow resume', h.context)
       assert.equal(latestWorkflow(h).currentTaskId, 'd1')
       assert.equal(dispatches(h).length, 1)
       assert.equal(architectModel.calls.length, 1)
@@ -226,7 +226,7 @@ test('同任务纠偏只传递一个用户输入，改目标仍走任务边界�
       await emitExtensionEvent(h, 'agent_settled')
       assert.equal(latestWorkflow(h).pauseReason, 'architecture-review')
       assert.equal(dispatches(h).length, 1, '未批准的新计划不派发首任务')
-      await h.commands.get('pi-init').handler('workflow resume', h.context)
+      await h.commands.get('devflow').handler('workflow resume', h.context)
       assert.equal(latestWorkflow(h).currentTaskId, 'permissions')
       assert.equal(dispatches(h).length, 2)
     }
@@ -285,7 +285,7 @@ test('普通会话、未信任项目、显式入口不调用架构模型', async
     assert.equal((await input(h, '改为只验证本地查询')).action, 'continue')
     assert.deepEqual(latestWorkflow(h), before)
     h.context.isProjectTrusted = () => true
-    assert.equal((await input(h, '/pi-init status')).action, 'continue')
+    assert.equal((await input(h, '/devflow workflow status')).action, 'continue')
     assert.equal((await input(h, '继续')).action, 'continue')
     assert.equal((await input(h, '重规划：只验证本地查询')).action, 'handled')
     assert.equal(latestWorkflow(h).pendingRevision.reviewRequired, true)
@@ -366,7 +366,7 @@ test('方向判断进行中发送斜杠命令不失效当前判断；已有 pend
     await startTask(h)
     const request = input(h, '跳过已核实配置，直接验证查询')
     await Promise.race([started.promise, request.then(() => assert.fail('没有启动架构判断'))])
-    assert.equal((await input(h, '/pi-init status')).action, 'continue')
+    assert.equal((await input(h, '/devflow workflow status')).action, 'continue')
     response.resolve(reply('correction'))
     const result = await request
     assert.equal(result.action, 'transform')

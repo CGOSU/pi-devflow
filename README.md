@@ -2,7 +2,7 @@
 
 Pi DevFlow 是 Pi 的开发工作流扩展。运行 `/devflow` 打开控制中心，管理角色与模型、任务、会话交接和运行诊断。日常使用无需先初始化项目。
 
-扩展原名为 `pi-init`。旧命令 `/pi-init` 及其子命令仍可使用。Git 安装地址、公共 Skill 名称 `pi-init-role-routing`、项目配置和历史会话标识保持不变，已有项目无需迁移。
+升级后请将脚本和快捷键中的 `/pi-init` 改为 `/devflow`，保留子命令和参数。原先无参数执行快速初始化的脚本应改用 `/devflow init`。旧命令已移除。扩展的 Git 安装地址、公共 Skill 名称 `pi-init-role-routing`、项目配置和历史会话标识保持不变。
 
 ## 能做什么
 
@@ -82,9 +82,25 @@ pi install https://github.com/CGOSU/pi-init
 pi --no-extensions -e ./extensions/index.ts
 ```
 
+## 使用独立的 skill-config 指南
+
+工程工具和最佳实践 Skill 的来源清单由 [CGOSU/pi-skill-config](https://github.com/CGOSU/pi-skill-config) 独立维护。Skill 名称是 `skill-config`。已有本地副本时直接复用。其他机器可在远端发布指南后首次克隆。
+
+```bash
+git clone git@github.com:CGOSU/pi-skill-config.git "$HOME/code/skills/skill-config"
+```
+
+在目标项目中启动 Pi，仅为本次会话加载指南。如果 Pi 已能发现该 Skill，省略 `--skill`。
+
+```bash
+pi --skill "$HOME/code/skills/skill-config"
+```
+
+在 Pi 中输入 `/skill:skill-config 检查本项目的 mise 和 Skill，只报告缺项`。确认需要的配置后，再让 Agent 补齐。扩展不会自动触发指南、拉取远端更新或安装第三方 Skill。
+
 ## 初始化项目
 
-手动初始化是可选操作。需要补齐协作文件时，在控制中心选择快速初始化或高级初始化，也可以直接运行下列命令。扩展尚未自动接入独立的 `skill-config`，初始化不会下载或更新第三方 Skill。
+手动初始化是可选操作。需要补齐协作文件时，在控制中心选择快速初始化或高级初始化，也可以直接运行下列命令。
 
 ```text
 /devflow init [目录]      快速初始化，省略目录时使用当前目录
@@ -99,11 +115,11 @@ pi --no-extensions -e ./extensions/index.ts
 
 包脚本优先采用 `package.json` 的 `packageManager`，其次根据已有锁文件判断。无声明且锁文件对应不同管理器时，不推断包脚本命令。没有声明或锁文件可供判断时默认使用 pnpm。初始化不安装工具或转换锁文件。
 
-旧 `/pi-init sync` 命令及托管模板同步机制已移除。项目文档由维护者维护；公共 Skill 与角色规则随插件更新，通过 `/reload` 或重启生效，不会自动覆盖已有项目文档。
+项目文档由维护者维护。公共 Skill 与角色规则随插件更新，通过 `/reload` 或重启生效，不会自动覆盖已有项目文档。
 
 ## 常用命令
 
-在终端交互界面（TUI）中，`/devflow` 和 `/pi-init` 都打开控制中心。在非 TUI 模式下，无参数的 `/devflow` 只提示用法，不写入项目。无参数的 `/pi-init` 沿用旧行为，会快速初始化当前项目。两个入口的子命令行为相同。
+在终端交互界面（TUI）中运行 `/devflow` 打开控制中心。非 TUI 模式下无参数只提示用法，不写入项目。
 
 | 命令 | 用途 |
 | --- | --- |

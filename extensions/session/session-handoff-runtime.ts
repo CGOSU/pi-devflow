@@ -6,6 +6,7 @@ import { registerGeneralSessionHandoff } from './general-session-handoff-runtime
 import { realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createGeneralSessionTransfer, generalOutgoingTransfer } from './general-session-transfer.ts'
+import { displayTaskPauseReason } from '../workflow/workflow-pause-labels.ts'
 import {
   abortPreparedTransfer,
   cancelTransferUnderLock,
@@ -550,7 +551,7 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
           restored.taskPauseReason = '新session创建已取消，可重试fresh或resume留在当前会话。'
         }
         deps.persist(restored, ctx)
-        ctx.ui.notify(restored.taskPauseReason ?? '新session创建已取消；原任务阻塞和原因保留，可重试fresh。', 'info')
+        ctx.ui.notify(displayTaskPauseReason(restored) ?? '新session创建已取消；原任务阻塞和原因保留，可重试fresh。', 'info')
       }, uncertain() {
         console.warn('[pi-devflow] session交接结果未确认；旧队列保持冻结。请核对目标；若确认未创建，可在原会话再次执行 /devflow fresh 选择放弃交接。')
       } })

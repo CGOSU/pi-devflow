@@ -325,11 +325,6 @@ export function createControlCenter(deps: ControlCenterDependencies) {
   }
 
   async function showControlCenter(ctx: ExtensionCommandContext) {
-    if (ctx.mode !== 'tui') {
-      await deps.quickInit('.', ctx)
-      return
-    }
-
     const showGuide = !state.controlCenterGuideShown
     state.controlCenterGuideShown = true
     let selectedSection: string | undefined

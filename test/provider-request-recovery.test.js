@@ -287,7 +287,7 @@ test('unknown task recovery keeps role confirmation and observations separate fr
     assert.equal(retry.block, true)
     assert.deepEqual(latest(h), paused)
     assert.equal(h.sentMessages.length, sent)
-    await h.commands.get('pi-init').handler('workflow retry work --confirm-unknown-outcome', h.context)
+    await h.commands.get('devflow').handler('workflow retry work --confirm-unknown-outcome', h.context)
     assert.equal(latest(h).status, 'running')
     assert.equal(latest(h).tasks[0].outcomeUnknown, undefined)
     assert.notEqual(latest(h).handoff.attemptId, attempt)

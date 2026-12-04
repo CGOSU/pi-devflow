@@ -19,7 +19,7 @@ test('无角色配置时标准职责只切换身份并沿用会话模型与推�
     })
     await emitExtensionEvent(harness, 'session_start')
     assert.deepEqual(
-      harness.commands.get('pi-init').getArgumentCompletions('role ').map(({ value }) => value),
+      harness.commands.get('devflow').getArgumentCompletions('role ').map(({ value }) => value),
       DEFAULT_ROLE_NAMES,
     )
 
@@ -78,7 +78,7 @@ test('无映射的活动职责不会因宿主模型切换生成映射', async ()
       availableModels: [model, nextModel],
     })
     await emitExtensionEvent(harness, 'session_start')
-    await harness.commands.get('pi-init').handler('role developer-test', harness.context)
+    await harness.commands.get('devflow').handler('role developer-test', harness.context)
 
     harness.context.model = nextModel
     await emitExtensionEvent(harness, 'model_select', { model: nextModel, previousModel: model, source: 'user' })

@@ -8,7 +8,7 @@ import { withTempDirectory } from './support/temp-directory.js'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { normalizeRoleId } from '../src/roles.ts'
 
-test('/devflow 和 /pi-init 共用会话角色配置，显式保存才落盘', async () => {
+test('/devflow 暂存会话角色配置，显式保存才落盘', async () => {
   await withTempDirectory(async (directory) => {
     const configPath = path.join(directory, '.pi', 'role-models.json')
     const original = `${JSON.stringify(DEFAULT_ROLE_CONFIG, null, 2)}\n`
@@ -20,7 +20,7 @@ test('/devflow 和 /pi-init 共用会话角色配置，显式保存才落盘', a
     harness.context.ui.select = async () => choices.shift()
     await harness.commands.get('devflow').handler('config workflow', harness.context)
     assert.equal(await readFile(configPath, 'utf8'), original)
-    await harness.commands.get('pi-init').handler('save', harness.context)
+    await harness.commands.get('devflow').handler('save', harness.context)
     const saved = JSON.parse(await readFile(configPath, 'utf8'))
     assert.equal(saved.workflowMode, 'on')
     assert.equal(saved.workflowExecutor, 'local')
@@ -43,7 +43,7 @@ test('旧版顶层角色配置在显式保存时迁移到 roleModels', async () 
     await writeFile(configPath, original, 'utf8')
 
     const harness = createExtensionHarness([], { cwd: directory, trusted: true })
-    const command = harness.commands.get('pi-init')
+    const command = harness.commands.get('devflow')
 
     await command.handler('save', harness.context)
 
@@ -94,7 +94,7 @@ test('动态 roleModels 支持切换、暂存保存且缺失标准角色沿用�
           : items[0],
     })
     await emitExtensionEvent(harness, 'session_start')
-    assert.ok(harness.commands.get('pi-init').getArgumentCompletions('role reviewer').some(item => item.value === 'reviewer'))
+    assert.ok(harness.commands.get('devflow').getArgumentCompletions('role reviewer').some(item => item.value === 'reviewer'))
 
     const switchRole = harness.tools.find(tool => tool.name === 'switch_role')
     await switchRole.execute('reviewer', { role: 'reviewer' }, undefined, undefined, harness.context)
@@ -104,13 +104,13 @@ test('动态 roleModels 支持切换、暂存保存且缺失标准角色沿用�
     assert.equal(harness.context.model.provider, reviewer.provider)
     assert.match(fallback.content[0].text, /推理强度 high/)
 
-    await harness.commands.get('pi-init').handler('config reviewer', harness.context)
-    await harness.commands.get('pi-init').handler('config writer', harness.context)
+    await harness.commands.get('devflow').handler('config reviewer', harness.context)
+    await harness.commands.get('devflow').handler('config writer', harness.context)
     const beforeSave = JSON.parse(await readFile(path.join(directory, '.pi', 'role-models.json'), 'utf8'))
     assert.equal(beforeSave.roleModels.reviewer.model, reviewer.id)
     assert.equal(beforeSave.roleModels.writer.model, writer.id)
     assert.equal(harness.context.model.id, writerNext.id)
-    await harness.commands.get('pi-init').handler('save', harness.context)
+    await harness.commands.get('devflow').handler('save', harness.context)
     const saved = JSON.parse(await readFile(path.join(directory, '.pi', 'role-models.json'), 'utf8'))
     assert.equal(saved.roleModels.reviewer.model, reviewerNext.id)
     assert.equal(saved.roleModels.writer.model, writerNext.id)
@@ -234,8 +234,8 @@ test('扩展注册工作流工具、命令和生命周期处理器', async () =>
   const toolNames = harness.tools.map(tool => tool.name).sort()
   assert.deepEqual(toolNames, ['init_project', 'session_handoff', 'switch_role', 'task_workflow'])
   const command = harness.commands.get('devflow')
-  const legacy = harness.commands.get('pi-init')
-  assert.deepEqual(command.getArgumentCompletions(''), legacy.getArgumentCompletions(''))
+  assert.equal(harness.commands.has('pi-init'), false)
+  assert.ok(command.getArgumentCompletions('in').some(item => item.value === 'init'))
   assert.ok(command.getArgumentCompletions('workflow st').some(item => item.value === 'stop'))
   assert.equal(harness.commands.has('large'), false)
   assert.equal(harness.commands.has('agents'), false)
@@ -387,14 +387,14 @@ test('职责模型配置支持默认值、覆盖和校验', () => {
   )
 })
 
-test('非 TUI 下 /devflow 无参数只显示用法，/pi-init 保留快速初始化', async () => {
+test('非 TUI 下 /devflow 无参数只显示用法，显式 init 才初始化', async () => {
   await withTempDirectory(async (directory) => {
     const h = createExtensionHarness([], { cwd: directory, mode: 'rpc', hasUI: false })
     await h.commands.get('devflow').handler('  ', h.context)
     assert.match(h.notifications.at(-1).message, /\/devflow.*init/)
     assert.deepEqual(await readdir(directory), [])
     assert.equal(h.reloadCalls.length, 0)
-    await h.commands.get('pi-init').handler('', h.context)
+    await h.commands.get('devflow').handler('init', h.context)
     assert.ok((await readdir(directory)).includes('AGENTS.md'))
     assert.equal(h.reloadCalls.length, 1)
   })
@@ -411,7 +411,7 @@ test('repeat initialization preserves project ownership and does not reload a no
     await writeFile(path.join(directory, 'docs/current-state.md'), history)
     const models = JSON.stringify({ schemaVersion: 2, mode: 'manual', roleModels: {} })
     await writeFile(path.join(directory, '.pi/role-models.json'), models)
-    await h.commands.get('pi-init').handler('init', h.context)
+    await h.commands.get('devflow').handler('init', h.context)
     assert.equal(h.reloadCalls.length, 1)
     assert.equal(await readFile(path.join(directory, 'AGENTS.md'), 'utf8'), original)
     assert.equal(await readFile(path.join(directory, 'docs/current-state.md'), 'utf8'), history)

@@ -1,6 +1,7 @@
 import { hasRecoveryGate, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { getNextWorkflowTask } from '../../src/workflow.ts'
+import { displayTaskPauseReason } from './workflow-pause-labels.ts'
 
 type PolicyState = Pick<RuntimeStateView, 'workflowState' | 'pendingWorkflowRecovery' | 'roleRecoveryPending' | 'roleRecoveryPersistenceFailed' | 'workflowRestoreError' | 'userStopRequested'>
 export function hasStoppedTerminalWorkflow(state: Pick<PolicyState, 'workflowState' | 'userStopRequested'>) {
@@ -72,7 +73,7 @@ export function nextWorkflowAction(state: PolicyState): WorkflowNextAction {
   }
   if (!state.roleRecoveryPending && workflow?.status === 'paused'
     && ['session-handoff-review', 'session-transfer-pending', 'session-handoff-imported'].includes(workflow.pauseReason ?? '')) {
-    return { action: 'recover', recovery: 'wait', nextAction: workflow.taskPauseReason ?? '等待用户确认会话交接；不自行新建session、重试任务或重规划。' }
+    return { action: 'recover', recovery: 'wait', nextAction: displayTaskPauseReason(workflow) ?? '等待用户确认会话交接；不自行新建session、重试任务或重规划。' }
   }
   if (state.roleRecoveryPending
     || (workflow && !['completed', 'cancelled'].includes(workflow.status)

@@ -298,7 +298,7 @@ test('旧限制配置的显式迁移不解除 branch 职责恢复门', async () 
         error => error.code === 'AUTOMATIC_MIGRATION_REQUIRED',
       )
       assert.equal(harness.branch.at(-1).data.status, 'pending')
-      await harness.commands.get('pi-init').handler('config', harness.context)
+      await harness.commands.get('devflow').handler('config', harness.context)
       assert.equal(harness.branch.at(-1).data.status, 'pending')
       assert.equal(await readFile(configPath, 'utf8'), original)
       await switchRole.execute('activated', { role: 'developer-test' }, undefined, undefined, harness.context)

@@ -244,7 +244,7 @@ test('显式 discard-recovery 核对来源并仅追加同 session 的版本化�
     assert.equal(before.details.error.sourceEntryId, 'source-entry-a')
     assert.match(before.content[0].text, /discard-recovery source-entry-a/)
 
-    const command = harness.commands.get('pi-init')
+    const command = harness.commands.get('devflow')
     await command.handler('workflow discard-recovery source-entry-a', harness.context)
     assert.equal(harness.branch.length, 1)
     assert.match(harness.notifications.at(-1).message, /--confirm-unknown-outcome/)
@@ -291,7 +291,7 @@ test('隔离处置写入失败会保留恢复阻塞和原记录', async () => {
     })
     await emitExtensionEvent(harness, 'session_start')
 
-    await harness.commands.get('pi-init').handler(
+    await harness.commands.get('devflow').handler(
       'workflow discard-recovery source-entry-b --confirm-unknown-outcome',
       harness.context,
     )
@@ -319,7 +319,7 @@ test('隔离恢复记录要求受信任、空闲和可靠 session 身份', async
       }
       const harness = createExtensionHarness([source], { cwd: directory, ...options })
       await emitExtensionEvent(harness, 'session_start')
-      await harness.commands.get('pi-init').handler(
+      await harness.commands.get('devflow').handler(
         'workflow discard-recovery source-entry-gated --confirm-unknown-outcome',
         harness.context,
       )
@@ -343,7 +343,7 @@ test('损坏记录显式声明其他 session 时仍拒绝隔离', async () => {
       sessionId: 'current-session',
     })
     await emitExtensionEvent(harness, 'session_start')
-    await harness.commands.get('pi-init').handler(
+    await harness.commands.get('devflow').handler(
       'workflow discard-recovery source-entry-other-session --confirm-unknown-outcome',
       harness.context,
     )
@@ -372,7 +372,7 @@ test('恢复状态持久化失败保持 blocked 分类并拒绝 discard-recovery
     assert.equal(status.details.recovery.stateAllowsAction, false)
     assert.doesNotMatch(status.content[0].text, /discard-recovery/)
 
-    await harness.commands.get('pi-init').handler(
+    await harness.commands.get('devflow').handler(
       'workflow discard-recovery source-storage-failure --confirm-unknown-outcome',
       harness.context,
     )
