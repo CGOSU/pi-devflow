@@ -105,6 +105,9 @@ function createExtensionHarness(branch = [], options = {}) {
     registerCommand(name, command) {
       commands.set(name, command)
     },
+    getCommands() {
+      return options.getCommands?.() ?? []
+    },
     registerEntryRenderer(type, renderer) {
       renderers.set(type, renderer)
     },

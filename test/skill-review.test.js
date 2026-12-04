@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import test from 'node:test'
+import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
+import { withTempDirectory } from './support/temp-directory.js'
+
+const plugin = { id: 'plugin', kind: 'extension', source: 'npm:plugin' }
+
+async function fixture(run) {
+  await withTempDirectory(async (dir) => {
+    const agent = join(dir, 'agent')
+    const guide = join(dir, 'skill-config')
+    const cwd = join(dir, 'project')
+    const baseline = join(agent, 'devflow-skills')
+    const catalog = join(guide, 'references', 'catalog.json')
+    const setCatalog = resources => writeFile(catalog, JSON.stringify({ version: 1, resources }))
+    await mkdir(agent)
+    await mkdir(join(cwd, '.pi'), { recursive: true })
+    await mkdir(join(guide, 'references'), { recursive: true })
+    const path = join(guide, 'SKILL.md')
+    await writeFile(path, '---\nname: skill-config\ndescription: test guide\n---\n')
+    await setCatalog([plugin])
+    const previous = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = agent
+    try {
+      const commands = [{ source: 'skill', name: 'skill:skill-config', sourceInfo: { path } }]
+      const options = { cwd, mode: 'tui', trusted: true, getCommands: () => commands }
+      const h = createExtensionHarness([], options)
+      const skills = async (action = '') => {
+        await h.commands.get('devflow').handler(`skills ${action}`, h.context)
+        return h.notifications.at(-1)?.message
+      }
+      const start = async () => {
+        h.notifications.length = 0
+        await emitExtensionEvent(h, 'session_start', { reason: 'startup' })
+        return h.notifications.some(item => item.message.includes('/devflow skills'))
+      }
+      await run({ h, options, commands, skills, start, baseline, setCatalog, catalog, cwd, agent })
+    }
+    finally {
+      process.env.PI_CODING_AGENT_DIR = previous
+    }
+  })
+}
+
+test('受信任时才检查清单，确认后无变化不再提醒，过期预览不能写入基准', () => fixture(async ({ options, skills, start, baseline, setCatalog }) => {
+  options.trusted = false
+  assert.equal(await start(), false)
+  await skills('ack')
+  options.trusted = true
+  assert.equal(await start(), true)
+  await skills('ack')
+  await assert.rejects(readdir(baseline), { code: 'ENOENT' })
+  await skills('ack')
+  const [file] = await readdir(baseline)
+  const saved = () => readFile(join(baseline, file), 'utf8')
+  const before = await saved()
+  assert.equal(await start(), false)
+  await setCatalog([{ ...plugin, source: 'npm:plugin@2' }])
+  assert.equal(await start(), true)
+  await skills()
+  await setCatalog([{ ...plugin, source: 'npm:plugin@3' }])
+  assert.match(await skills('ack'), /plugin@3/)
+  assert.equal(await saved(), before)
+  await skills('ack')
+  assert.equal(JSON.parse(await saved()).resources[0].source, 'npm:plugin@3')
+}))
+
+test('同源包切换启用筛选或安装范围后需重新审阅，无关设置不使预览过期', () => fixture(async ({ skills, baseline, cwd, agent }) => {
+  const local = join(cwd, '.pi', 'settings.json')
+  const global = join(agent, 'settings.json')
+  const packages = [{ source: plugin.source, extensions: ['src/index.ts'] }]
+  await writeFile(local, JSON.stringify({ packages: [{ source: plugin.source, extensions: [] }] }))
+  await skills()
+  await writeFile(local, JSON.stringify({ packages }))
+  await skills('ack')
+  await assert.rejects(readdir(baseline), { code: 'ENOENT' })
+  await unlink(local)
+  await writeFile(global, JSON.stringify({ packages }))
+  await skills('ack')
+  await assert.rejects(readdir(baseline), { code: 'ENOENT' })
+  await writeFile(global, JSON.stringify({ packages, theme: 'dark' }))
+  await skills('ack')
+  assert.equal((await readdir(baseline)).length, 1)
+}))
+
+test('保留禁用的扩展和移出清单的安装，sync 仅在空闲时发起核查', () => fixture(async ({ h, options, skills, setCatalog, cwd }) => {
+  const settings = join(cwd, '.pi', 'settings.json')
+  const disabled = JSON.stringify({ packages: [{ source: plugin.source, extensions: [] }] })
+  await writeFile(settings, disabled)
+  const ledger = join(cwd, '.pi', 'skill-config.installed.json')
+  const record = JSON.stringify({ version: 1, installed: [{ id: plugin.id, name: plugin.id, source: plugin.source, revision: '1.0.0', location: 'plugin', digest: 'a'.repeat(64) }] })
+  await writeFile(ledger, record)
+  assert.match(await skills(), /已登记|禁用/)
+  await skills('ack')
+  await setCatalog([{ id: 'pi-devflow', kind: 'extension', source: 'git:github.com/CGOSU/pi-devflow@dist' }])
+  const report = await skills()
+  assert.match(report, /pi-devflow.*当前会话已加载/)
+  assert.match(report, /移除.*plugin/)
+  options.isIdle = false
+  await skills('sync')
+  options.isIdle = true
+  options.trusted = false
+  await skills('sync')
+  assert.equal(h.sentUserMessages.length, 0)
+  options.trusted = true
+  await skills('sync')
+  assert.equal(h.sentUserMessages.length, 1)
+  assert.match(h.sentUserMessages[0].message, /不授权/)
+  assert.equal(await readFile(settings, 'utf8'), disabled)
+  assert.equal(await readFile(ledger, 'utf8'), record)
+}))
+
+test('指南缺失、清单或安装记录损坏时保留已审阅基准', () => fixture(async ({ h, skills, baseline, commands, catalog, setCatalog, cwd }) => {
+  await skills()
+  await skills('ack')
+  const [file] = await readdir(baseline)
+  const saved = () => readFile(join(baseline, file), 'utf8')
+  const before = await saved()
+  await setCatalog([])
+  await skills()
+  await unlink(catalog)
+  await skills('ack')
+  await writeFile(catalog, '{')
+  await skills('sync')
+  await setCatalog([])
+  const ledger = join(cwd, '.pi', 'skill-config.installed.json')
+  await writeFile(ledger, '{}')
+  await skills('sync')
+  await unlink(ledger)
+  await unlink(commands[0].sourceInfo.path)
+  await skills('sync')
+  assert.equal(h.sentUserMessages.length, 0)
+  commands.length = 0
+  assert.match(await skills(), /pi-skill-config/)
+  assert.equal(await saved(), before)
+}))
