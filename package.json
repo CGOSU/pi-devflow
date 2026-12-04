@@ -13,6 +13,7 @@
     "templates",
     "skills",
     "scripts",
+    "!scripts/quality.js",
     "!scripts/test.js",
     "!scripts/test-bootstrap.js",
     "!scripts/build-dist.sh",
@@ -31,8 +32,8 @@
     "fmt": "eslint --fix",
     "format": "npm run fmt --",
     "format:check": "eslint . --max-warnings 0",
-    "fix": "npm run lint:fix && npm run fmt",
-    "check": "npm run lint && npm run typecheck && npm test",
+    "fix": "node ./scripts/quality.js fix",
+    "check": "node ./scripts/quality.js check",
     "postinstall": "node scripts/install-launchers.js"
   },
   "dependencies": {

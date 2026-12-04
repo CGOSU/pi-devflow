@@ -239,6 +239,11 @@ export function assertWorkflowExecutionRoles(tasks: unknown, options?: WorkflowR
 
 export function normalizeTask(task: unknown, index = 0): WorkflowTask {
   const source = requireRecord(task, `工作流任务 ${index + 1} 格式无效`)
+  if (Object.hasOwn(source, 'constraints')) {
+    throw Object.assign(new Error(`tasks[${index}].constraints 不受支持，本次计划未应用。单项限制写入 task，通过条件写入 acceptanceCriteria，共同约束写入顶层 constraints。`), {
+      code: 'WORKFLOW_TASK_CONSTRAINTS_MISPLACED',
+    })
+  }
   const id = requireText(source.id, `工作流任务 ${index + 1} 的 id`).toLowerCase()
   if (!TASK_ID_PATTERN.test(id)) {
     throw new Error(`工作流任务 ${id} 的 id 必须是小写字母、数字、点、下划线或连字符`)

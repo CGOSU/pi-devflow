@@ -8,8 +8,8 @@ import { formatWorkflowGoalTreeText, formatWorkflowStatusText } from '../extensi
 function task(id, priority = 0, dependsOn = []) {
   return { id, task: id, files: ['src'], acceptanceCriteria: ['已验证'], priority, dependsOn }
 }
-function root() {
-  return createWorkflowState({ summary: '原始目标', sessionId: 'flat-session', tasks: [task('original')] }, 100)
+function root(constraints = []) {
+  return createWorkflowState({ summary: '原始目标', sessionId: 'flat-session', constraints, tasks: [task('original')] }, 100)
 }
 test('扁平队列先满足依赖再按优先级，同优先级保持原顺序', () => {
   const state = createWorkflowState({ summary: '优先级', sessionId: 'flat-session', tasks: [task('first'), task('urgent', 5), task('dependent', 10, ['first']), task('same', 5)] }, 100)
@@ -34,12 +34,13 @@ function complete(state, id, now = 110) {
   return completeWorkflowTask(started, { taskId: id, completionSummary: '已交付', implementationRationale: '按共享队列执行', verification: [{ check: 'fixture check', status: 'passed', details: '实际验证通过' }] }, now + 3)
 }
 test('插入目标保留工作流身份、原任务和父计划，不创建运行栈', () => {
-  const original = root()
+  const original = root(['不新增依赖'])
   const snapshot = structuredClone(original)
-  const result = insert(original)
+  const result = insert(original, { constraints: ['只改文档'] })
   assert.equal(result.workflowId, original.workflowId)
   assert.equal(result.planVersion, original.planVersion + 1)
-  assert.equal(result.plan.summary, original.plan.summary)
+  assert.deepEqual(result.plan, original.plan)
+  assert.deepEqual(result.goals[0].constraints, ['只改文档'])
   assert.equal(result.parentStack, undefined)
   assert.deepEqual(result.tasks[0], original.tasks[0])
   assert.equal(result.tasks[1].goalId, result.goals[0].id)
@@ -47,6 +48,39 @@ test('插入目标保留工作流身份、原任务和父计划，不创建运�
   assert.equal(getNextWorkflowTask(result).id, 'inserted')
   assert.deepEqual(original, snapshot)
   assert.equal(hydrateWorkflowState(result).ok, true)
+})
+
+test('普通重规划省略约束时继承，显式列表替换，空列表清除', () => {
+  const requested = requestWorkflowReplan(root(['不新增依赖']), { direction: '调整摘要' }, 101)
+  const update = { revisionId: requested.pendingRevision.revisionId, summary: '新摘要', tasks: [], retainTaskIds: ['original'] }
+  for (const [input, expected] of [
+    [{}, ['不新增依赖']],
+    [{ constraints: ['只修改源码'] }, ['只修改源码']],
+    [{ constraints: [] }, []],
+  ]) {
+    const revised = applyWorkflowReplan(requested, { ...update, ...input }, 102)
+    assert.deepEqual(revised.plan.constraints, expected)
+    assert.notEqual(revised.plan.constraints, requested.plan.constraints)
+    assert.deepEqual(revised.revisions[0].previousPlan.constraints, ['不新增依赖'])
+  }
+  assert.throws(() => applyWorkflowReplan(requested, { ...update, constraints: null }, 102), /约束/)
+})
+
+test('新建、重规划和插入目标都拒绝任务内的 constraints，不修改原计划', () => {
+  const tasks = [{ ...task('new'), constraints: ['只改文档'] }]
+  const error = /tasks\[0\]\.constraints.*task.*acceptanceCriteria.*顶层/
+  assert.throws(() => createWorkflowState({ summary: '新建', sessionId: 'flat-session', tasks }, 100), error)
+  const original = root(['不新增依赖'])
+  assert.throws(() => insert(original, { tasks }), error)
+  const requested = requestWorkflowReplan(original, { direction: '追加任务' }, 101)
+  const before = structuredClone(requested)
+  assert.throws(() => applyWorkflowReplan(requested, {
+    revisionId: requested.pendingRevision.revisionId,
+    summary: '追加任务',
+    tasks,
+    retainTaskIds: ['original'],
+  }, 102), error)
+  assert.deepEqual(requested, before)
 })
 test('分组不是调度栈；插入任务可依赖原任务，完成分组不等于父目标完成', () => {
   const result = insert(root(), { tasks: [task('inserted', 5, ['original'])] })

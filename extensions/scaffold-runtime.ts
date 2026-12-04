@@ -261,7 +261,7 @@ async function collectOptions(
     projectName: projectName || metadata.projectName,
     language: language ?? 'zh-CN',
     description: description || undefined,
-    testCommand: testCommand || undefined,
+    testCommand,
     roleConfiguration: roleConfiguration === 'custom' ? 'custom' : 'default',
     ...(roleModels ? { roleModels } : {}),
   } satisfies AdvancedOptions

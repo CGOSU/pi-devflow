@@ -1,5 +1,6 @@
 import { isRecord } from '../../src/value-guards.ts'
 import { createCacheMissReminder, type RequestHistory } from './cache-miss-reminder.ts'
+import type { RuntimeStateView } from '../runtime-state.ts'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { ContextEvent, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type {
@@ -83,8 +84,8 @@ export function parseCacheUsage(usage: unknown): Result<CacheUsageValue, CacheUs
   return { ok: true, value: { kind: 'reported', read: read.value, write: write.value } }
 }
 
-export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStatusReporter) {
-  const reminder = createCacheMissReminder(pi, activityStatus.setCacheMissCount)
+export function createCacheStatus(pi: ExtensionAPI, activityStatus: ActivityStatusReporter, state: RuntimeStateView) {
+  const reminder = createCacheMissReminder(pi, activityStatus.setCacheMissCount, state)
   let contextGeneration = 0
   let pendingHistory: RequestHistory | undefined
   let activeRequest: ActiveCacheRequest | undefined

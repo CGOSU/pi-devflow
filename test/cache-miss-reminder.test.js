@@ -21,9 +21,10 @@ function fixture(entries = []) {
   }, setStatus(key, text) {
     statuses.push({ key, text })
   } } }
-  const reminder = createCacheMissReminder(pi, (_ctx, count, totalUsd) => statuses.push({ count, totalUsd }))
+  const state = {}
+  const reminder = createCacheMissReminder(pi, (_ctx, count, totalUsd) => statuses.push({ count, totalUsd }), state)
   handlers.get('session_start')({}, ctx)
-  return { pi, ctx, entries, notices, statuses, reminder, handlers, session(value) {
+  return { pi, ctx, entries, notices, statuses, reminder, handlers, state, session(value) {
     sessionId = value
     handlers.get('session_start')({}, ctx)
   } }
@@ -59,6 +60,29 @@ test('threshold is exclusive, estimates partial misses, and persists one deliver
   assert.equal(h.statuses.at(-1).count, 1)
   h.session('s1')
   assert.equal(h.statuses.at(-1).count, 3)
+})
+
+test('cache miss advice follows the current session workflow at notification time', () => {
+  for (const [sessionId, status, unfinished] of [
+    ['s1', 'running', true],
+    ['s1', 'paused', true],
+    ['s1', 'completed', false],
+    ['s1', 'cancelled', false],
+    ['s2', 'running', false],
+  ]) {
+    const h = fixture()
+    h.reminder.observe(h.ctx, message(0, 100000))
+    h.state.workflowState = { sessionId, status }
+    h.reminder.observe(h.ctx, message(100000, 0, 0.7))
+    assert.match(h.notices[0], /\/pi-init fresh/)
+    if (unfinished) {
+      assert.doesNotMatch(h.notices[0], /session_handoff/)
+      assert.match(h.notices[0], /工作流.*交接条件/)
+    }
+    else {
+      assert.match(h.notices[0], /session_handoff/)
+    }
+  }
 })
 
 test('cumulative extra cost excludes small misses, continues after notification and restores per session', () => {

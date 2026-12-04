@@ -1,6 +1,28 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { findProjectTasks } from './project-tasks.ts'
 import { isRecord } from './value-guards.ts'
+
+async function inferPackageManager(target: string, declaration: unknown) {
+  const declared = typeof declaration === 'string' ? declaration.split('@')[0]?.trim() : undefined
+  if (declared)
+    return /^[a-zA-Z0-9_-]+$/.test(declared) ? declared : undefined
+
+  const managers = new Set<string>()
+  for (const [file, manager] of [
+    ['pnpm-lock.yaml', 'pnpm'],
+    ['yarn.lock', 'yarn'],
+    ['bun.lockb', 'bun'],
+    ['bun.lock', 'bun'],
+    ['package-lock.json', 'npm'],
+    ['npm-shrinkwrap.json', 'npm'],
+  ]) {
+    const marker = await stat(join(target, file)).catch(() => undefined)
+    if (marker?.isFile())
+      managers.add(manager)
+  }
+  return managers.size > 1 ? undefined : managers.values().next().value ?? 'pnpm'
+}
 
 export async function readProjectMetadata(absoluteTarget: string) {
   let packageJson: Record<string, unknown> = {}
@@ -13,33 +35,17 @@ export async function readProjectMetadata(absoluteTarget: string) {
     // package.json is optional; directory-name defaults still make quick init useful.
   }
 
-  const declaredPackageManager = typeof packageJson.packageManager === 'string'
-    ? packageJson.packageManager.split('@')[0]?.trim()
-    : undefined
-  let packageManager = declaredPackageManager || 'pnpm'
-  if (!declaredPackageManager) {
-    for (const [lockfile, manager] of [
-      ['pnpm-lock.yaml', 'pnpm'],
-      ['yarn.lock', 'yarn'],
-      ['bun.lockb', 'bun'],
-      ['bun.lock', 'bun'],
-      ['package-lock.json', 'npm'],
-      ['npm-shrinkwrap.json', 'npm'],
-    ] as const) {
-      try {
-        await readFile(join(absoluteTarget, lockfile))
-        packageManager = manager
-        break
-      }
-      catch {
-        // Try the next package manager marker.
-      }
-    }
-  }
-
   const scripts = isRecord(packageJson.scripts) ? packageJson.scripts : {}
-  const scriptName = ['test', 'check', 'lint'].find(name => typeof scripts[name] === 'string')
-  const scriptRunner = packageManager === 'npm' && scriptName !== 'test' ? 'npm run' : packageManager
+  const packageManager = await inferPackageManager(absoluteTarget, packageJson.packageManager)
+  const miseTasks = await findProjectTasks(absoluteTarget)
+  function command(name: string) {
+    if (miseTasks?.names.includes(name))
+      return `mise run ${name}`
+    if (!packageManager || typeof scripts[name] !== 'string' || !scripts[name].trim())
+      return undefined
+    const runner = packageManager === 'npm' && name !== 'test' ? 'npm run' : packageManager
+    return `${runner} ${name}`
+  }
   const inferredName = basename(absoluteTarget)
   return {
     projectName: typeof packageJson.name === 'string' && packageJson.name.trim()
@@ -49,6 +55,7 @@ export async function readProjectMetadata(absoluteTarget: string) {
       typeof packageJson.description === 'string' && packageJson.description.trim()
         ? packageJson.description.trim()
         : undefined,
-    testCommand: scriptName ? `${scriptRunner} ${scriptName}` : undefined,
+    testCommand: command('test'),
+    checkCommands: ['lint', 'typecheck', 'check'].map(command).filter(value => value !== undefined),
   }
 }

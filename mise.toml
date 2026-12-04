@@ -7,12 +7,12 @@ description = "日常传入相关测试文件，可加 Node 筛选选项。省�
 run = "npm test --"
 
 [tasks.check]
-description = "完整质量门禁，依次运行 lint、typecheck 和全量 test"
-run = "npm run check"
+description = "完整质量门禁，依次运行 lint、typecheck 和全量 test，不接受参数"
+run = "npm run check --"
 
 [tasks.fix]
-description = "自动修复可修复的问题，再格式化全仓代码"
-run = "npm run fix"
+description = "自动修复并格式化指定路径，省略路径会修改全仓代码"
+run = "npm run fix --"
 
 [tasks.lint]
 description = "用 Oxlint 和 ESLint 检查代码质量和格式，不修改源码"
