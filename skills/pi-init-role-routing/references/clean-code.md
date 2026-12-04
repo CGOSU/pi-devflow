@@ -9,6 +9,8 @@ This file defines mandatory working rules for this repository. Follow these inst
 
 ## Priority and behavior
 
+For formatting conflicts, [pi-init's formatting rules](../SKILL.md#格式化冲突) take precedence over this guide, including the exception under “Implementation preferences”.
+
 - Treat every unqualified rule in this file as `MUST`; treat `Prefer` as `SHOULD`; treat `Do not`, `Avoid`, and `Never` as `MUST NOT` unless the user explicitly overrides it.
 - Prefer readability, maintainability, correctness, and safe change over cleverness or speed hacks.
 - Optimize for the next human reader.
