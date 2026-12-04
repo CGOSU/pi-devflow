@@ -94,19 +94,33 @@ pi --no-extensions -e ./extensions/index.ts
 
 ## 使用独立的 skill-config 指南
 
-工程工具和最佳实践 Skill 的来源清单由 [CGOSU/pi-skill-config](https://github.com/CGOSU/pi-skill-config) 独立维护。Skill 名称是 `skill-config`。已有本地副本时直接复用。其他机器可在远端发布指南后首次克隆。
+[CGOSU/pi-skill-config](https://github.com/CGOSU/pi-skill-config) 独立维护工程工具指南，以及 Skill 和扩展的来源清单。维护者可用 SSH 地址 `git@github.com:CGOSU/pi-skill-config.git`。
 
-```bash
-git clone git@github.com:CGOSU/pi-skill-config.git "$HOME/code/skills/skill-config"
-```
-
-在目标项目中启动 Pi，仅为本次会话加载指南。如果 Pi 已能发现该 Skill，省略 `--skill`。
+Pi 已能发现 `skill-config` 时直接复用。只有本地副本时，在目标项目中为本次会话加载它。
 
 ```bash
 pi --skill "$HOME/code/skills/skill-config"
 ```
 
-在 Pi 中输入 `/skill:skill-config 检查本项目的 mise 和 Skill，只报告缺项`。确认需要的配置后，再让 Agent 补齐。扩展不会自动触发指南、拉取远端更新或安装第三方 Skill。
+没有本地副本时，待远端发布指南后，经授权可将它装为 Pi 用户级包。
+
+```bash
+pi install git:github.com/CGOSU/pi-skill-config
+```
+
+Pi 负责包版本更新。Pi 1.8.0 的启动更新提醒会跳过本地路径和带显式 Git 引用的包，包括扩展的 `@dist` 安装。指南使用默认分支，不加 `@main`。
+
+收到指南更新提醒后，用 `pi list` 确认登记的来源，再用 `pi update <来源>` 单独更新它。在会话中执行 `/reload` 后查看差异。本地目录由维护者自行更新。Pi 启动时可能补装已登记但缺失的包，指南新增的条目不会因此自动登记或安装。
+
+Pi 已发现指南且信任当前项目时，扩展在交互会话启动时离线比对一次。首次检查或发现变化时提示，不逐轮扫描或联网。检查在 Git 工作树内向上找最近的项目清单，工作树外只查当前目录，不递归查子目录。多项目仓库请进入目标成员，实际启用的依赖和版本由 Agent 核对。
+
+| 命令 | 操作 |
+| --- | --- |
+| `/devflow skills` | 只读查看当前目录的资源和清单差异。 |
+| `/devflow skills sync` | 在空闲的交互会话中，让 Agent 核对 mise 任务和资源差异，获准后再处理。 |
+| `/devflow skills ack` | 看过差异后，将当前比对基准按目标目录保存在 Pi 用户目录的 `devflow-skills/` 下。 |
+
+安装、启用扩展和移除资源都需要授权。删除清单条目只停止推荐。已有的全局和共享资源直接复用，只有本流程安装且项目独享的未修改副本才可申请移除。确认基准不会安装或卸载任何资源。
 
 ## 初始化项目
 

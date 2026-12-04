@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 在受信任的项目中，发现独立指南 `skill-config` 后，启动时离线比对清单。使用 [`/devflow skills`](README.md#使用独立的-skill-config-指南) 查看差异，`sync` 请求 Agent 按授权处理，`ack` 记录已查看的基准。清单增删不会自动安装或卸载资源。
+
 ### 更名
 
 - Git 安装源改为 `CGOSU/pi-devflow`，精简版仍使用 `@dist`。已有安装请[替换原条目的来源](README.md#更新已有的-git-安装)，避免重复加载。

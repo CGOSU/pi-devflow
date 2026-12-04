@@ -6,6 +6,7 @@ import type { createWorkflowUserControl } from './workflow/workflow-user-control
 import type { createSessionHandoff } from './session/session-handoff-runtime.ts'
 import type { createDiagnosticControls } from './diagnostics/diagnostic-controls.ts'
 import type { createHandoffDiagnostics } from './diagnostics/handoff-diagnostics.ts'
+import { registerSkillReview } from './skill-config.ts'
 
 type ControlCenter = ReturnType<typeof import('./control-center.ts').createControlCenter>
 type ScaffoldRuntime = typeof import('./scaffold-runtime.ts')
@@ -35,7 +36,8 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
     )
   }
 
-  const actions = ['init', 'advanced', 'config', 'save', 'role', 'workflow', 'fresh', 'diagnostics']
+  const skillsCommand = registerSkillReview(pi, runtimeState)
+  const actions = ['init', 'advanced', 'config', 'save', 'role', 'workflow', 'fresh', 'diagnostics', 'skills']
   const usage = `用法：/devflow [${actions.join('|')}] [参数]`
   pi.registerCommand('devflow', {
     description: '打开 Pi DevFlow 控制中心，管理角色、模型和任务工作流，按需初始化项目',
@@ -52,7 +54,7 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
           ? [...runtimeState.configuredRoleNames, 'workflow']
           : action === 'workflow'
             ? ['status', 'acknowledge', 'resume', 'retry', 'cancel', 'fresh', 'stop']
-            : []
+            : action === 'skills' ? ['sync', 'ack'] : []
       const partial = prefix.endsWith(' ') ? '' : tokens.at(-1) ?? ''
       const matches = values.filter(value => value.startsWith(partial))
       return matches.length > 0 ? matches.map(value => ({ value, label: value })) : null
@@ -68,6 +70,10 @@ export function registerExtensionCommand(pi: ExtensionAPI, runtimeState: Extensi
             process.stderr.write(`${usage}\n`)
           else
             ctx.ui.notify(usage, 'info')
+          return
+        }
+        if (action === 'skills') {
+          await skillsCommand(tokens.join(' '), ctx)
           return
         }
         if (action === 'fresh') {
