@@ -2,7 +2,9 @@
 
 Pi DevFlow 是 Pi 的开发工作流扩展。运行 `/devflow` 打开控制中心，管理角色与模型、任务、会话交接和运行诊断。日常使用无需先初始化项目。
 
-升级后请将脚本和快捷键中的 `/pi-init` 改为 `/devflow`，保留子命令和参数。原先无参数执行快速初始化的脚本应改用 `/devflow init`。旧命令已移除。扩展的 Git 安装地址、公共 Skill 名称 `pi-init-role-routing`、项目配置和历史会话标识保持不变。
+仓库已更名为 [CGOSU/pi-devflow](https://github.com/CGOSU/pi-devflow)。已通过 Git 安装的用户请先[更新安装来源](#更新已有的-git-安装)。公共 Skill 名称 `pi-init-role-routing`、项目配置和历史会话标识保持不变。
+
+升级到提供 `/devflow` 的版本后，请将脚本和快捷键中的 `/pi-init` 改为 `/devflow`，保留子命令和参数。原先无参数执行快速初始化的脚本应改用 `/devflow init`。新版已移除旧命令。
 
 ## 能做什么
 
@@ -27,13 +29,21 @@ Pi DevFlow 是 Pi 的开发工作流扩展。运行 `/devflow` 打开控制中�
 
 ### Git 精简安装（推荐）
 
-维护者首次运行下述分发工作流、生成远端 `dist` 分支后，可通过该分支安装：
+首次安装使用 `dist` 分支。
 
 ```bash
-pi install git:github.com/CGOSU/pi-init@dist
+pi install git:github.com/CGOSU/pi-devflow@dist
 ```
 
-`dist` 分支只包含 npm 白名单中的运行文件，不含 `test/`、测试运行脚本或开发依赖声明；测试仍保留在开发分支。Git 本身不会按 npm 白名单过滤，因此必须显式指定 `@dist`。已有完整仓库安装可先执行 `pi remove https://github.com/CGOSU/pi-init`，再执行上述命令切换。
+`dist` 分支只包含 npm 白名单中的运行文件，不含 `test/`、测试运行脚本或开发依赖声明。安装精简版时须显式指定 `@dist`。项目级安装加 `--local`。
+
+### 更新已有的 Git 安装
+
+1. 用 `pi list` 查看安装范围。在用户级 `~/.pi/agent/settings.json` 或项目级 `.pi/settings.json` 的 `packages` 中找到原条目。
+2. 把来源中的 `CGOSU/pi-init` 改为 `CGOSU/pi-devflow`。对象条目只改 `source`，保留原有分支、版本和资源筛选。项目若单独筛选或禁用了此包，也要更新对应来源。不要另加一份。
+3. 重启 Pi 后用 `pi list` 核对。仓库更名不会自动发布新代码，`/devflow` 是否可用取决于所用分支或版本。
+
+### 构建精简分发目录
 
 维护者可在 GitHub Actions 中手动运行 **Update dist branch**。推送到 `master` 或推送 `v*` 标签也会触发。工作流通过 mise 验证安装包并构建分发目录，内容有变时才提交并推送 `dist`，保留该分支已有历史。首次运行需要仓库允许 Actions 写入内容。若 `dist` 受分支保护限制，需配置对应写入权限。
 
@@ -69,7 +79,7 @@ pi install "$HOME/.pi/agent/local-packages/node_modules/pi-devflow"
 ### Git 安装（完整仓库）
 
 ```bash
-pi install https://github.com/CGOSU/pi-init
+pi install https://github.com/CGOSU/pi-devflow
 ```
 
 此入口用于开发，会克隆包含 `test/` 的默认分支，不受 npm `files` 白名单影响。日常使用请选择上述 `@dist` 分支。

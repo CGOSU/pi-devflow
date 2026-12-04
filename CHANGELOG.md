@@ -4,6 +4,7 @@
 
 ### 更名
 
+- Git 安装源改为 `CGOSU/pi-devflow`，精简版仍使用 `@dist`。已有安装请[替换原条目的来源](README.md#更新已有的-git-安装)，避免重复加载。
 - 包名改为 `pi-devflow`。移除旧命令 `/pi-init`，所有子命令改用 `/devflow`。非交互模式需要显式运行 `/devflow init` 才会快速初始化。现有项目配置和历史会话无需迁移。
 
 ### 兼容性
