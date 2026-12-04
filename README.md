@@ -22,14 +22,14 @@ pi install git:github.com/CGOSU/pi-init@dist
 
 `dist` 分支只包含 npm 白名单中的运行文件，不含 `test/`、测试运行脚本或开发依赖声明；测试仍保留在开发分支。Git 本身不会按 npm 白名单过滤，因此必须显式指定 `@dist`。已有完整仓库安装可先执行 `pi remove https://github.com/CGOSU/pi-init`，再执行上述命令切换。
 
-维护者可在 GitHub Actions 中手动运行 **Update dist branch**；推送 `v*` 标签时也会触发。工作流先验证安装包，再构建、提交并推送 `dist`，保留该分支已有历史，不强推；内容未变时不创建提交。首次运行需要仓库允许 Actions 写入内容；若 `dist` 受分支保护限制，需配置对应写入权限。
+维护者可在 GitHub Actions 中手动运行 **Update dist branch**。推送到 `master` 或推送 `v*` 标签也会触发。工作流通过 mise 验证安装包并构建分发目录，内容有变时才提交并推送 `dist`，保留该分支已有历史。首次运行需要仓库允许 Actions 写入内容。若 `dist` 受分支保护限制，需配置对应写入权限。
 
-本地只构建、不推送：
+在源码仓库按[开发与测试](#开发与测试)配置 mise 后，可在本地构建，无需安装开发依赖或推送分支。
 
 ```bash
-npm run build:dist
+mise run build:dist
 # 或指定一个不存在或为空的输出目录
-npm run build:dist -- /tmp/pi-init-dist
+mise run build:dist /tmp/pi-init-dist
 ```
 
 构建需要 Bash、Node/npm 和 tar；默认输出 `dist/`，不会覆盖非空目录，也不会安装依赖或同步本机插件。生成的分发目录没有开发依赖及开发命令，Pi 安装时仍会安装运行依赖并执行启动器安装脚本。
@@ -39,7 +39,7 @@ npm run build:dist -- /tmp/pi-init-dist
 在源码仓库运行以下命令，生成按 `package.json` 的 `files` 白名单打包的 `pi-init-<版本号>.tgz`；测试目录和测试运行脚本不会包含在内：
 
 ```bash
-npm run pack:plugin
+mise run pack:plugin
 ```
 
 将安装包复制到目标机器后，在其所在目录执行（文件名替换为实际版本；下例适用于 Bash）：
@@ -192,15 +192,23 @@ pi-usage 2026-08-01 2026-08-25 --output usage.svg
 
 ## 开发与测试
 
-使用 `npm ci --ignore-scripts` 安装开发依赖，避免运行本机 Pi 启动器安装脚本。`npm run check` 依次运行 Oxlint 质量检查、Antfu ESLint 风格检查和 TypeScript 类型检查；`npm run fix` 只应用 lint 和风格自动修复。Antfu 8.3 和其作用域内的 `eslint-plugin-regexp` 版本固定用于保留 Node 22.19.0 支持；升级时需在该版本重新验证干净安装。
-
-日常按改动选择测试文件：
+源码仓库使用 [mise tasks](https://mise.jdx.dev/tasks/)，沿用当前环境中的 Node.js（≥ 22.19.0）和 npm。安装插件无需 mise。首次在仓库根目录审阅 [mise.toml](mise.toml) 后运行 `mise trust`，用 `mise tasks` 查看所有任务。
 
 ```sh
-npm test -- test/runtime-diagnostics.test.js test/handoff-diagnostics.test.js
-npm test -- --test-name-pattern='故障风暴' test/global-diagnostics.test.js
-# 需要整体回归时运行；默认只发现 test/**/*.test.js
-npm test
+mise run setup   # 首次开发或依赖变更时运行，会重建 node_modules
+mise run check   # 依次运行 Oxlint、Antfu ESLint 和 TypeScript 检查
+mise run fix     # 自动修复代码质量和格式问题，会修改文件
+```
+
+`setup` 执行 `npm ci --ignore-scripts`，避免安装本机 Pi 启动器。其他任务复用同名 npm 脚本。未安装 mise 时仍可用 `npm run check`、`npm test -- test/文件名.test.js` 或 `npm run build:dist -- 输出目录`。Antfu 8.3 和其作用域内的 `eslint-plugin-regexp` 版本固定用于保留 Node 22.19.0 支持，升级时需在该版本重新验证干净安装。
+
+日常按改动选择测试文件，文件名和筛选选项直接跟在任务名后。
+
+```sh
+mise run test test/runtime-diagnostics.test.js test/handoff-diagnostics.test.js
+mise run test --test-name-pattern='故障风暴' test/global-diagnostics.test.js
+# 需要整体回归时运行，默认只发现 test/**/*.test.js
+mise run test
 ```
 
 无文件参数时，包括仅提供名称过滤选项时，使用上述受限发现范围；`test/support` 中的普通辅助模块不会被当作独立测试入口。Node 负责文件匹配和执行，[项目最低版本 Node 22.19 已支持测试 glob 与 mock timers](https://nodejs.org/download/release/v22.19.0/docs/api/test.html)。启动器保留隔离预加载与真实退出码，不解析改动来猜测应该跳过哪些测试。

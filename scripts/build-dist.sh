@@ -7,7 +7,7 @@ if [[ "$output" != /* ]]; then
   output="$PWD/$output"
 fi
 if [[ $# -gt 1 ]]; then
-  echo "用法：npm run build:dist -- [空输出目录]" >&2
+  echo "用法：mise run build:dist [空输出目录]" >&2
   exit 1
 fi
 if [[ -e "$output" ]] && { [[ ! -d "$output" ]] || [[ -n "$(ls -A -- "$output")" ]]; }; then

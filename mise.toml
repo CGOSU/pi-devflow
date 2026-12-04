@@ -1,0 +1,43 @@
+[tasks.setup]
+description = "按 package-lock.json 重装开发依赖，跳过安装脚本"
+run = "npm ci --ignore-scripts"
+
+[tasks.test]
+description = "运行测试，可指定文件和 Node 测试选项"
+run = "npm test --"
+
+[tasks.check]
+description = "依次检查代码质量、格式和类型"
+run = "npm run check"
+
+[tasks.fix]
+description = "依次修复代码质量和格式问题"
+run = "npm run fix"
+
+[tasks.lint]
+description = "用 Oxlint 检查代码质量"
+run = "npm run lint --"
+
+[tasks."lint:fix"]
+description = "用 Oxlint 自动修复代码"
+run = "npm run lint:fix --"
+
+[tasks.format]
+description = "用 ESLint 格式化代码"
+run = "npm run format --"
+
+[tasks."format:check"]
+description = "用 ESLint 检查代码格式"
+run = "npm run format:check --"
+
+[tasks.typecheck]
+description = "检查 TypeScript 类型"
+run = "npm run typecheck --"
+
+[tasks."pack:plugin"]
+description = "生成插件安装包"
+run = "npm run pack:plugin --"
+
+[tasks."build:dist"]
+description = "构建精简分发目录，可指定空输出目录"
+run = "npm run build:dist --"

@@ -28,10 +28,10 @@
 
 ## 常用命令
 
-- 测试：`npm test`
-- 质量、风格与类型检查：`npm run check`
-
-如果命令尚未补充，先检查项目现有脚本和工具链，不要猜测命令。
+- 用 `mise tasks` 查看本仓库的工程任务。
+- 用 `mise run test test/文件名.test.js` 运行相关测试。需要全量回归时运行 `mise run test`。
+- 用 `mise run check` 检查代码质量、风格和类型。
+- 未安装 mise 时可用同名 npm 脚本，例如 `npm test -- test/文件名.test.js` 和 `npm run check`。
 
 ## 工作约定
 

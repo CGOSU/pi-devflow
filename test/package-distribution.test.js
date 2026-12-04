@@ -28,13 +28,14 @@ test('插件安装包不携带测试，且保留运行所需文件', async () =>
 
     const [archive] = JSON.parse(result.stdout)
     const files = new Set(archive.files.map(file => file.path))
-    const testFiles = [...files].filter(
+    const developmentFiles = [...files].filter(
       file =>
         file.startsWith('test/')
+        || file === 'mise.toml'
         || /^scripts\/test(?:-bootstrap)?\.js$/.test(file)
         || file === 'scripts/build-dist.sh',
     )
-    assert.deepEqual(testFiles, [])
+    assert.deepEqual(developmentFiles, [])
     for (const file of [
       'package.json',
       'extensions/index.ts',
@@ -69,7 +70,7 @@ test('精简分发目录经 Git 克隆后不携带测试或开发依赖', async 
     const clone = path.join(directory, 'installed')
     runCommand('git', ['clone', '--branch', 'dist', distribution, clone], directory)
 
-    for (const file of ['test', 'scripts/test.js', 'scripts/test-bootstrap.js', 'scripts/build-dist.sh']) {
+    for (const file of ['mise.toml', 'test', 'scripts/test.js', 'scripts/test-bootstrap.js', 'scripts/build-dist.sh']) {
       assert.equal(existsSync(path.join(clone, file)), false, `不应分发 ${file}`)
     }
     const original = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
