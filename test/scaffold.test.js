@@ -237,10 +237,11 @@ test('中英文初始化保留知识库与Git身份约定，不复制插件流�
       assert.match(agents, /Project-specific purpose/)
       assert.match(agents, /npm run focused/)
       assert.match(agents, language === 'en' ? /Project-specific Constraints/ : /项目特有约束/)
-      for (const rule of ['git@github.com:CGOSU/knowledge.git', 'git pull', 'git config user.name CGOSU', 'git config user.email dev@cgosu.com']) {
+      for (const rule of ['skill-config', 'references/global.md', 'git pull --ff-only', 'git config user.name CGOSU', 'git config user.email dev@cgosu.com']) {
         assert.ok(agents.includes(rule), `${language} 初始化缺少项目约定：${rule}`)
       }
       assert.match(agents, language === 'en' ? /git push.*explicit user authorization/ : /push.*用户明确授权/)
+      assert.doesNotMatch(agents, /github\.com[:/]CGOSU\/knowledge\b/i)
       assert.doesNotMatch(agents, /pi-init:managed|Fast Path|task_workflow/)
       await assert.rejects(readFile(path.join(target, 'docs/clean-code.md')), { code: 'ENOENT' })
     }

@@ -4,7 +4,7 @@
 
 1. 先读取与任务直接相关的项目规则、项目记忆或代码；项目记忆优先按关键词定位相关段落，而非全量读取；
 2. 需要规则、事实、历史或风险时，按需读取 `docs/clean-code.md`、`docs/current-state.md`、`docs/decisions.md`、`docs/session-log.md` 和 `docs/pitfalls.md`；
-3. 仅当任务需要沉淀可复用的跨项目知识时，更新知识库 `git@github.com:CGOSU/knowledge.git`；更新前先在其本地检出中执行 `git pull`，完成后可自动创建中文 commit；push 仍须用户明确授权；
+3. 查阅或更新跨项目知识库时，遵循用户级 `skill-config` 的 `references/global.md`，项目另有明确约定时优先。指南缺失或未包含知识库规则时，仅使用已确认的知识库本地检出。只为可复用的跨项目经验写入，先在该检出中执行 `git pull --ff-only`，失败则暂停更新。知识库改动可单独创建中文 commit，push 须用户明确授权。
 4. 本仓库 Git 身份使用 `git config user.name CGOSU` 和 `git config user.email dev@cgosu.com`；
 5. 本仓库任务完成并通过适用检查后，默认自动创建中文 commit，仅包含明确归属于本任务的改动；若已有/暂存改动无法安全区分，先暂停提交并说明。push 必须得到用户明确授权。
 
