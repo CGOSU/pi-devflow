@@ -23,7 +23,7 @@ Check each command's scope and filtering options before running it. For routine 
 
 ## Project-specific Constraints
 
-- Only when a task produces reusable cross-project knowledge, update `https://github.com/CGOSU/knowledge.git`; run `git pull` in its local checkout first, then a Chinese-language commit may be created automatically. `git push` still requires explicit user authorization.
+- To read or update the cross-project knowledge base, follow `references/global.md` in the user-level `skill-config` unless the project explicitly overrides it. If the guide or its knowledge base rules are missing, use only a confirmed local checkout. Write only reusable cross-project knowledge. Run `git pull --ff-only` in that checkout first and stop the update if it fails. Knowledge base changes may be committed separately in Chinese. `git push` requires explicit user authorization.
 - Use `git config user.name CGOSU` and `git config user.email dev@cgosu.com` for this repository.
 - After the whole task is complete and applicable checks pass, automatically create a Chinese-language commit by default, containing only changes clearly attributable to that task. Pause and explain if existing or staged changes cannot be safely separated; do not create an empty commit when nothing changed. Follow any explicit user or project override. `git push` requires explicit user authorization.
 - For JS/TS projects without a specified package manager or established toolchain, default to pnpm. Use the corresponding pnpm commands for dependency installation, scripts, and tool execution.
