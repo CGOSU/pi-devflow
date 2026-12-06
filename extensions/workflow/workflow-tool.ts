@@ -42,7 +42,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
       'status默认返回可行动摘要。缺少checkpoint的有效来源ID时按需一次status(detail=full)，从任务记忆正文取observations[].id及revision；已知有效来源和当前revision直接复用，已有ID的原文用status(evidenceIds)定向读取，不重复查询无变化状态。checkpoint按需保存，不是complete、block或交接的新增前置条件。',
       '用户明确要求准备会话交接时，checkpoint只保存进展，不暂停活动任务。由当前执行角色按需保留进展，再对未完成任务如实block并保留未知结果；不伪造complete，不仅因保存checkpoint自动block。已task-blocked无需为交接retry；reload后先确认原执行职责，职责确认不解除业务暂停。工具与回合结束后由用户执行/devflow fresh预览并核验其余安全条件，不提前声称可交接。',
       `Architect 在 task_workflow 上只允许 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}；实现、验证与结果提交必须由当前执行角色负责。`,
-      '每项任务用 task 写清交付物、非目标和单项限制，用 acceptanceCriteria 写明通过条件。共同约束只填顶层 constraints。不要按读取→修改→测试机械拆分。必要事实先调查，远期不确定内容在边界细化。关键疑问阻塞执行时按运行时下一步交 architect 判断，缺少权限时直接 block，不建立正式证据或嵌套协议。',
+      '每项任务用 task 写清交付物、非目标和单项限制，用 acceptanceCriteria 写明通过条件。需要视觉判断时，按公共 Skill 的 UI 视觉验收写明目标和场景。共同约束只填顶层 constraints。不要按读取→修改→测试机械拆分。必要事实先调查，远期不确定内容在边界细化。关键疑问阻塞执行时按运行时下一步交 architect 判断，缺少权限时直接 block，不建立正式证据或嵌套协议。',
       'files通常用于定位和预估涉及范围；目标、验收与公共契约不变时，执行者可自主补充必要直接关联的helper、调用方、测试和构建接线，不仅因文件未列出就block、换角或request-replan。明确禁止修改、隔离和权限边界仍是硬约束，不借关联文件扩展业务目标；目标、验收、公共契约或硬边界确需改变时走原重规划与确认流程。',
       '真实验证指检查实际执行且适合当前验收，不默认真机、人工浏览器或完整端到端。复杂集成/迁移优先打通最小代表性链路，先验证关键假设再扩展覆盖；环境决定关键行为、特定环境故障或系统集成验收需要时，选择最小目标环境验证。仅当前必需验收或正确性关键缺口阻塞；明确安排后续的系统/人工验收保留待办，不扩大当前代码任务，不自行删改已有必需验收。未测试不等于outcomeUnknown，有效结果按变更范围复用。',
       'workflowMode=auto默认仅按任务数跳过不超过两项的计划，不自动评估风险。计划需要持久检查点、恢复或职责调度时，在plan显式设置orchestration=required；按真实交付物拆分，不为触发编排凑任务。off仍拒绝规划。reviewRequired=true仅用于用户最初要求架构审阅的情形。',
