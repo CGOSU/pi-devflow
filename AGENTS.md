@@ -53,26 +53,12 @@ Pi 开发工作流扩展，通过 `/devflow` 管理职责、模型、任务、�
 - 只记录实际执行的验证及真实结果；复用结果时说明依据，不把未执行检查描述为通过。
 
 <!-- pi-init:managed:start fast-path-wrap-up -->
-## Fast Path 收尾优先级
+## Fast Path 项目约定
 
-Fast Path 仅按全局 `AGENTS.md` 的自动适用条件和下方项目限制判断。满足条件时，本节优先于通用会话收尾规则。安全、权限、需求确认、职责边界、上下文恢复与必要验证始终优先。
+适用条件、执行和退出规则见公共 Skill 的[自动 Fast Path](skills/pi-init-role-routing/SKILL.md#自动-fast-path) 和 [UI 视觉验收](skills/pi-init-role-routing/SKILL.md#ui-视觉验收)。
 
-- 只修改明确目标及保持仓库一致性所必需的直接关联内容；
-- 不仅因任务不符合自动 Fast Path 适用条件而创建 `task_workflow` 或额外书面计划；任务本身独立要求架构规划或工作流时仍须遵循；
-- 不为判断是否需要留痕而预读或更新 `docs/current-state.md`、`docs/decisions.md`、`docs/session-log.md` 和 `docs/pitfalls.md`；
-- 不默认运行 test、typecheck、lint、formatter、build 或 dev server，只进行必要的静态核对；
-- 不因规划或例行留痕额外切换角色，但职责路由、上下文恢复门和 architect 禁止执行的边界仍然有效。
-
-若目标文件本身就是文档或项目记录，可以定向读取和修改该目标，不因此退出 Fast Path。
-
-出现以下任一情况时不适用 Fast Path。
-
-- UI 改动需要视觉判断，按公共 Skill 的 [UI 视觉验收](skills/pi-init-role-routing/SKILL.md#ui-视觉验收) 执行。
-- 修改 API、数据结构、依赖、架构、业务规则、权限、路由、交互或无障碍语义（必要的字段名称修改或字段映射变更除外）；
-- 产生后续开发需要依赖的新事实、重要决策、遗留问题、关键验证结果或可复发陷阱；
-- 修改范围不再局部、低风险或可逆。
-
-用户明确要求测试、构建、更新其他文档或执行 Git 收尾时，只增加对应动作，并继续遵循相应职责规则。
+- 本仓库也允许对明确指定的文档或项目记录做符合其余条件的微调。只定向读取和修改目标，无需为例行留痕预读其他项目记忆。
+- 产生后续开发需要依赖的新事实、重要决策、遗留问题、关键验证结果或可复发陷阱时，退出 Fast Path，按下节更新对应记录。
 <!-- pi-init:managed:end fast-path-wrap-up -->
 
 ## 会话收尾
