@@ -52,7 +52,9 @@ test('verification is normalized, persisted and deeply isolated from caller and 
 })
 
 test('statuses alone determine failure, pending and success even when descriptions say the opposite', () => {
-  const state = complete(running(), [record('passed', 'expected failure error case'), record('failed', 'no errors, 0 failures'), record('not-run', 'manual system acceptance deferred')])
+  const verification = [record('passed', 'expected failure error case'), record('failed', 'no errors, 0 failures'), record('not-run', 'manual system acceptance deferred')]
+  const params = validateToolArguments({ name: 'task_workflow', parameters: taskWorkflowParameters }, { name: 'task_workflow', arguments: { action: 'complete', verification } })
+  const state = complete(running(), params.verification)
   const view = createWorkflowTaskCompletionView(state.tasks[0])
   assert.equal(view.task.verificationFailures.length, 1)
   assert.ok(view.task.verificationFailures[0].includes('no errors, 0 failures'))

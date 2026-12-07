@@ -12,6 +12,14 @@ import { workflowHandoffIdentity } from '../src/workflow.ts'
 
 const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
 const idleRuntime = { workflowDispatchInFlight: false }
+const constraints = ['保留现有导入接口', '只使用本地校验数据']
+const firstTask = {
+  id: 'first',
+  role: 'developer-test',
+  task: '校验导入记录，保留重复记录的顺序',
+  files: ['src/first.ts', 'test/import.test.js'],
+  acceptanceCriteria: ['缺少编号时返回原始行号', '已有编号时原样保留前导零'],
+}
 
 async function createTaskHarness(directory, options = {}) {
   await mkdir(path.join(directory, '.pi'), { recursive: true })
@@ -26,7 +34,8 @@ async function createTaskHarness(directory, options = {}) {
     summary: '任务启动生命周期',
     sessionId: 'test-session',
     executor: 'local',
-    tasks: [{ id: 'first', role: 'developer-test', task: '执行第一项', files: ['src/first.ts'], acceptanceCriteria: ['完成'] }],
+    constraints,
+    tasks: [firstTask],
   }, 100)
   const harness = createExtensionHarness([
     { type: 'custom', customType: 'pi-init-workflow', data: initial },
@@ -247,6 +256,7 @@ test('派发中的同步任务消息消费不会被后续 queued 写入覆盖', 
 test('无进展时先发一次纠偏续跑，仍无结果则暂停且不再自动派发', async () => {
   await withTempDirectory(async (directory) => {
     const harness = await createTaskHarness(directory, { deferSendMessagePersistence: true })
+    const dispatch = latestTaskMessage(harness)
     const runUnfinishedTurn = async () => {
       const message = harness.sentMessages.at(-1).message
       await emitExtensionEvent(harness, 'agent_start')
@@ -259,10 +269,18 @@ test('无进展时先发一次纠偏续跑，仍无结果则暂停且不再自�
 
     await runUnfinishedTurn()
     assert.equal(latestWorkflow(harness).nudgeCount, 1)
+    const reminder = harness.sentMessages.at(-1).message
+    assert.equal(reminder.customType, 'pi-init-workflow-continuation')
     await runUnfinishedTurn()
     assert.equal(latestWorkflow(harness).status, 'running')
     assert.equal(latestWorkflow(harness).nudgeCount, 2)
     const correction = harness.sentMessages.at(-1).message
+    assert.equal(correction.customType, 'pi-init-workflow-continuation')
+    for (const message of [dispatch, reminder, correction]) {
+      assert.equal(message.details.taskId, firstTask.id)
+      for (const value of [firstTask.task, ...constraints, ...firstTask.files, ...firstTask.acceptanceCriteria])
+        assert.ok(message.content.includes(value), `${message.customType} 遗漏 ${value}`)
+    }
     assert.match(correction.content, /停止重复查询|反复读取/)
     assert.match(correction.content, /未知.*操作|副作用/)
 

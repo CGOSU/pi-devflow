@@ -1,4 +1,5 @@
-import { isRecord } from './value-guards.ts'
+import { isRecord, isStringMember } from './value-guards.ts'
+import { WORKFLOW_VERIFICATION_STATUSES } from './workflow-protocol.ts'
 import type { WorkflowVerification, WorkflowVerificationRecord } from './workflow-types.ts'
 
 type VerificationResult<T> = { ok: true, value: T } | { ok: false, code: string, message: string }
@@ -14,8 +15,8 @@ function parseRecord(value: unknown, stored: boolean): VerificationResult<Workfl
     return fail('STATUS_MISSING', '验证项缺少 status')
   if (typeof value.status !== 'string')
     return fail('STATUS_TYPE', '验证状态必须是字符串')
-  if (!['passed', 'failed', 'not-run'].includes(value.status))
-    return fail('STATUS_INVALID', '验证状态仅支持 passed、failed、not-run')
+  if (!isStringMember(WORKFLOW_VERIFICATION_STATUSES, value.status))
+    return fail('STATUS_INVALID', '验证状态仅支持 ' + WORKFLOW_VERIFICATION_STATUSES.join('、'))
   for (const field of ['check', 'details', ...(value.sourceSessionId !== undefined ? ['sourceSessionId'] : [])]) {
     if (value[field] === undefined)
       return fail('MISSING', '验证项缺少 ' + field)
@@ -28,7 +29,7 @@ function parseRecord(value: unknown, stored: boolean): VerificationResult<Workfl
     ok: true,
     value: {
       check: (value.check as string).trim(),
-      status: value.status as WorkflowVerification['status'],
+      status: value.status,
       details: (value.details as string).trim(),
       ...(value.sourceSessionId !== undefined ? { sourceSessionId: (value.sourceSessionId as string).trim() } : {}),
     },
