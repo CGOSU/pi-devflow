@@ -235,9 +235,12 @@ test('session_start 按恢复原因和 branch 内容重新锁定职责', async (
     ['resume', [{ type: 'message' }], true],
     ['fork', [{ type: 'message' }], true],
     ['startup', [{ type: 'message' }], true],
+    ['startup', [{ type: 'message' }, { type: 'model_change' }, { type: 'thinking_level_change' }], true],
+    ['startup', [{ type: 'custom', customType: 'extension-state', data: {} }], true],
     ['new', [{ type: 'message' }], false],
     ['startup', [], false],
     ['reload', [], false],
+    ['reload', [{ type: 'model_change' }, { type: 'thinking_level_change' }], false],
   ]
   for (const [reason, branch, expectedPending] of cases) {
     const harness = createExtensionHarness(branch)

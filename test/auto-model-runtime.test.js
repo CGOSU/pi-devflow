@@ -11,7 +11,7 @@ import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { autoBaselineForRole, hasAutoBoundaryBaseline, parseAutoModel, validateAutoModelCapabilities } from '../src/auto-model.ts'
 import { mergeRoleConfigData, resolveRoleConfig, resolveRoleModel } from '../src/roles.ts'
 import { withTempDirectory } from './support/temp-directory.js'
-import { createExtensionHarness } from './support/extension-harness.js'
+import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { configureAutoModel, configureModelStrategy } from '../extensions/role/model-strategy-menu.ts'
 
 const fixed = { provider: 'test', model: 'fixed', initialThinkingLevel: 'medium', minThinkingLevel: 'low', maxThinkingLevel: 'high' }
@@ -1054,7 +1054,7 @@ test('Auto pre-applies fixed model before AgentSession.prompt validates missing 
 
 test('session_start applies Auto fixed model when host model is missing or mismatched, while respecting recovery and legacy gates', async () => {
   const autoFixed = { provider: 'openai-codex', id: 'gpt-6.1-sol', reasoning: true }
-  for (const initialModel of [undefined, { provider: 'other-provider', id: 'broken-model' }]) {
+  for (const initialModel of [{ provider: 'other-provider', id: 'broken-model' }, undefined]) {
     await withTempDirectory(async (cwd) => {
       await mkdir(join(cwd, '.pi'), { recursive: true })
       await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
@@ -1071,18 +1071,26 @@ test('session_start applies Auto fixed model when host model is missing or misma
           architect: { provider: 'nonexistent', model: 'unconfigured', thinkingLevel: 'high' },
         },
       }))
-      const harness = createExtensionHarness([], {
+      // Pi records the initial settings before it emits session_start, even on a new session.
+      const branch = [{ type: 'thinking_level_change', thinkingLevel: 'off' }]
+      if (initialModel)
+        branch.unshift({ type: 'model_change', provider: initialModel.provider, modelId: initialModel.id })
+      const harness = createExtensionHarness(branch, {
         cwd,
         trusted: true,
         model: initialModel,
         availableModels: [autoFixed],
         thinkingLevel: 'off',
       })
-      for (const handler of harness.handlers.get('session_start') ?? []) {
-        await handler({ type: 'session_start', reason: 'startup' }, harness.context)
-      }
+      await emitExtensionEvent(harness, 'session_start', { reason: 'startup' })
       assert.deepEqual(harness.context.model, autoFixed)
       assert.equal(harness.getThinkingLevel(), 'high')
+      const input = await emitExtensionEvent(harness, 'input', { text: '什么情况', source: 'interactive' })
+      assert.equal(input.action, 'continue')
+      await emitExtensionEvent(harness, 'before_agent_start', { prompt: '什么情况', systemPromptOptions: { sections: {} } })
+      await emitExtensionEvent(harness, 'agent_start')
+      await emitExtensionEvent(harness, 'before_provider_request', { payload: {} })
+      assert.deepEqual(harness.aborts, [])
     })
   }
 
