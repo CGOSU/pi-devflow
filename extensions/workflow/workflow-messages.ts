@@ -49,7 +49,7 @@ function taskDirectionGuidance(role: string) {
 function taskCompletionGuidance(role: string, allowedToolsText: string) {
   if (role === 'architect')
     return architectRuntimeGuidance(allowedToolsText)
-  return '需要保留阶段进展时按需用task_workflow(checkpoint)，它只保存进展、不暂停任务，也不是complete、block或交接的新增前置条件；缺少有效来源ID时一次status(detail=full)取得任务记忆observations[].id和revision，已有有效来源及当前revision可复用，不猜ID或循环查询。达到当前确认的验收标准并完成适用检查后调用complete，提供completionSummary、implementationRationale和verification；verification须为{check,status,details}对象数组，status仅passed/failed/not-run，不接受文字数组、不以说明文字猜测状态；可用evidenceIds引用本任务真实成功工具结果，已完成直接依赖的来源仅供只读历史复用，不证明当前版本或需求全部满足。确有阻塞或用户明确要求暂停（含准备会话交接）时如实block并保留未知结果；工具与回合结束后由fresh核验交接条件。身份由运行时绑定，不重做已完成调查、不重放未知副作用。'
+  return 'checkpoint 按需保存进展，任务仍在执行。复用有效来源和当前 revision，缺来源时用一次 status(detail=full) 取 observations[].id 和 revision。满足当前验收后调用 complete，填写 completionSummary、implementationRationale 和 verification。evidenceIds 可引用本任务成功工具结果，直接依赖的历史验证仅供参考。受阻或用户要求暂停、准备交接时调用 block，保留未知结果。工具与回合结束后由用户运行 /devflow fresh 核验交接条件。'
 }
 
 export type WorkflowMessageDependencies = {
@@ -89,12 +89,12 @@ export function createWorkflowMessages(
       task.goalId ? `目标归属与约束（同一执行队列）：${JSON.stringify(workflowState.goals?.find(goal => goal.id === task.goalId))}` : '',
       `队列优先级：${task.priority ?? 0}；先满足依赖，再比较优先级。`,
       `当前任务（${task.id}，角色 ${task.role}）：${task.task}`,
-      `当前任务：${task.id}；结果由运行时绑定本轮派发身份，不要手填身份或套用旧回合结果。`,
+      `当前任务：${task.id}。本轮派发身份由运行时绑定，不要手填身份或套用旧回合结果。`,
       `定位与预估涉及的文件或目录：${task.files.join(', ')}`,
       `验收标准：\n${task.acceptanceCriteria.map(item => `- ${item}`).join('\n')}`,
       taskRoleGuidance(task.role, allowedToolsText),
-      '围绕当前可验收交付物连续调查、实现、验证及必要直接关联说明；已授权的整项 Git 收尾可由同一实现责任人完成，但不得夺取其他显式任务，不按操作步骤反复换角。files通常是定位与预估范围；目标、验收和公共契约不变时，可自主补充必要直接关联的helper、调用方、测试或构建接线，不因文件未列出就阻塞或重规划。明确禁止修改、隔离与权限边界仍须遵守，不借此扩展业务目标；目标、验收、公共契约或硬边界确需改变时走原重规划与确认流程。',
-      '验证按当前确认验收和风险覆盖相关行为与失败边界。需要视觉判断时，按公共 Skill 的 UI 视觉验收查看实际渲染。真实指实际执行，不默认真机、人工浏览器或全链路。复杂集成/迁移优先最小代表性贯通链路，尽早验证关键假设再扩展。目标环境决定关键行为时做最小验证，不自动触发生产操作或真机全链路。明确安排后续的系统/人工验收记录待办，不扩大当前任务，也不自行降级已有必需验收。未测试不是outcomeUnknown。来源及配置未变时复用有效结果，不因收尾重跑全仓检查。命令和管道须保留被验证程序的真实退出码。',
+      'files 供定位，可补齐本任务直接关联的文件。遵守明确的范围、隔离和权限限制。需改变目标、验收、公共契约或硬边界时先重规划并确认。',
+      '按上述验收条件和风险验证，涉及视觉判断时查看实际渲染。保留被验证命令的真实退出码，明确后置的人工或系统验收列入待办。',
       note ? `调度提示：${note}` : '',
       taskToolGuidance(task.role, allowedToolsText),
       taskDirectionGuidance(task.role),

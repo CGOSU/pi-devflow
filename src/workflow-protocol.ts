@@ -40,3 +40,4 @@ export const WORKFLOW_STATUSES = ['running', 'paused', 'replanning', 'completed'
 export const WORKFLOW_TASK_STATUSES = ['pending', 'in_progress', 'completed', 'blocked'] as const satisfies readonly WorkflowTaskStatus[]
 export const WORKFLOW_AUDIT_TASK_STATUSES = [...WORKFLOW_TASK_STATUSES, 'superseded'] as const satisfies readonly WorkflowTaskStatus[]
 export const WORKFLOW_REVISION_STATUSES = ['requested', 'applied', 'discarded'] as const satisfies readonly WorkflowRevisionStatus[]
+export const WORKFLOW_VERIFICATION_STATUSES = ['passed', 'failed', 'not-run'] as const
