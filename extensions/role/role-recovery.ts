@@ -53,7 +53,9 @@ export function createRoleRecovery(
       state.roleRecoveryPending = true
       return
     }
-    if (branch.length > 0 && SESSION_REARM_REASONS.has(reason ?? '') && !isPendingEntry(entry)) {
+    // Pi seeds a new branch with model and thinking selections before session_start.
+    if (SESSION_REARM_REASONS.has(reason ?? '') && !isPendingEntry(entry)
+      && branch.some(item => item.type !== 'model_change' && item.type !== 'thinking_level_change')) {
       enterPending(reason ?? 'startup')
       return
     }
