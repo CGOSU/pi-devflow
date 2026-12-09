@@ -1,11 +1,9 @@
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
-import { isDeepStrictEqual } from 'node:util'
 import type { ContextEventResult, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { hydrateWorkflowState, workflowActionIdentity } from '../../src/workflow.ts'
+import { workflowActionIdentity } from '../../src/workflow.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
-import { latestWorkflowRecoverySource } from '../workflow/workflow-recovery-source.ts'
 import { nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
-import { type ContextMessage, branchContainsExactlyOneAnchor, carriesUserConstraints, failOpen, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, messageRecord } from './role-context-protocol.ts'
+import { type ContextMessage, branchContainsExactlyOneAnchor, carriesUserConstraints, failOpen, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, messageRecord, verifyPersistedWorkflowSnapshot } from './role-context-protocol.ts'
 
 // Internal runtime state only: persisted message labels never establish this boundary.
 export function isWaitingWorkflowBoundary(state: ExtensionRuntimeState) {
@@ -25,12 +23,8 @@ export function waitingContextView(state: ExtensionRuntimeState, messages: Conte
       return fail('等待调度的恢复状态尚未确认')
     const sessionId = ctx.sessionManager.getSessionId()
     const branch = ctx.sessionManager.getBranch()
-    const source = latestWorkflowRecoverySource(branch)
-    const saved = hydrateWorkflowState(source.entry?.data)
-    const current = hydrateWorkflowState(workflow)
-    if (workflow.sessionId !== sessionId || !source.entryId || source.entry?.customType !== 'pi-init-workflow'
-      || branch.filter(entry => entry.id === source.entryId).length !== 1
-      || !saved.ok || !current.ok || !isDeepStrictEqual(saved.value, current.value))
+    const source = workflow.sessionId === sessionId ? verifyPersistedWorkflowSnapshot(branch, workflow, { requireWorkflowEntry: true }) : undefined
+    if (!source)
       return fail('等待调度快照与当前 branch/工作流不一致')
     const anchor = branch.slice(0, source.index).findLast(entry => entry.type === 'custom_message'
       && [WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE].includes(entry.customType))

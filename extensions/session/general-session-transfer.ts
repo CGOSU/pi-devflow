@@ -12,10 +12,9 @@ import {
   abortPreparedTransfer,
   cancelTransferUnderLock,
   commitTransferDecision,
-  preflightTransferAbandon,
   readHandoffArchive,
   replaceHandoffSession,
-  scanTransferAbandonBlocker,
+  runTransferAbandonPreflight,
   verifyTargetActivationDecision,
   withTransferLock,
   type TransferCoordinationKey,
@@ -332,26 +331,17 @@ export function createGeneralSessionTransfer(pi: ExtensionAPI, state: ExtensionR
         pi.appendEntry(GENERAL_TRANSFER_ENTRY, { ...pending, phase: 'cancelled' })
     }
     if (pending && key) {
-      const preflight = preflightTransferAbandon(key)
-      if (preflight.status === 'blocked') {
-        ctx.ui.notify(preflight.message, preflight.level)
+      const preflightStep = await runTransferAbandonPreflight(ctx, {
+        key,
+        isUnchanged,
+        appendCancelled,
+        onRecovered: () => {
+          storageUncertain = false
+          ctx.ui.notify('已放弃本次交接，当前会话恢复可用；如需交接，请先用 session_handoff 重新准备，再执行 /devflow fresh。', 'info')
+        },
+      })
+      if (preflightStep === 'done')
         return
-      }
-      if (preflight.status === 'already-cancelled') {
-        const recovery = await cancelTransferUnderLock({ key, isUnchanged, appendCancelled })
-        if (!recovery.ok) {
-          ctx.ui.notify(recovery.message, recovery.level)
-          return
-        }
-        storageUncertain = false
-        ctx.ui.notify('已放弃本次交接，当前会话恢复可用；如需交接，请先用 session_handoff 重新准备，再执行 /devflow fresh。', 'info')
-        return
-      }
-      const scanBlocker = scanTransferAbandonBlocker(key)
-      if (scanBlocker) {
-        ctx.ui.notify(scanBlocker.message, scanBlocker.level)
-        return
-      }
     }
     const message = (key
       ? [

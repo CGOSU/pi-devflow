@@ -560,6 +560,43 @@ export async function cancelTransferUnderLock(options: {
   }
 }
 
+export async function runTransferAbandonPreflight(ctx: ExtensionCommandContext, options: {
+  key: TransferCoordinationKey
+  alreadyCancelledLocally?: boolean
+  isUnchanged: () => boolean
+  appendCancelled: () => void
+  onRecovered: () => void
+}): Promise<'proceed' | 'done'> {
+  const preflight = preflightTransferAbandon(options.key)
+  if (preflight.status === 'blocked') {
+    ctx.ui.notify(preflight.message, preflight.level)
+    return 'done'
+  }
+  if (options.alreadyCancelledLocally) {
+    options.onRecovered()
+    return 'done'
+  }
+  if (preflight.status === 'already-cancelled') {
+    const recovery = await cancelTransferUnderLock({
+      key: options.key,
+      isUnchanged: options.isUnchanged,
+      appendCancelled: options.appendCancelled,
+    })
+    if (!recovery.ok) {
+      ctx.ui.notify(recovery.message, recovery.level)
+      return 'done'
+    }
+    options.onRecovered()
+    return 'done'
+  }
+  const scanBlocker = scanTransferAbandonBlocker(options.key)
+  if (scanBlocker) {
+    ctx.ui.notify(scanBlocker.message, scanBlocker.level)
+    return 'done'
+  }
+  return 'proceed'
+}
+
 type ReplacementContext = Parameters<NonNullable<NonNullable<Parameters<ExtensionCommandContext['newSession']>[0]>['withSession']>>[0]
 
 /** One replacement lifecycle for both background and workflow transfers. Never use the old context after replacement. */

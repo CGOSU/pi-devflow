@@ -180,14 +180,15 @@ export function generalHandoffBranchHash(branch: readonly SessionEntry[], toolCa
       return true
     const m = entry.message
     if (snapshotIndex >= 0 && index > snapshotIndex && m.role === 'assistant' && history.ok
-      && history.value.undispatched.has(m) && m.content.every(block => block.type === 'toolCall' || block.type === 'thinking')) {
+      && history.value.undispatched.has(m) && Array.isArray(m.content)
+      && m.content.every(block => block.type === 'toolCall' || block.type === 'thinking')) {
       recoveryTargets.add(entry.id)
       return false
     }
     if (m.role === 'toolResult')
       return m.toolCallId !== toolCallId
     if (m.role === 'assistant')
-      return m.content.some(block => block.type === 'toolCall' && (block.id !== toolCallId || block.name !== GENERAL_HANDOFF_TOOL))
+      return !Array.isArray(m.content) || m.content.some(block => block.type === 'toolCall' && (block.id !== toolCallId || block.name !== GENERAL_HANDOFF_TOOL))
     return true
   }).map(entry => entry.id))
 }

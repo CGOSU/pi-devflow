@@ -11,11 +11,10 @@ import {
   abortPreparedTransfer,
   cancelTransferUnderLock,
   commitTransferDecision,
-  preflightTransferAbandon,
   readHandoffArchive as readArchive,
   readHandoffArchiveCached as readArchiveCached,
   replaceHandoffSession,
-  scanTransferAbandonBlocker,
+  runTransferAbandonPreflight,
   verifyTargetActivationDecision,
   withTransferLock,
   type TransferCoordinationKey,
@@ -597,30 +596,15 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
         && !state.agentRunActive && ctx.sessionManager.getSessionId() === current.sessionId
     }
     const appendCancelled = () => pi.appendEntry(SESSION_HANDOFF_ENTRY, { ...intent, phase: 'cancelled' })
-    const preflight = preflightTransferAbandon(key)
-    if (preflight.status === 'blocked') {
-      ctx.ui.notify(preflight.message, preflight.level)
+    const preflightStep = await runTransferAbandonPreflight(ctx, {
+      key,
+      alreadyCancelledLocally: intent.phase === 'cancelled',
+      isUnchanged: sourceUnchanged,
+      appendCancelled,
+      onRecovered: () => restoreAbandonedWorkflow(ctx, current),
+    })
+    if (preflightStep === 'done')
       return
-    }
-    if (intent.phase === 'cancelled') {
-      // The abandon was already recorded; only the restored workflow state failed to save last time.
-      restoreAbandonedWorkflow(ctx, current)
-      return
-    }
-    if (preflight.status === 'already-cancelled') {
-      const recovery = await cancelTransferUnderLock({ key, isUnchanged: sourceUnchanged, appendCancelled })
-      if (!recovery.ok) {
-        ctx.ui.notify(recovery.message, recovery.level)
-        return
-      }
-      restoreAbandonedWorkflow(ctx, current)
-      return
-    }
-    const scanBlocker = scanTransferAbandonBlocker(key)
-    if (scanBlocker) {
-      ctx.ui.notify(scanBlocker.message, scanBlocker.level)
-      return
-    }
     if (!ctx.hasUI) {
       ctx.ui.notify('[TRANSFER_PENDING] 放弃交接需要交互确认；来源保持冻结。', 'warning')
       return

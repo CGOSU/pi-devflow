@@ -285,11 +285,13 @@ export function sessionHandoffSeed(packet: SessionHandoffPacket, snapshot: Sessi
   return seed
 }
 export function importedWorkflow(packet: Pick<SessionHandoffSnapshot, 'workflow'>, sessionId: string) {
-  if (!sessionId || sessionId === packet.workflow.sessionId)
+  const targetSessionId = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!targetSessionId || targetSessionId === packet.workflow.sessionId)
     throw new Error('目标必须是新的session')
   const next = cloneState(packet.workflow)
   delete next.stoppedAt
-  next.sessionId = sessionId
+  delete next.continuation
+  next.sessionId = targetSessionId
   next.recoveryGeneration++
   next.status = 'paused'
   next.pauseReason = SESSION_HANDOFF_IMPORTED

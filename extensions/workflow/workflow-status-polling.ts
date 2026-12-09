@@ -391,7 +391,7 @@ export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeSta
       reset()
       scope = identity
     }
-    if (!workflow || (!task && !reviewOnly) || !['running', 'replanning', 'paused'].includes(workflow.status))
+    if (!workflow || !['running', 'replanning', 'paused'].includes(workflow.status) || (workflow.status === 'running' && !task))
       return { stop: false as const }
     // Review rejections share the gate code; unhashable inputs share a separate bucket.
     const key = reviewOnly ? event.code : fingerprint([event.toolName, event.action, event.role, event.code])

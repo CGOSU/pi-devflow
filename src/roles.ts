@@ -29,7 +29,7 @@ export const ROLE_LABELS: Record<string, string> = {
 }
 
 export function roleLabel(role: string): string {
-  return ROLE_LABELS[role] ?? role
+  return hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role] : role
 }
 
 function readProperty(value: unknown, key: string): unknown {
@@ -377,11 +377,16 @@ function stagedRoleModels(changes: Record<string, unknown>): Record<string, unkn
     if (!isRecord(changes.roleModels)) {
       throw configError('ROLE_MODELS_INVALID_TYPE', '暂存的 roleModels 必须是对象')
     }
-    Object.assign(result, changes.roleModels)
+    for (const [rawRole, value] of Object.entries(changes.roleModels)) {
+      const normalized = normalizeRoleId(rawRole)
+      result[normalized.ok ? normalized.value : rawRole] = value
+    }
   }
-  for (const [role, value] of Object.entries(changes)) {
-    if (!CONFIG_METADATA_KEYS.has(role) && roleModelLike(value))
-      result[role] = value
+  for (const [rawRole, value] of Object.entries(changes)) {
+    if (!CONFIG_METADATA_KEYS.has(rawRole) && roleModelLike(value)) {
+      const normalized = normalizeRoleId(rawRole)
+      result[normalized.ok ? normalized.value : rawRole] = value
+    }
   }
   return result
 }

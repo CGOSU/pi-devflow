@@ -436,23 +436,81 @@ export function taskMemoryText(view: TaskMemoryView) {
   const memory = view.memory
   return '[任务工作记忆；历史观察不是当前执行授权]\n' + JSON.stringify({ revision: memory.revision, progressRevision: memory.progressRevision, taskId: memory.identity.taskId, checkpoint: memory.checkpoint, observations: memory.observations, omittedObservations: memory.omittedObservations, applicability: view.applicability, evidence: view.evidence }) + '\n来源ID取observations[].id（工具结果的session entry ID），不使用toolCallId或messageEntryId；已有可核验来源可复用。原结果可用 task_workflow(status, evidenceIds=[来源ID]) 定向读取，不必重跑。需要保留阶段进展时按需checkpoint，提交expectedMemoryRevision=' + memory.revision + '，不是complete、block或交接的新增前置条件；工具成功不等于测试或需求验收。matches-checkpoint-files仅表示声明文件与登记时一致，不证明完整依赖或测试当时版本。'
 }
+type BranchSourceIndex = {
+  length: number
+  lastEntry: Entry | undefined
+  indexById: Map<string, number>
+  ownerByCallId: Map<string, { ownerIndex: number, call: { type: 'toolCall', id: string, name: string, arguments: unknown } }>
+  anchorAtOrBefore: Int32Array
+}
+const branchSourceIndexCache = new WeakMap<Entry[], BranchSourceIndex>()
+
+function getBranchSourceIndex(branch: Entry[]): BranchSourceIndex {
+  const cached = branchSourceIndexCache.get(branch)
+  const lastEntry = branch.length > 0 ? branch[branch.length - 1] : undefined
+  if (cached && cached.length === branch.length && cached.lastEntry === lastEntry)
+    return cached
+  const indexById = new Map<string, number>()
+  const ownerByCallId = new Map<string, { ownerIndex: number, call: { type: 'toolCall', id: string, name: string, arguments: unknown } }>()
+  const anchorAtOrBefore = new Int32Array(branch.length)
+  let latestAnchor = -1
+  for (let i = 0; i < branch.length; i++) {
+    const entry = branch[i]
+    if (entry.id !== undefined && !indexById.has(entry.id))
+      indexById.set(entry.id, i)
+    anchorAtOrBefore[i] = latestAnchor
+    if (entry.type === 'custom_message' && entry.customType === WORKFLOW_TASK_MESSAGE_TYPE) {
+      latestAnchor = i
+    }
+    else if (entry.type === 'message' && entry.message.role === 'assistant' && Array.isArray(entry.message.content)) {
+      for (const part of entry.message.content) {
+        if (part && part.type === 'toolCall' && typeof part.id === 'string') {
+          ownerByCallId.set(part.id, { ownerIndex: i, call: part as { type: 'toolCall', id: string, name: string, arguments: unknown } })
+        }
+      }
+    }
+  }
+  const index: BranchSourceIndex = { length: branch.length, lastEntry, indexById, ownerByCallId, anchorAtOrBefore }
+  branchSourceIndexCache.set(branch, index)
+  return index
+}
+
 export function readTaskSourceObservation(branch: Entry[], id: string, current: WorkflowHandoffIdentity, dependency = false): TaskObservation | undefined {
-  const resultIndex = branch.findIndex(entry => entry.id === id)
+  const indexed = getBranchSourceIndex(branch)
+  let resultIndex = indexed.indexById.get(id) ?? -1
+  if (resultIndex < 0 || branch[resultIndex]?.id !== id)
+    resultIndex = branch.findIndex(entry => entry.id === id)
   const result = branch[resultIndex]
   if (!result || result.type !== 'message' || result.message.role !== 'toolResult')
     return undefined
   const message = result.message
+  const indexedOwner = indexed.ownerByCallId.get(message.toolCallId)
   let ownerIndex = -1
-  for (let index = resultIndex - 1; index >= 0; index--) {
-    const entry = branch[index]
-    if (entry.type === 'message' && entry.message.role === 'assistant' && entry.message.content.some(part => part.type === 'toolCall' && part.id === message.toolCallId)) {
-      ownerIndex = index
-      break
+  let call: { type: 'toolCall', id: string, name: string, arguments: unknown } | undefined
+  if (indexedOwner && indexedOwner.ownerIndex < resultIndex) {
+    const candidate = branch[indexedOwner.ownerIndex]
+    if (candidate?.type === 'message' && candidate.message.role === 'assistant') {
+      ownerIndex = indexedOwner.ownerIndex
+      call = indexedOwner.call
     }
   }
-  if (ownerIndex < 0)
+  if (ownerIndex < 0) {
+    for (let index = resultIndex - 1; index >= 0; index--) {
+      const entry = branch[index]
+      if (entry.type === 'message' && entry.message.role === 'assistant') {
+        const found = entry.message.content.find(part => part.type === 'toolCall' && part.id === message.toolCallId)
+        if (found && found.type === 'toolCall') {
+          ownerIndex = index
+          call = found as { type: 'toolCall', id: string, name: string, arguments: unknown }
+          break
+        }
+      }
+    }
+  }
+  if (ownerIndex < 0 || !call || call.name === 'task_workflow' || call.name === 'switch_role')
     return undefined
-  const anchor = branch.slice(0, ownerIndex).findLast(entry => entry.type === 'custom_message' && entry.customType === WORKFLOW_TASK_MESSAGE_TYPE)
+  const anchorIndex = indexed.anchorAtOrBefore[ownerIndex]
+  const anchor = anchorIndex >= 0 ? branch[anchorIndex] : undefined
   const parsed = parseTaskMemoryIdentity(anchor?.type === 'custom_message' ? anchor.details : undefined)
   if (!parsed.ok)
     return undefined
@@ -462,11 +520,6 @@ export function readTaskSourceObservation(branch: Entry[], id: string, current: 
     && details.planVersion <= current.planVersion))
     return undefined
   const owner = branch[ownerIndex]
-  const call = owner?.type === 'message' && owner.message.role === 'assistant'
-    ? owner.message.content.find(part => part.type === 'toolCall' && part.id === message.toolCallId)
-    : undefined
-  if (!call || call.type !== 'toolCall' || call.name === 'task_workflow' || call.name === 'switch_role')
-    return undefined
   const inputHash = fingerprint(call.arguments)
   const outputHash = fingerprint(message.content)
   if (!inputHash || !outputHash)

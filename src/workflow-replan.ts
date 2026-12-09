@@ -117,6 +117,7 @@ export function requestWorkflowReplan(
   result.pendingRevision = pendingRevision
   result.revisions.push({ ...pendingRevision, status: 'requested' })
   if (!state.currentTaskId) {
+    delete result.stoppedAt
     result.status = 'replanning'
     result.pauseReason = 'workflow-replan'
     result.recoveryGeneration += 1
@@ -150,6 +151,7 @@ export function appendWorkflowReplanDirection(
     pendingRevision.childGoal = mergeReplanDirections([pendingRevision.childGoal ?? pendingRevision.direction, text])
   }
   if (result.status === 'replanning') {
+    delete result.stoppedAt
     result.recoveryGeneration += 1
     result.continuation = {
       ...result.continuation,

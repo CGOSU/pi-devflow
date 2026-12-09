@@ -180,7 +180,12 @@ export function createRoleRuntime(
       if (!outcome.changed) {
         return { ok: true as const, message: '角色配置已保存。' }
       }
-      state.sessionRoleConfigOverrides = {}
+      const nextOverrides: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(state.sessionRoleConfigOverrides)) {
+        if (!hasOwn(changes, key) || changes[key] !== value)
+          nextOverrides[key] = value
+      }
+      state.sessionRoleConfigOverrides = nextOverrides
       state.configuredRoleNames = unwrapRoleResult(getRoleNames(outcome.resolved))
       state.workflowModeStatus = outcome.resolved.workflowMode
       refreshRoleStatus(ctx)
@@ -331,10 +336,20 @@ export function createRoleRuntime(
       model: target.model,
       thinkingLevel: pi.getThinkingLevel(),
     }
+    const previousActiveRole = state.activeRole
+    const previousTransitionGeneration = state.roleTransitionGeneration
     state.activeRole = result
     state.roleTransitionGeneration += 1
+    try {
+      deps.acknowledgeRoleRecovery(result.role)
+    }
+    catch (error) {
+      state.activeRole = previousActiveRole
+      state.roleTransitionGeneration = previousTransitionGeneration
+      refreshRoleStatus(ctx)
+      throw error
+    }
     refreshRoleStatus(ctx)
-    deps.acknowledgeRoleRecovery(result.role)
     return { ok: true, result, assessment: autoOutcome?.assessment, persistFailed: autoOutcome?.persistFailed }
   }
   async function applyRoleModel(role: string, ctx: ExtensionContext, resolvedConfig?: ResolvedRoleConfig, signal?: AbortSignal) {

@@ -9,7 +9,7 @@ import { DEFAULT_ROLE_NAMES } from '../src/roles.ts'
 import { createScaffold } from '../src/scaffold.ts'
 import type { ScaffoldOptions, ScaffoldOperationResult, ScaffoldResult, TemplateLanguage } from '../src/scaffold-types.ts'
 import type { RoleModelConfig } from '../src/role-types.ts'
-import { input, isMenuBack, MENU_BACK, selectRoleModel, showMenu } from './ui.ts'
+import { collectRoleModels, input, isMenuBack, MENU_BACK, showMenu } from './ui.ts'
 
 function normalizeTargetDir(value: string): string {
   const target = value.trim()
@@ -64,29 +64,6 @@ type AdvancedOptions = {
   testCommand?: string
   roleConfiguration: 'default' | 'custom'
   roleModels?: Record<string, RoleModelConfig>
-}
-
-async function collectRoleModelsForInit(
-  ctx: ExtensionCommandContext,
-  initialRoleModels: Record<string, RoleModelConfig> = {},
-) {
-  const roleModels = { ...initialRoleModels }
-  let roleIndex = 0
-  while (roleIndex < DEFAULT_ROLE_NAMES.length) {
-    const role = DEFAULT_ROLE_NAMES[roleIndex]
-    const selection = await selectRoleModel(ctx, role, roleModels[role])
-    if (isMenuBack(selection)) {
-      if (roleIndex === 0)
-        return MENU_BACK
-      roleIndex -= 1
-      continue
-    }
-    if (!selection)
-      return undefined
-    roleModels[role] = selection
-    roleIndex += 1
-  }
-  return roleModels
 }
 
 async function confirmScaffold(
@@ -244,7 +221,7 @@ async function collectOptions(
       return undefined
     roleConfiguration = value
     if (roleConfiguration === 'custom') {
-      const selectedModels = await collectRoleModelsForInit(ctx, roleModels)
+      const selectedModels = await collectRoleModels(ctx, DEFAULT_ROLE_NAMES, roleModels)
       if (isMenuBack(selectedModels))
         continue
       if (!selectedModels)

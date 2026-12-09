@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cloneState } from './workflow-state.ts'
+import { cloneState, cloneTask } from './workflow-state.ts'
 import { WORKFLOW_STATE_VERSION } from './workflow-protocol.ts'
 import type { HydratedWorkflowState, WorkflowRecoveryResult, WorkflowState } from './workflow-types.ts'
 
@@ -18,7 +18,7 @@ export function recoverWorkflowState(
   if (typeof currentSessionId !== 'string' || !currentSessionId) {
     return { ok: false, code: 'WORKFLOW_SESSION_ID_UNAVAILABLE', message: '无法从 Pi 公共 SessionManager 读取当前 sessionId' }
   }
-  const legacy = Number.isInteger(state?.legacySourceVersion)
+  const legacy = Number.isInteger(state?.legacySourceVersion) && !hasWorkflowIdentity(state)
   if (!legacy && state.sessionId !== currentSessionId) {
     return { ok: false, code: 'WORKFLOW_SESSION_MISMATCH', message: '已保存的工作流属于其他 Pi session；不会恢复或重放' }
   }
@@ -42,6 +42,7 @@ export function recoverWorkflowState(
   }
   const migrated: WorkflowState = {
     ...state,
+    tasks: state.tasks.map(cloneTask),
     workflowId,
     sessionId,
     planVersion,
@@ -131,7 +132,11 @@ export function recoverWorkflowState(
   }
 
   // Time since the last saved snapshot is unobserved after reload, not confirmed execution.
-  const recovered = cloneState({ ...migrated, status: 'paused' })
+  // Finished legacy workflows keep their recorded updatedAt without accruing post-completion pause time.
+  const isFinished = migrated.status === 'completed' || migrated.status === 'cancelled'
+  const recovered = isFinished
+    ? cloneState(migrated, migrated.updatedAt ?? migrated.completedAt ?? Date.now())
+    : cloneState({ ...migrated, status: 'paused' })
   recovered.status = migrated.status
   delete recovered.stoppedAt
   return { ok: true, value: recovered, changed: true }
