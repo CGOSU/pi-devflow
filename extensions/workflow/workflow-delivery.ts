@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { onLifecycleReset, type ExtensionRuntimeState } from '../runtime-state.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { executingWorkflowTask, onLifecycleReset, type ExtensionRuntimeState, type WorkflowState } from '../runtime-state.ts'
 import { carriesUserConstraints, hasCompleteToolPairs, messageRecord, toolCallIds, type ContextMessage } from '../role/role-context-protocol.ts'
 
 import { createWorkflowCompletionView } from './workflow-completion-view.ts'
@@ -7,6 +8,48 @@ import { formatWorkflowCompletionSummaryText, formatWorkflowCompletionText, form
 
 const BASIS_TYPE = 'pi-init-workflow-delivery-basis'
 const REPORT_TYPE = 'pi-init-workflow-delivery-report'
+
+type RequestPrefix = {
+  messages: ContextMessage[]
+  leafId: string
+  completionScope: string
+  handoffId: string
+  attemptId: string
+  completeIds?: string[]
+}
+
+function reportPrefix(prefix: RequestPrefix, original: ContextMessage[], start: number, ctx: ExtensionContext) {
+  let branch
+  try {
+    branch = ctx.sessionManager.getBranch()
+  }
+  catch {
+    return
+  }
+  const source = branch.findIndex(entry => entry.id === prefix.leafId)
+  if (source < 0)
+    return
+  // Only diagnostic/workflow metadata may intervene between the sampled request and its answer.
+  const next = branch.slice(source + 1).find(entry => entry.type !== 'custom')
+  if (next?.type !== 'message' || next.message.role !== 'assistant' || !isDeepStrictEqual(next.message, original[start]))
+    return
+
+  // A downstream hook or recovery may have introduced an earlier system/user constraint.
+  // Fall back to the current report view if the retained request cannot account for it.
+  let position = 0
+  for (const message of original.slice(0, start)) {
+    if (message.role !== 'system' && !carriesUserConstraints(message.role))
+      continue
+    while (position < prefix.messages.length && !isDeepStrictEqual(prefix.messages[position], message))
+      position++
+    if (position === prefix.messages.length)
+      return
+    position++
+  }
+  const messages = [...prefix.messages, ...original.slice(start)]
+  if (hasCompleteToolPairs(messages.filter(message => message.role !== 'system')))
+    return messages
+}
 
 /** Request-local delivery receipt. It never changes workflow authority or persisted state. */
 export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntimeState): { prepare(toolCallId: string): void } {
@@ -20,32 +63,31 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
     delivered: boolean
     blocked: boolean
     fallbackAttempted: boolean
+    prefix?: RequestPrefix
   }
   let receipt: Receipt | undefined
+  let previous: RequestPrefix | undefined
   const clear = () => {
     receipt = undefined
+    previous = undefined
   }
-  function completionScope(ctx: ExtensionContext) {
-    const workflow = state.workflowState
-    if (
-      !workflow
-      || workflow.status !== 'completed'
-      || state.runtimeDisposed
-      || workflow.sessionId !== ctx.sessionManager.getSessionId()
-    )
-      return
-    const key = JSON.stringify([
+  function scopeKey(workflow: WorkflowState, generation: number) {
+    return JSON.stringify([
       workflow.sessionId,
       workflow.workflowId,
       workflow.planVersion,
-      workflow.recoveryGeneration,
+      generation,
       state.roleContextGeneration,
       state.roleTransitionGeneration,
       state.activeRole ?? null,
       state.roleRecoveryPending,
       state.roleRecoveryPersistenceFailed,
     ])
-    return { key, workflow }
+  }
+  function completionScope(ctx: ExtensionContext) {
+    const workflow = state.workflowState
+    if (workflow?.status === 'completed' && !state.runtimeDisposed && workflow.sessionId === ctx.sessionManager.getSessionId())
+      return { key: scopeKey(workflow, workflow.recoveryGeneration), workflow }
   }
   function current(ctx: ExtensionContext) {
     if (receipt && receipt.scope !== completionScope(ctx)?.key)
@@ -77,13 +119,33 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
       delivered: false,
       blocked: false,
       fallbackAttempted: false,
+      prefix: previous?.completionScope === scope.key && previous.completeIds?.includes(toolCallId) ? previous : undefined,
     }
+    previous = undefined
     trace(ctx, 'prepared')
   }
 
   pi.on('context_with_system', (event, ctx) => {
     const active = current(ctx)
-    if (!active || active.delivered)
+    if (!active) {
+      const task = executingWorkflowTask(state, ctx.sessionManager.getSessionId())
+      previous = undefined
+      if (task && task.workflow.tasks.every(item => item === task.task || item.status === 'completed')) {
+        let leafId
+        try {
+          leafId = ctx.sessionManager.getLeafId()
+        }
+        catch {
+          return
+        }
+        if (leafId) {
+          // The role projection and ordered runtime/tool deltas have already run at this hook.
+          previous = { messages: event.messages.slice(), leafId, completionScope: scopeKey(task.workflow, task.workflow.recoveryGeneration + 1), handoffId: task.handoff.handoffId, attemptId: task.handoff.attemptId }
+        }
+      }
+      return
+    }
+    if (active.delivered)
       return
     const original = event.messages
     const start = original.findIndex(message => toolCallIds(messageRecord(message) ?? {})?.includes(active.toolCallId))
@@ -94,8 +156,11 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
     })) {
       const candidate = original.filter((message, index) => index >= start || message?.role === 'system' || carriesUserConstraints(message?.role))
       // Keep the entire completing assistant group, every result, and the suffix. Never split pairs.
-      if (hasCompleteToolPairs(candidate.filter(message => messageRecord(message)?.role !== 'system')))
+      if (hasCompleteToolPairs(candidate.filter(message => messageRecord(message)?.role !== 'system'))) {
         kept = candidate
+        if (active.prefix)
+          kept = reportPrefix(active.prefix, original, start, ctx) ?? candidate
+      }
     }
     const basis = {
       role: 'custom',
@@ -110,6 +175,16 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
   pi.on('message_end', (event, ctx) => {
     const active = current(ctx)
     const message = messageRecord(event.message)
+    if (previous && event.message.role === 'assistant') {
+      const source = previous
+      previous = undefined
+      const task = executingWorkflowTask(state, ctx.sessionManager.getSessionId())
+      if (event.message.stopReason === 'toolUse' && task?.handoff.handoffId === source.handoffId && task.handoff.attemptId === source.attemptId) {
+        const ids = event.message.content.flatMap(part => part.type === 'toolCall' && part.name === 'task_workflow' && part.arguments?.action === 'complete' ? [part.id] : [])
+        if (ids.length)
+          previous = { ...source, completeIds: ids }
+      }
+    }
     if (!active || active.delivered || active.fallbackAttempted || active.blocked || message?.role !== 'assistant'
       || message.stopReason !== 'stop' || !Array.isArray(message.content) || toolCallIds(message)?.length !== 0)
       return
@@ -120,6 +195,7 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
     if (text.trim()) {
       active.timingDelivered = active.timingLines.every(line => text.includes(line))
       active.delivered = true
+      active.prefix = undefined
       trace(ctx, 'assistant_delivered')
     }
   })
@@ -142,6 +218,7 @@ export function createWorkflowDelivery(pi: ExtensionAPI, state: ExtensionRuntime
     if (!active || (active.delivered && active.timingDelivered) || active.fallbackAttempted)
       return
     active.fallbackAttempted = true
+    active.prefix = undefined
     const report = active.delivered ? active.timingLines.join('\n') : active.report
     try {
       await pi.sendMessage({ customType: REPORT_TYPE, content: report, display: true }, { triggerTurn: false })

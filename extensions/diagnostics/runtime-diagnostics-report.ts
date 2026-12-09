@@ -1,3 +1,5 @@
+import { cacheReadDropNotice } from './cache-read-diagnosis.ts'
+
 type Data = Record<string, unknown>
 export type RuntimeProfile = { provider: string, model: string, role: string, thinkingLevel: string }
 export function normalizeProfile(value: unknown): RuntimeProfile | undefined {
@@ -185,9 +187,24 @@ export function formatCacheObservations(records: Data[]) {
       + '；system/context 首变区段=' + [row.systemFirstChange, row.contextFirstChange].map(label).join('/')
       + '；context 区段=' + label(row.contextSegmentsObserved) + '/' + label(row.contextSegmentsCount) + '(' + label(row.contextSegmentsState) + ')'
       + '；投影消息=' + label(row.projectionInputMessages) + '→' + label(row.projectionOutputMessages) + '/' + label(row.projectionState) + '/' + label(row.projectionChange))
+    if (row.systemFieldSource !== undefined || row.toolsFieldSource !== undefined) {
+      const details = ['system/tools 来源=' + [row.systemFieldSource, row.toolsFieldSource].map(label).join('/'), '输入前缀=' + label(row.contextPrefixChange)]
+      if (row.contextFirstChangeBeforeType !== undefined && row.contextFirstChangeAfterType !== undefined)
+        details.push('首差类型 ' + label(row.contextFirstChangeBeforeType) + '→' + label(row.contextFirstChangeAfterType))
+      if (Number.isSafeInteger(row.contextMatchedPrefixItems)) {
+        const estimate = row.contextTokenEstimateMethod === 'utf8-json-bytes/4' && Number.isSafeInteger(row.contextMatchedPrefixTokenEstimate)
+          ? '，约 ' + row.contextMatchedPrefixTokenEstimate + ' tokens'
+          : ''
+        details.push('已核对共同前缀 ' + row.contextMatchedPrefixItems + ' 项' + estimate)
+      }
+      lines.push('  ' + details.join(' · '))
+    }
+    const notice = cacheReadDropNotice(row)
+    if (notice)
+      lines.push('  ' + notice)
   }
   lines.push('指纹仅对应 before_provider_request 当时选定的提示/工具/上下文字段，HMAC 只可在同一运行时比较；原始 usage 为归一化前的已解析事件，normalized 为 message_end 观察。'
-    + '区段最多观察前 32 个消息或 8K UTF-16 单元块，首变位置从 0 开始；partial 不证明全文相同。投影计数来自 role-context-view，早于后续 hook，不代表最终请求规模；计数相同不证明内容相同，缺失 tools 不代表没有工具。'
+    + '首差位置从 0 开始。partial 表示预算内只核对了部分区段。共同前缀按输入项 JSON 的 UTF-8 字节数除以 4 粗估，实际缓存读取见 raw。投影计数来自后续 hook 之前的 role-context-view。'
     + '公开 hook 无请求 ID，关联仅依据有序 hook 与可用响应身份；实际 transport/full-delta unavailable。字段缺失、失败或关联未知不等于零命中；显式零也不证明服务端缓存未命中原因，观测不等于最终网络请求。')
   return lines.join('\n')
 }
