@@ -60,8 +60,11 @@ export function setWorkflowHandoffPhase(state: WorkflowState, phase: WorkflowHan
   if (!result.handoff)
     throw workflowError('WORKFLOW_HANDOFF_MISSING', '工作流没有活动 handoff')
   result.handoff.phase = phase
-  if (phase === 'executing' && result.handoff.startedAt === undefined)
-    result.handoff.startedAt = now
+  if (phase === 'executing') {
+    delete result.stoppedAt
+    if (result.handoff.startedAt === undefined)
+      result.handoff.startedAt = now
+  }
   return result
 }
 
@@ -264,7 +267,14 @@ export function resumeWorkflow(state: WorkflowState, now = Date.now()): Workflow
     delete result.pauseReason
     delete result.taskPauseReason
     result.recoveryGeneration += 1
-    result.continuation = { ...result.continuation, phase: 'pending' }
+    result.continuation = result.pendingRevision
+      ? {
+          ...(result.continuation.kind === 'replan' ? result.continuation : {}),
+          kind: 'replan',
+          revisionId: result.pendingRevision.revisionId,
+          phase: 'pending',
+        }
+      : { ...result.continuation, phase: 'pending' }
     return result
   }
   if (state.pauseReason !== 'architecture-review' && state.pauseReason !== 'session-handoff-review') {
@@ -303,6 +313,8 @@ export function cancelWorkflow(state: WorkflowState, now = Date.now()): Workflow
   delete result.handoff
   delete result.continuation
   delete result.pendingRevision
+  delete result.pauseReason
+  delete result.taskPauseReason
   for (const revision of result.revisions) {
     if (revision.status === 'requested') {
       revision.status = 'discarded'

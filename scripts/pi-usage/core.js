@@ -241,32 +241,61 @@ function parseSpeedEvent(entry, sourceFile, lineNumber, cwd) {
 }
 
 async function* readJsonlLines(file, startOffset = 0, startLineNumber = 0) {
-  const stream = createReadStream(file, startOffset > 0 ? { start: startOffset } : undefined)
-  let pending = Buffer.alloc(0)
+  const stream = createReadStream(file, {
+    ...(startOffset > 0 ? { start: startOffset } : {}),
+    highWaterMark: 256 * 1024,
+  })
+  let pendingChunks = []
+  let pendingLength = 0
   let offset = startOffset
   let lineNumber = startLineNumber
   try {
     for await (const chunk of stream) {
-      pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk
-      let newlineIndex
-      while ((newlineIndex = pending.indexOf(0x0a)) !== -1) {
-        const rawLine = pending.subarray(0, newlineIndex)
-        pending = pending.subarray(newlineIndex + 1)
-        const line = rawLine[rawLine.length - 1] === 0x0d
-          ? rawLine.subarray(0, rawLine.length - 1).toString('utf8')
+      let chunkStart = 0
+      let newlineIndex = chunk.indexOf(0x0a, chunkStart)
+      if (newlineIndex === -1) {
+        pendingChunks.push(chunk)
+        pendingLength += chunk.length
+        continue
+      }
+      const batch = []
+      while (newlineIndex !== -1) {
+        const piece = chunk.subarray(chunkStart, newlineIndex)
+        let rawLine
+        if (pendingLength > 0) {
+          pendingChunks.push(piece)
+          rawLine = Buffer.concat(pendingChunks, pendingLength + piece.length)
+          pendingChunks = []
+          pendingLength = 0
+        }
+        else {
+          rawLine = piece
+        }
+        const lineLen = rawLine.length
+        const line = lineLen > 0 && rawLine[lineLen - 1] === 0x0d
+          ? rawLine.toString('utf8', 0, lineLen - 1)
           : rawLine.toString('utf8')
-        offset += newlineIndex + 1
-        yield { line, lineNumber, endOffset: offset, terminated: true }
+        offset += lineLen + 1
+        batch.push({ line, lineNumber, endOffset: offset, terminated: true })
         lineNumber += 1
+        chunkStart = newlineIndex + 1
+        newlineIndex = chunk.indexOf(0x0a, chunkStart)
       }
+      if (chunkStart < chunk.length) {
+        const tail = chunk.subarray(chunkStart)
+        pendingChunks.push(tail)
+        pendingLength += tail.length
+      }
+      yield batch
     }
-    if (pending.length > 0) {
-      yield {
-        line: pending.toString('utf8'),
+    if (pendingLength > 0) {
+      const rawLine = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingLength)
+      yield [{
+        line: rawLine.toString('utf8'),
         lineNumber,
-        endOffset: offset + pending.length,
+        endOffset: offset + rawLine.length,
         terminated: false,
-      }
+      }]
     }
   }
   finally {
@@ -323,34 +352,40 @@ async function scanFile(file, options = {}) {
   let nextLineNumber = options.nextLineNumber ?? 0
   let lastLineTerminated = true
   let hasIncompleteTail = false
-  for await (const record of readJsonlLines(file, committedOffset, nextLineNumber)) {
-    const parsed = parseSessionEntry(record.line)
-    if (!parsed.ok) {
-      if (parsed.code === 'INVALID_SESSION_JSON' && !record.terminated) {
-        hasIncompleteTail = true
-        break
+  for await (const batch of readJsonlLines(file, committedOffset, nextLineNumber)) {
+    let stop = false
+    for (const record of batch) {
+      const parsed = parseSessionEntry(record.line)
+      if (!parsed.ok) {
+        if (parsed.code === 'INVALID_SESSION_JSON' && !record.terminated) {
+          hasIncompleteTail = true
+          stop = true
+          break
+        }
+        committedOffset = record.endOffset
+        nextLineNumber = record.lineNumber + 1
+        lastLineTerminated = record.terminated
+        continue
       }
+      const entry = parsed.value
+      if (entry.type === 'session' && entry.cwd) {
+        cwd = String(entry.cwd)
+      }
+      const activityEvent = parseActivityEvent(entry, file, record.lineNumber, cwd)
+      if (activityEvent)
+        activityEvents.push(activityEvent)
+      const event = parseUsageEvent(entry, file, record.lineNumber, cwd)
+      if (event)
+        events.push(event)
+      const speedEvent = parseSpeedEvent(entry, file, record.lineNumber, cwd)
+      if (speedEvent)
+        speedEvents.push(speedEvent)
       committedOffset = record.endOffset
       nextLineNumber = record.lineNumber + 1
       lastLineTerminated = record.terminated
-      continue
     }
-    const entry = parsed.value
-    if (entry.type === 'session' && entry.cwd) {
-      cwd = String(entry.cwd)
-    }
-    const activityEvent = parseActivityEvent(entry, file, record.lineNumber, cwd)
-    if (activityEvent)
-      activityEvents.push(activityEvent)
-    const event = parseUsageEvent(entry, file, record.lineNumber, cwd)
-    if (event)
-      events.push(event)
-    const speedEvent = parseSpeedEvent(entry, file, record.lineNumber, cwd)
-    if (speedEvent)
-      speedEvents.push(speedEvent)
-    committedOffset = record.endOffset
-    nextLineNumber = record.lineNumber + 1
-    lastLineTerminated = record.terminated
+    if (stop)
+      break
   }
   const metadata = statSync(file)
   return {

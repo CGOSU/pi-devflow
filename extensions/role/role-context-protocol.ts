@@ -1,7 +1,11 @@
+import { isDeepStrictEqual } from 'node:util'
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
+import { hydrateWorkflowState } from '../../src/workflow.ts'
+import type { WorkflowState } from '../../src/workflow-types.ts'
 import { isRecord } from '../../src/value-guards.ts'
+import { latestWorkflowRecoverySource } from '../workflow/workflow-recovery-source.ts'
 export { isRecord } from '../../src/value-guards.ts'
-import type { ContextEvent, ContextEventResult } from '@earendil-works/pi-coding-agent'
+import type { ContextEvent, ContextEventResult, SessionEntry } from '@earendil-works/pi-coding-agent'
 export type ContextMessage = ContextEvent['messages'][number]
 
 type ContextMessageRecord = Record<string, unknown>
@@ -30,6 +34,33 @@ export function isManagedHandoffMessage(message: unknown) {
   return record?.role === 'custom' && typeof record.customType === 'string' && MANAGED_HANDOFF_TYPES.has(record.customType)
 }
 
+export function verifyPersistedWorkflowSnapshot(
+  branch: readonly SessionEntry[],
+  workflow: WorkflowState,
+  options?: { requireWorkflowEntry?: boolean },
+) {
+  const source = latestWorkflowRecoverySource(branch)
+  if (!source.entryId)
+    return undefined
+  if (options?.requireWorkflowEntry && source.entry?.customType !== 'pi-init-workflow')
+    return undefined
+  let idMatches = 0
+  for (const entry of branch) {
+    if (entry.id === source.entryId) {
+      idMatches += 1
+      if (idMatches > 1)
+        return undefined
+    }
+  }
+  if (idMatches !== 1)
+    return undefined
+  const saved = hydrateWorkflowState(source.entry?.data)
+  const current = hydrateWorkflowState(workflow)
+  if (!saved.ok || !current.ok || !isDeepStrictEqual(saved.value, current.value))
+    return undefined
+  return source
+}
+
 export function branchContainsExactlyOneAnchor(
   branch: unknown,
   customType: string,
@@ -45,17 +76,21 @@ export function branchContainsExactlyOneAnchor(
   return matches.length === 1
 }
 
+const VALID_CONTEXT_ROLES = new Set(['assistant', 'user', 'toolResult', 'custom', 'compactionSummary'])
+
 export function toolCallIds(message: ContextMessageRecord): string[] | undefined {
   if (message.role !== 'assistant')
     return []
   if (!Array.isArray(message.content))
     return undefined
   const ids: string[] = []
+  const seen = new Set<string>()
   for (const item of message.content) {
     if (!isRecord(item) || item.type !== 'toolCall')
       continue
-    if (typeof item.id !== 'string' || !item.id.trim() || ids.includes(item.id))
+    if (typeof item.id !== 'string' || !item.id.trim() || seen.has(item.id))
       return undefined
+    seen.add(item.id)
     ids.push(item.id)
   }
   return ids
@@ -99,7 +134,7 @@ export function groupToolMessages(messages: readonly ContextMessage[], start = 0
   for (let index = start; index < end; index++) {
     const message = messages[index]
     const record = messageRecord(message)
-    if (!record || typeof record.role !== 'string' || !['assistant', 'user', 'toolResult', 'custom', 'compactionSummary'].includes(record.role))
+    if (!record || typeof record.role !== 'string' || !VALID_CONTEXT_ROLES.has(record.role))
       return undefined
     if (record.role === 'toolResult') {
       const id = record.toolCallId
@@ -112,14 +147,24 @@ export function groupToolMessages(messages: readonly ContextMessage[], start = 0
       completed.add(id)
       continue
     }
-    if (!toolCallIds(record))
-      return undefined
-    const group: ContextGroup = { indices: [index], lastIndex: index, calls: message.role === 'assistant' ? message.content.filter(part => part?.type === 'toolCall') : [], failed: record.role === 'assistant' && (record.stopReason === 'error' || record.stopReason === 'aborted') }
-    for (const call of group.calls) {
-      if (owners.has(call.id))
+    let calls: { id: string, name: string, arguments: unknown }[] = []
+    if (record.role === 'assistant') {
+      if (!Array.isArray(record.content))
         return undefined
-      owners.set(call.id, group)
+      const seen = new Set<string>()
+      calls = []
+      for (const item of record.content) {
+        if (!isRecord(item) || item.type !== 'toolCall')
+          continue
+        if (typeof item.id !== 'string' || !item.id.trim() || seen.has(item.id) || owners.has(item.id))
+          return undefined
+        seen.add(item.id)
+        calls.push(item as { id: string, name: string, arguments: unknown })
+      }
     }
+    const group: ContextGroup = { indices: [index], lastIndex: index, calls, failed: record.role === 'assistant' && (record.stopReason === 'error' || record.stopReason === 'aborted') }
+    for (const call of calls)
+      owners.set(call.id, group)
     groups.push(group)
   }
   return owners.size === completed.size ? groups : undefined

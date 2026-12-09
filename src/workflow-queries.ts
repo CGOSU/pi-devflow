@@ -58,18 +58,29 @@ export function getWorkflowExecutionDuration(state: WorkflowState | null | undef
   return duration >= 0 ? duration : undefined
 }
 
-function dependenciesCompleted(state: WorkflowState, task: WorkflowTask): boolean {
-  return task.dependsOn.every(dependency => getWorkflowTask(state, dependency)?.status === 'completed')
-}
-
 export function getNextWorkflowTask(state: WorkflowState | null | undefined): WorkflowTask | undefined {
   if (!state || state.status !== 'running' || state.currentTaskId)
     return undefined
-  return state.tasks.reduce<WorkflowTask | undefined>((next, task) => {
-    if (task.status !== 'pending' || !dependenciesCompleted(state, task))
-      return next
-    return !next || (task.priority ?? 0) > (next.priority ?? 0) ? task : next
-  }, undefined)
+  const completedIds = new Set<string>()
+  for (const task of state.tasks) {
+    if (task.status === 'completed')
+      completedIds.add(task.id)
+  }
+  let next: WorkflowTask | undefined
+  for (const task of state.tasks) {
+    if (task.status !== 'pending')
+      continue
+    let ready = true
+    for (const dependency of task.dependsOn) {
+      if (!completedIds.has(dependency)) {
+        ready = false
+        break
+      }
+    }
+    if (ready && (!next || (task.priority ?? 0) > (next.priority ?? 0)))
+      next = task
+  }
+  return next
 }
 
 export function getWorkflowTaskDuration(task: WorkflowTask | null | undefined): number | undefined {

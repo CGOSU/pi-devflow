@@ -439,8 +439,9 @@ export async function selectRoleModel(
 export async function collectRoleModels(
   ctx: ExtensionContext,
   roles = DEFAULT_ROLE_NAMES,
+  initialRoleModels: Record<string, RoleModelConfig> = {},
 ) {
-  const roleModels: Record<string, RoleModelConfig> = {}
+  const roleModels: Record<string, RoleModelConfig> = { ...initialRoleModels }
   let roleIndex = 0
   while (roleIndex < roles.length) {
     const role = roles[roleIndex]

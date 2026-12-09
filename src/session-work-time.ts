@@ -38,8 +38,12 @@ export function completeSessionWorkTime(
     || completedAt < activeStartedAt
   ) return state
 
+  const nextTotal = totalMilliseconds + (completedAt - activeStartedAt)
+  if (!Number.isFinite(nextTotal))
+    return state
+
   return {
-    totalMilliseconds: totalMilliseconds + completedAt - activeStartedAt,
+    totalMilliseconds: nextTotal,
     activeStartedAt: undefined,
   }
 }
@@ -52,7 +56,8 @@ export function getSessionWorkTime(state: SessionWorkTimeState, now: unknown = D
   if (!validTimestamp(activeStartedAt) || !validTimestamp(now) || now < activeStartedAt) {
     return totalMilliseconds
   }
-  return totalMilliseconds + now - activeStartedAt
+  const nextTotal = totalMilliseconds + (now - activeStartedAt)
+  return Number.isFinite(nextTotal) ? nextTotal : totalMilliseconds
 }
 
 export function formatSessionWorkTime(milliseconds: unknown): string {

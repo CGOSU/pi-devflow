@@ -162,7 +162,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     },
     stopTimer: (ctx, stopped) => {
       const current = runtimeState.workflowState
-      if (!current || current.sessionId !== ctx.sessionManager.getSessionId())
+      if (!current || runtimeState.workflowRestoreError || current.sessionId !== ctx.sessionManager.getSessionId())
         return
       const next = stopped ? markWorkflowStopped(current) : clearWorkflowStopped(current)
       if (next === current)
@@ -391,6 +391,11 @@ export default function initProjectExtension(pi: ExtensionAPI) {
       runtimeState.configuredRoleNames = []
       runtimeState.activeRole = undefined
       runtimeState.workflowNoticeAcknowledgement = undefined
+      runtimeState.workflowState = undefined
+      runtimeState.workflowRestoreError = undefined
+      runtimeState.pendingWorkflowRecovery = undefined
+      runtimeState.userStopRequested = false
+      runtimeState.currentContext = undefined
       roleRecovery.restore(ctx, event.reason)
       workflowDispatch.restoreWorkflowState(ctx)
       userControl.restore(ctx)

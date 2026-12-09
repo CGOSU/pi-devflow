@@ -11,6 +11,7 @@ import {
   requireTimestamp,
 } from './workflow-validation.ts'
 import { cloneState, cloneTask } from './workflow-state.ts'
+import { getNextWorkflowTask } from './workflow-queries.ts'
 import { requestWorkflowReplan, workflowHistoricalTaskIds } from './workflow-replan.ts'
 import type { WorkflowGoal, WorkflowPlan, WorkflowState, WorkflowTask } from './workflow-types.ts'
 
@@ -101,13 +102,28 @@ export function createWorkflowGoalState(state: WorkflowState, input: unknown, no
   normalizeWorkflowGoals(next.goals, next.workflowId, next.tasks)
   next.planVersion += 1
   next.recoveryGeneration += 1
-  next.status = 'running'
   delete next.pendingRevision
   delete next.pauseReason
   delete next.taskPauseReason
   delete next.completedAt
-  next.continuation = { kind: 'schedule', phase: 'pending', reason: 'replan-applied' }
   next.nudgeCount = 0
+  if (next.tasks.some(task => task.outcomeUnknown)) {
+    next.status = 'paused'
+    next.pauseReason = 'handoff-outcome-unknown'
+    delete next.continuation
+  }
+  else {
+    next.status = 'running'
+    if (getNextWorkflowTask(next)) {
+      next.continuation = { kind: 'schedule', phase: 'pending', reason: 'replan-applied' }
+    }
+    else {
+      next.status = 'paused'
+      next.pauseReason = 'dependency-blocked'
+      next.taskPauseReason = '队列没有依赖已满足的待执行任务；请先处理阻塞任务或重规划。'
+      delete next.continuation
+    }
+  }
   return next
 }
 

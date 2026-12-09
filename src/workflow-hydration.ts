@@ -234,7 +234,7 @@ function normalizeHydratedTask(
     ...(task.verification !== undefined
       ? { verification: unwrapSavedVerification(task.verification) }
       : {}),
-    ...(task.delegation ? { delegation: normalizeDelegation(task.delegation) } : {}),
+    ...(hasOwn(task, 'delegation') && task.delegation !== undefined ? { delegation: normalizeDelegation(task.delegation) } : {}),
   }
 }
 
@@ -331,6 +331,8 @@ function hydrateWorkflowStateValue(state: WorkflowStateRecord): HydratedWorkflow
     'task-not-completed',
     'handoff-outcome-unknown',
     'legacy-execution-outcome-unknown',
+    'boundary-compaction-interrupted',
+    'boundary-compaction-failed',
   ])
   if (pendingRevision && (status === 'completed' || status === 'cancelled'
     || (status === 'paused' && !allowedPausedRevisionReasons.has(state.pauseReason)))) {
@@ -379,15 +381,27 @@ function hydrateWorkflowStateValue(state: WorkflowStateRecord): HydratedWorkflow
   const taskPauseReason = state.taskPauseReason === undefined ? undefined : requireText(state.taskPauseReason, '已保存的工作流 taskPauseReason')
   const authority = state.authority === undefined ? undefined : normalizeExecutor(state.authority)
   const legacySourceVersion = state.legacySourceVersion
-  if (legacySourceVersion !== undefined && typeof legacySourceVersion !== 'number') {
+  if (legacySourceVersion !== undefined && (typeof legacySourceVersion !== 'number' || !Number.isInteger(legacySourceVersion) || legacySourceVersion < 1 || legacySourceVersion >= WORKFLOW_IDENTITY_STATE_VERSION)) {
     throw new Error('已保存的工作流 legacySourceVersion 无效')
   }
+  if (!legacy && legacySourceVersion !== undefined) {
+    throw new Error('当前版本工作流不能携带 legacySourceVersion')
+  }
+  const restState: Record<string, unknown> = { ...state }
+  if (legacy) {
+    delete restState.workflowId
+    delete restState.sessionId
+    delete restState.planVersion
+    delete restState.recoveryGeneration
+    delete restState.handoff
+    delete restState.continuation
+  }
   return {
-    ...state,
+    ...restState,
     version: WORKFLOW_STATE_VERSION,
     ...(legacy
       ? { legacySourceVersion: version }
-      : { workflowId, sessionId, planVersion, recoveryGeneration, ...(legacySourceVersion !== undefined ? { legacySourceVersion } : {}) }),
+      : { workflowId, sessionId, planVersion, recoveryGeneration }),
     ...(handoff ? { handoff } : {}),
     ...(continuation ? { continuation } : {}),
     ...(authority !== undefined ? { authority } : {}),

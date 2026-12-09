@@ -63,5 +63,6 @@ export function completeRunTiming(run: unknown, completedAt: unknown = Date.now(
 export function getRunTimingDuration(run: unknown): number | undefined {
   if (!hasValidRunInterval(run))
     return undefined
-  return run.completedAt - run.startedAt
+  const duration = run.completedAt - run.startedAt
+  return Number.isFinite(duration) ? duration : undefined
 }

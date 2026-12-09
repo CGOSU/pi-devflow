@@ -98,12 +98,15 @@ export function createWorkflowState(input: unknown, now = Date.now()): WorkflowS
  * identity counters and executor while copying nested mutable state.
  */
 export function cloneWorkflowStateCore(state: WorkflowStateCore, now = state.updatedAt ?? Date.now()): WorkflowStateCore {
+  const effectiveNow = Number.isFinite(now)
+    ? now
+    : (typeof state.updatedAt === 'number' && Number.isFinite(state.updatedAt) ? state.updatedAt : Date.now())
   const { startedAt } = getWorkflowExecutionBounds(state)
-  const pauseStart = Math.max(startedAt ?? now, state.updatedAt ?? now)
+  const pauseStart = Math.max(startedAt ?? effectiveNow, state.updatedAt ?? effectiveNow)
   const pausedMilliseconds = state.pausedMilliseconds === undefined
     ? undefined
     : (state.status === 'paused' || state.stoppedAt !== undefined) && startedAt !== undefined
-        ? state.pausedMilliseconds + Math.max(0, now - pauseStart)
+        ? state.pausedMilliseconds + Math.max(0, effectiveNow - pauseStart)
         : state.pausedMilliseconds
   return {
     ...state,
@@ -120,7 +123,7 @@ export function cloneWorkflowStateCore(state: WorkflowStateCore, now = state.upd
     ...(state.pendingRevision ? { pendingRevision: { ...state.pendingRevision } } : {}),
     ...(state.handoff ? { handoff: { ...state.handoff } } : {}),
     ...(state.continuation ? { continuation: { ...state.continuation } } : {}),
-    updatedAt: now,
+    updatedAt: effectiveNow,
   }
 }
 

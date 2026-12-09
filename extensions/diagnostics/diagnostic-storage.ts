@@ -40,7 +40,12 @@ export async function withDiagnosticLock<T>(directory: string, action: () => Pro
     return await action()
   }
   finally {
-    await io.rmdir(lock)
+    try {
+      await io.rmdir(lock)
+    }
+    catch {
+      // Preserve primary action outcome; stale lock cleanup is handled separately.
+    }
   }
 }
 
@@ -79,7 +84,7 @@ export async function diagnosticFileInfo(file: string, io: typeof fs) {
 export async function probeDiagnosticFile(file: string, maxBytes: number, io: typeof fs = fs) {
   await diagnosticFileInfo(file, io)
   await diagnosticFileInfo(file + '.1', io)
-  let handle = await io.open(file, constants.O_CREAT | constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0), 0o600)
+  let handle: Awaited<ReturnType<typeof io.open>> | undefined = await io.open(file, constants.O_CREAT | constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0), 0o600)
   try {
     const info = await handle.stat()
     if (!info.isFile() || info.nlink !== 1)
@@ -89,7 +94,9 @@ export async function probeDiagnosticFile(file: string, maxBytes: number, io: ty
       await handle.read(last, 0, 1, info.size - 1)
       if (last[0] !== 10) {
         if (info.size >= maxBytes) {
-          await handle.close()
+          const closing = handle
+          handle = undefined
+          await closing.close()
           await io.rm(file + '.1', { force: true })
           await io.rename(file, file + '.1')
           handle = await io.open(file, constants.O_CREAT | constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0), 0o600)
@@ -99,7 +106,7 @@ export async function probeDiagnosticFile(file: string, maxBytes: number, io: ty
     }
   }
   finally {
-    await handle.close()
+    await handle?.close()
   }
 }
 

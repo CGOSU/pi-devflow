@@ -3,7 +3,7 @@ import { TASK_MEMORY_MESSAGE } from '../../src/task-memory-protocol.ts'
 import { Buffer } from 'node:buffer'
 import type { ContextEvent } from '@earendil-works/pi-coding-agent'
 import { fingerprint } from '../diagnostics/handoff-tool-diagnostics.ts'
-import { carriesUserConstraints, groupToolMessages } from './role-context-protocol.ts'
+import { carriesUserConstraints, groupToolMessages, isRecord } from './role-context-protocol.ts'
 import type { ContextGroup } from './role-context-protocol.ts'
 
 type Message = ContextEvent['messages'][number]
@@ -71,32 +71,61 @@ export function boundContextWindow(messages: Message[], budgetBytes: number | nu
   const toolCounts: Record<string, number> = {}
   for (const unit of removed) for (const call of unit.calls) toolCounts[call.name] = (toolCounts[call.name] ?? 0) + 1
   const notes: Record<string, unknown>[] = []
+  const omittedMessagesCount = removed.reduce((sum, unit) => sum + unit.indices.length, 0)
+  const observationCount = removed.reduce((sum, unit) => sum + unit.calls.length, 0)
   const checkpoint = (): Message => ({ role: 'custom', customType: 'pi-init-context-checkpoint', display: false, timestamp: 0, content: '[PI-INIT 有界上下文检查点] 旧工具组/回复已从本次模型视图归档，session/branch 历史未改写。以下是历史观察，不证明当前版本、验证通过或执行授权；不得重放已经执行的修改、命令或提交。缺少关键事实时定向核对当前文件/状态，未知副作用仍按原安全门处理。\n' + JSON.stringify({
-    omittedMessages: removed.reduce((sum, unit) => sum + unit.indices.length, 0),
+    omittedMessages: omittedMessagesCount,
     toolCounts,
-    observationCount: removed.reduce((sum, unit) => sum + unit.calls.length, 0),
+    observationCount,
     observations: notes,
   }) } as Message)
-  for (const unit of [...removed].reverse()) {
+  let checkpointMessage = checkpoint()
+  let checkpointBytes = Buffer.byteLength(JSON.stringify(checkpointMessage))
+  for (let r = removed.length - 1; r >= 0 && notes.length < 16; r--) {
+    const unit = removed[r]
     for (const call of unit.calls) {
       if (notes.length >= 16)
         break
-      const result = unit.indices.map(index => messages[index]).find(message => message.role === 'toolResult' && message.toolCallId === call.id)
+      let result: Message | undefined
+      for (const index of unit.indices) {
+        const candidate = messages[index]
+        if (candidate.role === 'toolResult' && candidate.toolCallId === call.id) {
+          result = candidate
+          break
+        }
+      }
       const content = result?.role === 'toolResult' ? result.content : []
-      const text = content.filter(part => part.type === 'text').map(part => part.text).join('\n')
+      const text = Array.isArray(content)
+        ? content.filter((part): part is { type: 'text', text: string } => isRecord(part) && part.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
+        : typeof content === 'string'
+          ? content
+          : ''
       notes.push({ toolCallId: call.id, tool: call.name, inputHash: fingerprint(call.arguments), argumentsExcerpt: JSON.stringify(call.arguments)?.slice(0, 240), outputHash: fingerprint(content), outputChars: text.length, resultExcerpt: text.slice(-240), isError: result?.role === 'toolResult' ? result.isError : undefined })
-      if (Buffer.byteLength(JSON.stringify(checkpoint())) > archiveLimit) {
+      const candidateCheckpoint = checkpoint()
+      const candidateBytes = Buffer.byteLength(JSON.stringify(candidateCheckpoint))
+      if (candidateBytes > archiveLimit) {
         notes.pop()
         break
       }
+      checkpointMessage = candidateCheckpoint
+      checkpointBytes = candidateBytes
     }
-    if (notes.length >= 16)
-      break
   }
-  const kept = new Set([...selected].flatMap(unit => unit.indices))
-  const projected = messages.filter((_message, index) => kept.has(index))
+  const kept = new Set<number>()
+  for (const unit of selected) {
+    for (const index of unit.indices)
+      kept.add(index)
+  }
+  const projected: Message[] = []
+  let keptBytes = 0
+  for (let index = 0; index < messages.length; index++) {
+    if (kept.has(index)) {
+      projected.push(messages[index])
+      keptBytes += sizes[index]
+    }
+  }
   const latestConstraint = projected.findLastIndex(message => carriesUserConstraints(message.role))
-  projected.splice(latestConstraint + 1, 0, checkpoint())
-  const outputBytes = Buffer.byteLength(JSON.stringify(projected))
+  projected.splice(latestConstraint + 1, 0, checkpointMessage)
+  const outputBytes = 2 + keptBytes + checkpointBytes + Math.max(0, projected.length - 1)
   return { messages: projected, inputBytes, outputBytes, budgetBytes, checkpointed: true, overBudget: outputBytes > budgetBytes, omittedMessages: messages.length - projected.length + 1, reason: outputBytes > budgetBytes ? 'protected-content-over-budget' : 'checkpoint' }
 }
