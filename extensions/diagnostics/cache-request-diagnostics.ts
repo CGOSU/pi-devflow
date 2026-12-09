@@ -1,6 +1,6 @@
 import { isRecord, isStringMember, recordOrEmpty as object } from '../../src/value-guards.ts'
 import { createHmac, randomBytes } from 'node:crypto'
-import { createCacheDiagnosticComparison } from './cache-diagnostic-comparison.ts'
+import { createCacheDiagnosticComparison, type FingerprintBudget } from './cache-diagnostic-comparison.ts'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { firstPolicyMatch, type ExtensionRuntimeState } from '../runtime-state.ts'
 
@@ -55,6 +55,8 @@ export const cacheDiagnosticFields = [
   'systemChange',
   'contextChange',
   'toolsChange',
+  'systemFieldSource',
+  'toolsFieldSource',
   'modelChange',
   'comparisonScope',
   'comparisonState',
@@ -67,6 +69,11 @@ export const cacheDiagnosticFields = [
   'contextSegmentsObserved',
   'contextSegmentsCount',
   'contextFirstChange',
+  'contextFirstChangeBeforeType',
+  'contextFirstChangeAfterType',
+  'contextMatchedPrefixItems',
+  'contextMatchedPrefixTokenEstimate',
+  'contextTokenEstimateMethod',
   'contextPrefixChange',
   'projectionState',
   'projectionStage',
@@ -116,13 +123,14 @@ function emptyUsage(): Usage {
 
 function createFingerprinter() {
   const secret = randomBytes(32)
-  return (value: unknown): string => {
+  return (value: unknown, budget?: FingerprintBudget): string => {
     if (value === undefined)
       return 'missing'
     const hash = createHmac('sha256', secret)
     let bytes = 0, nodes = 0
+    const limit = Math.min(256 * 1024, budget?.remaining ?? Infinity)
     function append(text: string) {
-      if (text.length > 256 * 1024 || (bytes += Buffer.byteLength(text)) > 256 * 1024)
+      if (text.length > limit || (bytes += Buffer.byteLength(text)) > limit)
         throw new Error('budget')
       hash.update(text)
     }
@@ -130,25 +138,30 @@ function createFingerprinter() {
       if (++nodes > 4096 || depth > 20)
         throw new Error('budget')
       if (item === undefined) {
-        append('undefined;')
+        // JSON encodes undefined array elements as null. Undefined object fields are omitted below.
+        append('null')
         return
       }
       if (item === null || typeof item === 'boolean' || typeof item === 'number') {
-        append(JSON.stringify(item) + ';')
+        append(JSON.stringify(item))
         return
       }
       if (typeof item === 'string') {
         // Check before JSON escaping to avoid allocating a second unbounded string.
         if (item.length > 256 * 1024)
           throw new Error('budget')
-        append(JSON.stringify(item) + ';')
+        append(JSON.stringify(item))
         return
       }
       if (Array.isArray(item)) {
         if (item.length > 4096)
           throw new Error('budget')
         append('[')
-        for (const child of item) visit(child, depth + 1)
+        for (let i = 0; i < item.length; i++) {
+          if (i > 0)
+            append(',')
+          visit(item[i], depth + 1)
+        }
         append(']')
         return
       }
@@ -156,16 +169,29 @@ function createFingerprinter() {
         throw new Error('invalid')
       append('{')
       // Stop enumeration at the budget, rather than allocating Object.keys for a huge object.
+      let first = true
       for (const key in item as Data) {
         if (!Object.hasOwn(item, key))
           continue
+        const child = (item as Data)[key]
+        if (child === undefined) {
+          if (++nodes > 4096)
+            throw new Error('budget')
+          continue
+        }
+        if (!first)
+          append(',')
+        first = false
         visit(key, depth + 1)
-        visit((item as Data)[key], depth + 1)
+        append(':')
+        visit(child, depth + 1)
       }
       append('}')
     }
     try {
       visit(value, 0)
+      if (budget)
+        budget.remaining -= bytes
       return 'hmac:' + hash.digest('hex').slice(0, 32)
     }
     catch (error) {
@@ -259,14 +285,9 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
         finish(ctx, 'superseded')
         blockedUntilBoundary = true
       }
-      active = { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), scope: scope(ctx), provider: ctx.model?.provider, model: ctx.model?.id, data: { requestNumber, requestStage: 'before_provider_request', usageStage: 'provider_stream_event:parsed-before-normalization', fingerprintScheme: 'runtime-hmac-sha256-selected-v1', transport: 'unavailable', requestForm: 'unavailable', profileProvider: ctx.model?.provider, profileModel: ctx.model?.id, profileRole: state.activeRole?.role ?? 'session', profileThinkingLevel: thinkingLevel, contextGeneration: state.roleContextGeneration, roleTransitionGeneration: state.roleTransitionGeneration, handoffFingerprint: fingerprint(state.workflowState?.handoff?.handoffId), correlation: blockedUntilBoundary ? 'unknown-overlap' : 'ordered-hooks' }, streamObserved: false, usage: emptyUsage(), usageEvents: 0 }
+      active = { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), scope: scope(ctx), provider: ctx.model?.provider, model: ctx.model?.id, data: { requestNumber, requestStage: 'before_provider_request', usageStage: 'provider_stream_event:parsed-before-normalization', fingerprintScheme: 'runtime-hmac-sha256-selected-v2', transport: 'unavailable', requestForm: 'unavailable', profileProvider: ctx.model?.provider, profileModel: ctx.model?.id, profileRole: state.activeRole?.role ?? 'session', profileThinkingLevel: thinkingLevel, contextGeneration: state.roleContextGeneration, roleTransitionGeneration: state.roleTransitionGeneration, handoffFingerprint: fingerprint(state.workflowState?.handoff?.handoffId), correlation: blockedUntilBoundary ? 'unknown-overlap' : 'ordered-hooks' }, streamObserved: false, usage: emptyUsage(), usageEvents: 0 }
       const fields = object(payload)
-      const observed = comparison.observe(JSON.stringify([ctx.cwd, ctx.sessionManager.getSessionId()]), ctx.model?.provider && ctx.model?.id ? JSON.stringify([ctx.model.provider, ctx.model.id]) : undefined, {
-        system: fields.instructions ?? fields.system,
-        context: fields.input ?? fields.messages,
-        tools: fields.tools,
-        cacheKey: fields.prompt_cache_key,
-      }, blockedUntilBoundary)
+      const observed = comparison.observe(JSON.stringify([ctx.cwd, ctx.sessionManager.getSessionId()]), ctx.model?.provider && ctx.model?.id ? JSON.stringify([ctx.model.provider, ctx.model.id]) : undefined, payload, blockedUntilBoundary)
       const system = observed.systemFingerprint as string, context = observed.contextFingerprint as string, tools = observed.toolsFingerprint as string
       Object.assign(active.data, observed)
       const projected = projection?.scope === scope(ctx) && !blockedUntilBoundary ? projection : undefined

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyzeRuntimeSamples, durationStats, normalizeProfile, formatProviderObservations, formatContextProjections, formatToolFailureChains } from '../extensions/diagnostics/runtime-diagnostics-report.ts'
+import { analyzeRuntimeSamples, durationStats, normalizeProfile, formatProviderObservations, formatContextProjections, formatToolFailureChains, formatCacheObservations } from '../extensions/diagnostics/runtime-diagnostics-report.ts'
 const profile = { provider: 'test', model: 'model', role: 'session', thinkingLevel: 'high' }
 function samples(version, ms, options = {}) {
   return Array.from({ length: 8 }, (_, index) => ({ version: 1, kind: 'summary', extensionVersion: version, runtimeId: 'runtime', captureId: version, sessionId: 'session', run: index + 1, timestamp: version === 'old' ? '2026-01-01T00:00:00Z' : '2026-01-02T00:00:00Z', profile, durationMs: ms, tokens: { totalTokens: ms }, outcome: 'normal-stop', issueOccurrences: 0, dropped: 0, overflow: 0, aborted: false, incomplete: false, ...options }))
@@ -51,6 +51,25 @@ test('projection summaries deduplicate rounds without backfilling legacy fields'
   const row = { kind: 'summary', runtimeId: 'r', captureId: 'c', sessionId: 's', run: 1, contextProjection: { checks: 2, overBudget: 1, checkpointed: 1 } }
   assert.match(formatContextProjections([row, row]), /投影检查：2；检查点：1；投影预算超额：1/)
   assert.equal(formatContextProjections([{ kind: 'summary' }]), '')
+})
+
+test('缓存报告列出声明来源、首个差异的类型和已核对的共同前缀，旧记录保留未知', () => {
+  const request = { kind: 'cache-request', runtimeId: 'r', requestNumber: 1, contextFirstChange: 24, contextPrefixChange: 'changed' }
+  const report = formatCacheObservations([{
+    ...request,
+    systemFieldSource: 'input',
+    toolsFieldSource: 'both',
+    contextFirstChangeBeforeType: 'function_call',
+    contextFirstChangeAfterType: 'developer',
+    contextMatchedPrefixItems: 24,
+    contextMatchedPrefixTokenEstimate: 21000,
+    contextTokenEstimateMethod: 'utf8-json-bytes/4',
+  }])
+  assert.match(report, /system\/tools 来源=input\/both/)
+  assert.match(report, /输入前缀=changed/)
+  assert.match(report, /function_call→developer/)
+  assert.match(report, /共同前缀 24 项，约 21000 tokens/)
+  assert.doesNotMatch(formatCacheObservations([request]), /共同前缀 0 项|约 0 tokens/)
 })
 test('failure chains deduplicate snapshots, isolate windows and tolerate incomplete or cyclic evidence', () => {
   const observation = (id, parent) => ({ event: 'tool.result', data: { toolCallId: id, parentToolCallId: parent, isError: true } })

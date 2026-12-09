@@ -93,19 +93,37 @@ test('request comparisons preserve missing tools and locate bounded context chan
   })
 })
 
-test('partial prefixes never prove whole equality, and known changes after an unreadable segment have no first-position claim', async () => {
+test('ordered input evidence distinguishes replacements beyond item 32, append, truncation and unknown suffixes', async () => {
   await withDiagnostics(async ({ start, end, cacheRows }) => {
-    const input = Array.from({ length: 33 }, () => ({ content: 'same' }))
+    const input = Array.from({ length: 75 }, () => ({ role: 'user', content: '重复' }))
     await start({ input })
     await end()
-    await start({ input: input.map((v, i) => i === 32 ? { content: 'changed' } : v) })
+    const replaced = input.with(70, { type: 'function_call', name: 'private-function-name' })
+    await start({ input: replaced })
     await end()
     const [, row] = await cacheRows()
     assert.equal(row.contextChange, 'changed', 'small full payload still has a complete fingerprint')
-    assert.equal(row.contextSegmentsState, 'partial')
-    assert.equal(row.contextSegmentsObserved, 32)
-    assert.equal(row.contextFirstChange, undefined)
-    assert.equal(row.contextPrefixChange, 'unknown-partial')
+    assert.equal(row.contextSegmentsState, 'complete')
+    assert.equal(row.contextSegmentsObserved, 75)
+    assert.equal(row.contextFirstChange, 70)
+    assert.equal(row.contextPrefixChange, 'changed')
+    assert.equal(row.contextFirstChangeBeforeType, 'user')
+    assert.equal(row.contextFirstChangeAfterType, 'function_call')
+    assert.equal(row.contextMatchedPrefixItems, 70)
+    assert.equal(row.contextMatchedPrefixTokenEstimate, Math.ceil(70 * Buffer.byteLength(JSON.stringify(input[0])) / 4))
+    assert.equal(row.contextTokenEstimateMethod, 'utf8-json-bytes/4')
+    const longer = [...replaced, { type: 'private-unrecognized-type' }]
+    for (const items of [longer, replaced, replaced]) {
+      await start({ input: items })
+      await end()
+    }
+    const [appended, shortened, same] = (await cacheRows()).slice(-3)
+    assert.deepEqual([appended.contextPrefixChange, appended.contextFirstChangeBeforeType, appended.contextFirstChangeAfterType], ['appended', 'end', 'other'])
+    assert.deepEqual([shortened.contextPrefixChange, shortened.contextFirstChangeBeforeType, shortened.contextFirstChangeAfterType], ['shortened', 'other', 'end'])
+    assert.equal(same.contextPrefixChange, 'same')
+    assert.equal(same.contextFirstChange, undefined)
+    assert.equal(same.contextMatchedPrefixItems, 75)
+    assert.doesNotMatch(JSON.stringify(await cacheRows()), /private-/)
     const huge = [{ content: 'x'.repeat(300000) }, { content: 'before' }]
     await start({ input: huge })
     await end()
@@ -123,6 +141,82 @@ test('partial prefixes never prove whole equality, and known changes after an un
     assert.equal(reshaped.contextChange, 'changed')
     assert.equal(reshaped.contextPrefixChange, 'unknown-shape')
     assert.equal(reshaped.contextFirstChange, undefined)
+    await start({ input: 'a'.repeat(9000) })
+    await end()
+    await start({ input: 'a'.repeat(9001) })
+    await end()
+    const text = (await cacheRows()).at(-1)
+    assert.equal(text.contextFirstChange, 1)
+    assert.equal(text.contextMatchedPrefixItems, undefined, 'text chunks are not input items')
+    assert.equal(text.contextMatchedPrefixTokenEstimate, undefined)
+  })
+})
+
+test('developer notices and structured effort are distinguished from tool schemas', async () => {
+  await withDiagnostics(async ({ start, end, cacheRows }) => {
+    const effort = { type: 'configuration_update', role: 'developer', reasoning: { effort: 'medium' } }
+    const result = { type: 'tool_search_output', call_id: 'private-a', tools: [{ name: 'private-tool' }] }
+    const instruction = { role: 'developer', content: 'private-system' }
+    for (const input of [
+      [instruction, effort, result],
+      [instruction, { ...effort, reasoning: { effort: 'max' } }, { ...result, call_id: 'private-b' }],
+      [{ ...instruction, content: 'This tool is no longer available.' }, effort, result],
+    ]) {
+      await start({ input })
+      await end()
+    }
+    const [, second, removed] = await cacheRows()
+    assert.deepEqual([second.systemChange, second.toolsChange], ['same', 'same'])
+    assert.deepEqual([removed.systemChange, removed.contextChange, removed.toolsChange], ['changed', 'changed', 'same'])
+    assert.doesNotMatch(JSON.stringify(await cacheRows()), /private-/)
+  })
+})
+
+test('embedded Responses instructions and tool declarations are fingerprinted independently and in order', async () => {
+  await withDiagnostics(async ({ start, end, cacheRows }) => {
+    const schema = { name: 'private-name', parameters: { privateField: 'private-value' } }
+    const tools = { type: 'additional_tools', role: 'developer', tools: [schema] }
+    const instruction = { role: 'developer', content: 'private-instruction' }
+    const toolUpdate = { type: 'tool_search_output', tools: [schema] }
+    const changedInstruction = { role: 'system', content: 'private-change' }
+    for (const payload of [
+      { input: [tools, instruction, toolUpdate] },
+      { input: [tools, changedInstruction, toolUpdate] },
+      { input: [toolUpdate, changedInstruction, tools] },
+      { instructions: 'private-top', tools: [schema], input: [toolUpdate, changedInstruction, tools] },
+      {},
+      {},
+    ]) {
+      await start(payload)
+      await end()
+    }
+    const [first, changeSystem, changeTools, both, , missing] = await cacheRows()
+    assert.equal(first.systemFieldSource, 'input')
+    assert.equal(first.toolsFieldSource, 'input')
+    assert.match(first.promptFingerprint, /^hmac:/)
+    assert.deepEqual([changeSystem.systemChange, changeSystem.toolsChange], ['changed', 'same'])
+    assert.deepEqual([changeTools.systemChange, changeTools.toolsChange], ['same', 'changed'])
+    assert.deepEqual([both.systemFieldSource, both.toolsFieldSource, both.systemChange, both.toolsChange], ['both', 'both', 'changed', 'changed'])
+    assert.deepEqual([missing.systemFieldSource, missing.toolsFieldSource, missing.contextPrefixChange], ['missing', 'missing', 'unknown-missing'])
+    assert.doesNotMatch(JSON.stringify(await cacheRows()), /private-|privateField/)
+  })
+})
+
+test('item limits report the verified portion without claiming an equal prefix past the budget', async () => {
+  await withDiagnostics(async ({ start, end, cacheRows }) => {
+    const common = Array(4096).fill({ role: 'user', content: 'x' })
+    await start({ input: [...common, { role: 'system', content: 'private-unobserved' }] })
+    await end()
+    await start({ input: [...common, { type: 'additional_tools', tools: [] }] })
+    await end()
+    const row = (await cacheRows()).at(-1)
+    assert.equal(row.contextSegmentsState, 'partial')
+    assert.equal(row.contextMatchedPrefixItems, common.length)
+    assert.equal(row.contextPrefixChange, 'unknown-partial')
+    assert.equal(row.contextFirstChange, undefined)
+    assert.deepEqual([row.systemFieldSource, row.toolsFieldSource], ['unknown-partial', 'unknown-partial'])
+    assert.notEqual(row.systemChange, 'same')
+    assert.notEqual(row.toolsChange, 'same')
   })
 })
 

@@ -92,6 +92,80 @@ test('context preserves all users/system and whole completing call group plus su
   assert.deepEqual(messages, before)
 })
 
+function runningReport(unreadableLeaf = false) {
+  const f = fixture()
+  const goal = { role: 'user', content: 'Goal' }
+  const host = { role: 'system', content: 'Host with tools' }
+  const callGroup = call('sibling', 'complete')
+  Object.assign(callGroup.content[1], { name: 'task_workflow', arguments: { action: 'complete' } })
+  callGroup.stopReason = 'toolUse'
+  const branch = [{ id: 'source', type: 'message', message: goal }]
+  f.ctx.sessionManager.getLeafId = () => {
+    if (unreadableLeaf)
+      throw new Error('Session leaf unavailable')
+    return branch.at(-1).id
+  }
+  f.ctx.sessionManager.getBranch = () => branch
+  f.state.activeRole = { role: 'developer-test' }
+  const workflow = f.state.workflowState
+  const task = workflow.tasks[1]
+  const handoff = { workflowId: 'w', planVersion: 1, sessionId: 's', recoveryGeneration: 0, taskId: task.id, attemptId: 'attempt', handoffId: 'handoff', phase: 'executing' }
+  Object.assign(task, { role: 'developer-test', status: 'in_progress' })
+  Object.assign(workflow, { status: 'running', currentTaskId: task.id, handoff })
+  const prefix = [host, goal, { role: 'custom', content: 'Retained observation' }, call('recent'), result('recent'), { role: 'system', content: 'Running task' }]
+  f.emit('context_with_system', { messages: structuredClone(prefix) })
+  f.emit('before_provider_request')
+  const end = () => {
+    f.emit('message_end', { message: callGroup })
+    branch.push({ id: 'complete-entry', type: 'message', message: callGroup })
+    f.emit('tool_call', { toolName: 'task_workflow', toolCallId: 'complete', input: { action: 'complete' } })
+    Object.assign(workflow, { status: 'completed', recoveryGeneration: 1 })
+    delete workflow.currentTaskId
+    delete workflow.handoff
+    task.status = 'completed'
+    f.controller.prepare('complete')
+  }
+  const suffix = [callGroup, result('sibling'), result('complete'), { role: 'system', content: 'Completed' }, { role: 'user', content: 'New constraint' }]
+  const messages = [host, goal, call('archived'), result('archived'), call('recent'), result('recent'), ...suffix]
+  return { ...f, branch, handoff, end, prefix, suffix, messages }
+}
+
+test('report keeps the completing request projection in order and appends the whole completion group with new directives', () => {
+  const f = runningReport()
+  f.end()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { messages } = f.emit('context_with_system', { messages: structuredClone(f.messages) })
+    assert.deepEqual(messages.slice(0, -1), [...f.prefix, ...f.suffix])
+    assert.match(messages.at(-1).content, /Result 2/)
+  }
+})
+
+test('report falls back to its bounded evidence when source branch, attempt or completion ID differ', () => {
+  for (const change of ['branch', 'attempt', 'call', 'constraint', 'leaf-read', 'branch-read']) {
+    const f = runningReport(change === 'leaf-read')
+    if (change === 'attempt')
+      f.handoff.attemptId = 'another-attempt'
+    if (change === 'call')
+      f.suffix[0].content[1].arguments.action = 'status'
+    f.end()
+    if (change === 'branch')
+      f.branch.shift()
+    if (change === 'constraint')
+      f.messages.splice(1, 0, { role: 'user', content: 'Changed before completing' })
+    if (change === 'branch-read') {
+      f.ctx.sessionManager.getBranch = () => {
+        throw new Error('Session branch unavailable')
+      }
+    }
+    const { messages } = f.emit('context_with_system', { messages: f.messages })
+    assert.ok(!messages.some(message => message.content === 'Retained observation'), change)
+    assert.ok(!messages.some(message => message.toolCallId === 'archived'), change)
+    if (change === 'constraint')
+      assert.ok(messages.some(message => message.content === 'Changed before completing'))
+    assert.deepEqual(messages.slice(-2)[0], f.suffix.at(-1))
+  }
+})
+
 test('unsafe or missing call boundary keeps original context intact', () => {
   for (const messages of [[call('other'), result('other')], [call('complete', 'missing'), result('complete')], [result('orphan'), call('complete'), result('complete')]]) {
     const f = fixture()
