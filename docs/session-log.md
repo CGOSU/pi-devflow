@@ -2,12 +2,24 @@
 
 本文件仅保留后续需要复用且难以重建的调查或验证依据，按日期倒序排列，不要求每次任务追加。不记录敏感信息或未经验证的结果；收尾规则见[协作指南](../AGENTS.md#会话收尾)。
 
-### 2026-12-09 Pi 的 openai-codex 通道实测显式缓存断点
+### 2026-12-09 任务隔离下的交接首轮缓存未命中（openai-codex）
+
+业务会话 `01a25951-60cc-7199-83db-8bcdd9baaecb` 的三次任务交接都使用 `openai-codex/gpt-6.2-astra`。任务隔离按当前交接重建输入。三次交接首轮的服务端 `cacheRead` 都降至 0，紧接着的一轮均恢复了缓存读取。
+
+| 请求（交接前 → 首轮 → 下一轮） | 职责与推理强度 | 交接时相同的前缀项数 | 三轮的 `cacheRead`（tokens） |
+| --- | --- | ---: | ---: |
+| #52 → #53 → #54 | architect/max → developer-test/medium | 5 | 44,672 → 0 → 20,480 |
+| #67 → #68 → #69 | developer-test/medium → developer-test/medium | 9 | 28,800 → 0 → 22,144 |
+| #86 → #87 → #88 | developer-test/medium → developer-test/medium | 10 | 32,768 → 0 → 22,784 |
+
+第 53 次请求在第 6 项从助手消息变为用户消息，无法沿用上一轮的完整输入。后两次交接在职责、模型和强度均相同的情况下也出现了零读取。日志可确认客户端的分叉位置，服务端为何连公共前缀也未命中仍待确认。当前保留任务隔离。
+
+#### 显式缓存断点与合成对照
 
 - 用 Pi SDK 1.8.0 的原生 WebSocket 请求 `openai-codex/gpt-6.2-astra`。在独立临时会话中用合成文本和现有任务隔离逻辑构造规划与执行请求。两者前 5 项逐项相同，第 6 项由助手消息变为用户消息。每个实验组使用独立的会话缓存键和公共文本标识，组内保持相同。
 - 在第 5 项用户消息的 `input_text` 块添加 `prompt_cache_breakpoint: {"mode":"explicit"}`。搭配顶层 `prompt_cache_options.mode` 的 `implicit` 和 `explicit` 两种模式，服务端均返回 `prompt_cache_options is not supported on this model`。只保留块内标记时返回 `prompt_cache_breakpoint is not supported on this model`。三个实验组都在首个规划请求被拒，未产生可供比较的缓存读数。[公开 Responses API 的断点格式](https://developers.openai.com/api/docs/guides/prompt-caching#how-prefix-matching-works)
 - 无断点对照中，服务端 `response.completed` 报告规划请求输入 3,014 tokens，缓存读取 0。交接首轮输入 3,018，缓存读取 2,944，缓存写入 0。Pi 在同一 WebSocket 上发送了两次完整请求。此次合成交接可由默认缓存复用共同前缀，原业务会话归零的服务端原因仍未知。
-- 对比业务会话 `01a25951-60cc-7199-83db-8bcdd9baaecb` 的第 52、53 次请求。SDK 回放中，业务公共 5 项占 66,453 字节，其中工具声明与 developer 消息占 59,670 字节，最后一项是用户的“继续”。合成公共 5 项占 12,564 字节，其中最后的用户文本块所在项占 12,131 字节。这里按各输入项的 JSON UTF-8 字节数求和。两组请求均在末尾追加 medium，顶层初始强度均为 max。
+- SDK 回放中，第 52、53 次业务请求的公共 5 项占 66,453 字节，其中工具声明与 developer 消息占 59,670 字节，最后一项是用户的“继续”。合成公共 5 项占 12,564 字节，其中最后的用户文本块所在项占 12,131 字节。这里按各输入项的 JSON UTF-8 字节数求和。两组请求均在末尾追加 medium，顶层初始强度均为 max。
 - 业务规划与执行首轮的输入分别为 136、24 项（服务端用量 45,113、20,518 tokens），合成组为 7、8 项。业务第 3 至 52 次 Astra 请求连续扩展同一段历史；第 53 次回到前 5 项处分叉。第 53 和 54 次回复报告移除了相同的 3 项历史推理，缓存读取分别为 0 和 20,480。业务日志未记录实际连接复用情况或服务端缓存查找结果。
 
 ### 2026-11-11：按当前运行时测量审计后续并统一验证
