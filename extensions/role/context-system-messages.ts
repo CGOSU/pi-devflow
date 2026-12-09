@@ -2,6 +2,21 @@ import type { ContextEvent } from '@earendil-works/pi-coding-agent'
 
 type Message = ContextEvent['messages'][number]
 
+export function prefixBoundarySignature(messages: Message[], endIndex: number) {
+  const keys = []
+  for (let index = 0; index < endIndex; index++) {
+    const message = messages[index]
+    if (message.role === 'system')
+      keys.push(['system', message.timestamp, message.sections?.pi_init_runtime ?? null])
+    else if (message.role === 'toolResult')
+      keys.push(['toolResult', message.timestamp, message.toolCallId])
+    else if (message.role === 'custom')
+      keys.push(['custom', message.timestamp, message.customType])
+    else keys.push([message.role, message.timestamp])
+  }
+  return JSON.stringify(keys)
+}
+
 /** Keep host system deltas at their original boundaries in an ordered conversation projection. */
 export function restoreSystemMessagePositions(original: Message[], projected: Message[]): Message[] {
   const positions = new Map(original.map((message, index) => [message, index]))

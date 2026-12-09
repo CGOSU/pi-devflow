@@ -1,6 +1,7 @@
 import type { BeforeAgentStartEvent, ContextWithSystemEvent, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { getWorkflowTask } from '../../src/workflow.ts'
 import { roleLabel, isValidRoleId } from '../../src/roles.ts'
+import { prefixBoundarySignature } from './context-system-messages.ts'
 import type { ActiveRole, RuntimeStateView } from '../runtime-state.ts'
 
 import { nextWorkflowAction, type WorkflowNextAction } from '../workflow/workflow-action-policy.ts'
@@ -24,22 +25,6 @@ function formatRuntimeSection(existing: string, section: string) {
   return existing.startsWith(SECTION_OPEN) && existing.endsWith(SECTION_CLOSE)
     ? `${SECTION_OPEN}${section}${SECTION_CLOSE}`
     : section
-}
-
-function messageBoundaryKey(message: ContextMessage) {
-  if (message.role === 'system')
-    return ['system', message.timestamp, message.sections?.[SECTION_KEY] ?? null]
-  if (message.role === 'toolResult')
-    return ['toolResult', message.timestamp, message.toolCallId]
-  if (message.role === 'custom')
-    return ['custom', message.timestamp, message.customType]
-  return [message.role, message.timestamp]
-}
-
-function prefixBoundarySignature(messages: ContextMessage[], endIndex: number) {
-  const keys: unknown[] = []
-  for (let index = 0; index < endIndex; index++) keys.push(messageBoundaryKey(messages[index]))
-  return JSON.stringify(keys)
 }
 
 type RuntimeRoutingDependencies = {

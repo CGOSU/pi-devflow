@@ -6,6 +6,7 @@ import { restoreSystemMessagePositions } from './context-system-messages.ts'
 import { boundContextWindow, contextByteBudget } from './role-context-budget.ts'
 import { isWaitingWorkflowBoundary } from './role-context-waiting.ts'
 import { ROLE_RECOVERY_MESSAGE_TYPE } from './role-recovery.ts'
+import { createRoleRecoveryHistory } from './role-recovery-history.ts'
 import { ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE } from './role-context-protocol.ts'
 import { executingWorkflowTask, hasRecoveryGate, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
 import type { TaskMemoryRuntime } from '../workflow/task-memory-runtime.ts'
@@ -23,6 +24,7 @@ export function createRoleContextPipeline(
   state: RuntimeStateView,
   deps: RoleContextPipelineDependencies = {},
 ) {
+  const preserveRecoveryHistory = createRoleRecoveryHistory(pi, state)
   function finalizeContext(
     result: ContextEventResult | undefined,
     event: ContextEvent,
@@ -106,12 +108,12 @@ export function createRoleContextPipeline(
     const conversation = event.messages.filter(message => message.role !== 'system')
     const result = context({ type: 'context', messages: conversation }, ctx)
     deps.observeHistory?.(conversation, result?.messages ?? conversation, executingWorkflowTask(state)?.handoff.handoffId)
-    if (!result?.messages)
-      return result
-    if (result.messages.length === conversation.length && result.messages.every((message, index) => message === conversation[index]))
-      return
     // Ordinary context handlers make Pi collapse all system deltas into the request header.
-    return { messages: restoreSystemMessagePositions(event.messages, result.messages) }
+    const projected = result?.messages
+    const changed = projected && (projected.length !== conversation.length || projected.some((message, index) => message !== conversation[index]))
+    const messages = preserveRecoveryHistory(changed ? restoreSystemMessagePositions(event.messages, projected) : event.messages, ctx)
+    if (messages !== event.messages)
+      return { messages }
   })
 
   return { context }
