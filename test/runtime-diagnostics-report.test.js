@@ -57,6 +57,9 @@ test('缓存报告列出声明来源、首个差异的类型和已核对的共�
   const request = { kind: 'cache-request', runtimeId: 'r', requestNumber: 1, contextFirstChange: 24, contextPrefixChange: 'changed' }
   const report = formatCacheObservations([{
     ...request,
+    comparisonState: 'comparable',
+    cacheConclusion: 'raw-read-zero',
+    previousRawReadTokens: 34816,
     systemFieldSource: 'input',
     toolsFieldSource: 'both',
     contextFirstChangeBeforeType: 'function_call',
@@ -69,6 +72,8 @@ test('缓存报告列出声明来源、首个差异的类型和已核对的共�
   assert.match(report, /输入前缀=changed/)
   assert.match(report, /function_call→developer/)
   assert.match(report, /共同前缀 24 项，约 21000 tokens/)
+  assert.match(report, /缓存读取从 34,816 降至 0 tokens。前 24 项相同，第 25 项由工具调用变为开发者指令。/)
+  assert.doesNotMatch(formatCacheObservations([request]), /缓存读取从/)
   assert.doesNotMatch(formatCacheObservations([request]), /共同前缀 0 项|约 0 tokens/)
 })
 test('failure chains deduplicate snapshots, isolate windows and tolerate incomplete or cyclic evidence', () => {

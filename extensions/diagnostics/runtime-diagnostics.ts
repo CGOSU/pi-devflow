@@ -4,6 +4,7 @@ import { DIAGNOSTIC_RETENTION_MS, diagnosticLocation, findDiagnosticFiles, isDia
 import { fingerprint } from './handoff-tool-diagnostics.ts'
 import { formatRuntimeIdentity, loadedRuntimeIdentity } from './runtime-identity.ts'
 import { cacheDiagnosticFields } from './cache-request-diagnostics.ts'
+import { cacheReadDropNotice } from './cache-read-diagnosis.ts'
 import { captureDiagnosticScope, diagnosticErrorCode, matchesDiagnosticScope, readDiagnosticText, type DiagnosticScope, type DiagnosticResumeResult } from './diagnostic-storage.ts'
 import { createDiagnosticWriter } from './diagnostic-writer.ts'
 export { createDiagnosticWriter } from './diagnostic-writer.ts'
@@ -221,9 +222,13 @@ export function createRuntimeDiagnostics(snapshot: () => unknown, options: { max
             contextProjection.overBudget++
           contextProjection.last = row.data
           break
-        case 'cache.request':
+        case 'cache.request': {
           write(ctx, { kind: 'cache-request', timestamp: now, ...row.data })
+          const notice = ctx.hasUI && cacheReadDropNotice(row.data)
+          if (notice)
+            ctx.ui.notify(notice, 'info')
           break
+        }
         case 'provider.request_summary': {
           const missingObservations = ['headers', 'response', 'assistant'].filter(name => raw[name + 'Observed'] !== true)
           providerObservations.requests++

@@ -63,15 +63,104 @@ async function withDiagnostics(fn, options = {}) {
     await raw('response.created', { id })
     await raw(type, { id, usage })
   }
+  const observed = async (id, cached, payload) => {
+    await start(payload)
+    await response(id, { input_tokens_details: { cached_tokens: cached } })
+    await end({ responseId: id, usage: { cacheRead: cached, cacheWrite: 0 } })
+  }
   try {
     await emit('before_agent_start')
-    await fn({ cwd, agent, file, ctx, state, monitor, emit, start, raw, end, response, rows, cacheRows, read, notices })
+    await fn({ cwd, agent, file, ctx, pi, state, monitor, emit, start, raw, end, response, observed, rows, cacheRows, read, notices })
   }
   finally {
     await monitor.flush()
     await rm(cwd, { recursive: true, force: true })
   }
 }
+
+test('raw cache read drops automatically explain replacement and append once per drop in the UI', async () => {
+  await withDiagnostics(async ({ ctx, pi, state, emit, observed, notices }) => {
+    ctx.hasUI = true
+    const common = [{ role: 'user', content: 'private-input' }]
+    const before = { input: [...common, { type: 'function_call', name: 'private-tool' }] }
+    const after = { input: [...common, { role: 'developer', content: 'private-instruction' }] }
+    state.workflowState = { sessionId: 'session', handoff: { handoffId: 'private-first-handoff' } }
+    await observed('cold', 0, before)
+    await observed('warm', 34816, before)
+    await emit('agent_settled', { aborted: false })
+    await emit('before_agent_start')
+    await emit('turn_start')
+    assert.deepEqual(notices, [])
+    state.workflowState.handoff = { handoffId: 'private-next-handoff' }
+    pi.getThinkingLevel = () => 'medium'
+    await observed('new-task', 0, after)
+    assert.equal(notices.length, 1)
+    const [[message, level]] = notices
+    assert.equal(level, 'info')
+    assert.match(message, /34,?816.*0/s)
+    assert.match(message, /前\s*1\s*项.*第\s*2\s*项/s)
+    assert.match(message, /工具调用.*开发者指令/s)
+    assert.match(message, /任务交接/)
+    assert.match(message, /Pi 推理强度/)
+    assert.doesNotMatch(message, /private-/)
+    await observed('still-zero', 0, after)
+    await observed('recovered', 34432, after)
+    assert.equal(notices.length, 1)
+    await observed('append', 0, { input: [...after.input, { role: 'user', content: 'next' }] })
+    assert.equal(notices.length, 2)
+    assert.match(notices[1][0], /34,?432.*0/s)
+    assert.match(notices[1][0], /2\s*项.*追加/s)
+    assert.doesNotMatch(notices[1][0], /任务交接|Pi 推理强度/)
+  })
+})
+
+test('raw cache read drops stay silent for missing, uncorrelated and failed usage', async () => {
+  for (const reason of ['normalized-only', 'raw-field-missing', 'error', 'overlap']) {
+    await withDiagnostics(async ({ ctx, emit, start, response, end, observed, notices }) => {
+      ctx.hasUI = true
+      await observed('warm', 8192)
+      await start()
+      if (reason === 'overlap')
+        await start()
+      if (reason !== 'normalized-only')
+        await response('uncertain', reason === 'raw-field-missing' ? {} : { input_tokens_details: { cached_tokens: 0 } })
+      await end({ responseId: 'uncertain', stopReason: reason === 'error' ? 'error' : 'stop' })
+      await emit('turn_start')
+      await observed('next-zero', 0)
+      assert.deepEqual(notices.filter(([text]) => text.includes('缓存')), [], reason)
+    })
+  }
+})
+
+test('raw cache read drops respect UI, diagnostics and session boundaries', async () => {
+  for (const boundary of ['headless', 'disabled', 'session', 'tree', 'model', 'compact', 'trust', 'shutdown']) {
+    await withDiagnostics(async ({ ctx, emit, start, observed, notices }) => {
+      ctx.hasUI = boundary !== 'headless'
+      await observed('warm', 8192)
+      if (boundary === 'session')
+        ctx.sessionManager.getSessionId = () => 'other-session'
+      if (boundary === 'tree')
+        await emit('session_tree', { oldLeafId: 'old', newLeafId: 'new' })
+      if (boundary === 'model') {
+        await emit('model_select')
+        ctx.model = { ...ctx.model, id: 'other-model' }
+      }
+      if (boundary === 'compact')
+        await emit('session_before_compact')
+      if (boundary === 'trust') {
+        ctx.isProjectTrusted = () => false
+        await start()
+        ctx.isProjectTrusted = () => true
+      }
+      if (boundary === 'shutdown') {
+        await emit('session_shutdown')
+        await emit('session_start')
+      }
+      await observed('zero', 0)
+      assert.deepEqual(notices, [], boundary)
+    }, { mode: boundary === 'disabled' ? 'off' : 'automatic' })
+  }
+})
 
 test('request comparisons preserve missing tools and locate bounded context changes without leaking keys', async () => {
   await withDiagnostics(async ({ start, end, cacheRows }) => {

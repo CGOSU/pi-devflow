@@ -1,3 +1,5 @@
+import { cacheReadDropNotice } from './cache-read-diagnosis.ts'
+
 type Data = Record<string, unknown>
 export type RuntimeProfile = { provider: string, model: string, role: string, thinkingLevel: string }
 export function normalizeProfile(value: unknown): RuntimeProfile | undefined {
@@ -197,6 +199,9 @@ export function formatCacheObservations(records: Data[]) {
       }
       lines.push('  ' + details.join(' · '))
     }
+    const notice = cacheReadDropNotice(row)
+    if (notice)
+      lines.push('  ' + notice)
   }
   lines.push('指纹仅对应 before_provider_request 当时选定的提示/工具/上下文字段，HMAC 只可在同一运行时比较；原始 usage 为归一化前的已解析事件，normalized 为 message_end 观察。'
     + '首差位置从 0 开始。partial 表示预算内只核对了部分区段。共同前缀按输入项 JSON 的 UTF-8 字节数除以 4 粗估，实际缓存读取见 raw。投影计数来自后续 hook 之前的 role-context-view。'

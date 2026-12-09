@@ -13,7 +13,7 @@ type ActiveRequest = {
   scope: string
   provider?: string
   model?: string
-  data: Data
+  data: Data & { requestNumber: number, handoffFingerprint: string, profileThinkingLevel: string }
   streamObserved: boolean
   unresolvedHttpFailure?: boolean
   responseId?: string
@@ -96,6 +96,9 @@ export const cacheDiagnosticFields = [
   'readComparison',
   'correlation',
   'cacheConclusion',
+  'previousRawReadTokens',
+  'handoffChangedAtDrop',
+  'thinkingChangedAtDrop',
   'cacheOutcome',
   'duplicateUsageEvents',
   'usageEvents',
@@ -211,6 +214,7 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
   const completedResponses = new Set<string>()
   let lastAssistant: string | undefined
   let blockedUntilBoundary = false
+  let previousPositiveRead: { tokens: number, requestNumber: number, handoff: string, thinkingLevel: string } | undefined
 
   function scope(ctx: ExtensionContext) {
     return JSON.stringify([ctx.cwd, ctx.sessionManager.getSessionId(), state.roleContextGeneration, state.roleTransitionGeneration, state.activeRole, ctx.model?.provider, ctx.model?.id])
@@ -226,6 +230,7 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
     try {
       if (!ctx.isProjectTrusted()) {
         active = undefined
+        previousPositiveRead = undefined
         projection = undefined
         previousProjection = undefined
         comparison.reset()
@@ -234,6 +239,7 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
       action()
     }
     catch {
+      previousPositiveRead = undefined
       comparison.reset()
       projection = undefined
       previousProjection = undefined
@@ -262,6 +268,17 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
       : request.data.correlation
     const associated = correlation === 'ordered-hooks' && request.data.observationError !== true
     const usable = associated && outcome === 'assistant' && raw.state === 'observed'
+    const read = usable ? raw.read.tokens : undefined
+    const { requestNumber, handoffFingerprint: handoff, profileThinkingLevel: thinkingLevel } = request.data
+    if (read === 0 && previousPositiveRead && requestNumber === previousPositiveRead.requestNumber + 1
+      && request.data.comparisonState === 'comparable' && request.data.modelChange === 'same') {
+      request.data.previousRawReadTokens = previousPositiveRead.tokens
+      if (handoff !== previousPositiveRead.handoff && [handoff, previousPositiveRead.handoff].every(id => id === 'missing' || id.startsWith('hmac:')))
+        request.data.handoffChangedAtDrop = true
+      if (thinkingLevel !== previousPositiveRead.thinkingLevel && thinkingLevel !== 'unknown' && previousPositiveRead.thinkingLevel !== 'unknown')
+        request.data.thinkingChangedAtDrop = true
+    }
+    previousPositiveRead = read !== undefined && read > 0 ? { tokens: read, requestNumber, handoff, thinkingLevel } : undefined
     const rawState = request.data.observationError === true
       ? 'observation-error'
       : !associated
@@ -273,6 +290,9 @@ export function createCacheRequestDiagnostics(state: ExtensionRuntimeState, emit
   function boundary(ctx: ExtensionContext, reason: string) {
     safe(ctx, () => {
       finish(ctx, reason)
+      // A normal turn or run may continue the same prompt history.
+      if (!['new-run', 'turn-change', 'settled-without-assistant'].includes(reason))
+        previousPositiveRead = undefined
       blockedUntilBoundary = false
       lastAssistant = undefined
       projection = undefined
