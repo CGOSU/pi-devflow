@@ -73,6 +73,22 @@ test('SDK recovery annotation preserves the existing system-history prefix', asy
   assert.deepEqual(f.errors, [])
 })
 
+test('missing session identity keeps the real recovery gate without synthesizing confirmation', async () => {
+  const f = fixture()
+  f.ctx.sessionManager.getSessionId = () => {
+    throw new Error('Session identity unavailable')
+  }
+  f.state.roleRecoveryPending = true
+  createRoleContextPipeline(f.pi, f.state)
+  const messages = transcript()
+  const pending = await f.runner.emitContext(messages)
+  assert.equal(pending.at(-1).customType, ROLE_RECOVERY_MESSAGE_TYPE)
+  f.state.roleRecoveryPending = false
+  f.state.activeRole = { role: 'architect' }
+  assert.deepEqual(await f.runner.emitContext(messages), messages)
+  assert.deepEqual(f.errors, [])
+})
+
 test('SDK ordered conversation projection preserves system-delta boundaries around surviving messages', async () => {
   const f = fixture()
   const summary = { role: 'custom', customType: 'test-summary', content: 'Prior observations', timestamp: 0 }
@@ -138,6 +154,101 @@ function diffSections(previous, current) {
     patch[name] = null
   return Object.keys(patch).length > 0 ? patch : undefined
 }
+
+async function resumeThenConfirmArchitect() {
+  const f = fixture()
+  const messages = []
+  const branch = []
+  Object.assign(f.ctx.sessionManager, {
+    getBranch: () => branch,
+    getLeafId: () => branch.at(-1)?.id,
+  })
+  function append(entry) {
+    branch.push({ parentId: branch.at(-1)?.id ?? null, id: String(branch.length + 1), ...entry })
+  }
+  function add(message) {
+    messages.push(message)
+    append(message.role === 'custom' ? { ...message, type: 'custom_message' } : { type: 'message', message })
+  }
+  const profile = { provider: 'test', model: 'test', role: 'developer-test', thinkingLevel: 'medium' }
+  Object.assign(f.state, { activeRole: profile, roleRecoveryPending: true, roleContextGeneration: 1, roleTransitionGeneration: 1 })
+  let isolated = false
+  createRoleContextPipeline(f.pi, f.state, { contextView: event => isolated ? { messages: event.messages.slice(-1) } : undefined })
+  const routing = createRuntimeRoutingContext(f.state, { getActiveRole: () => f.state.activeRole, getThinkingLevel: () => f.state.activeRole.thinkingLevel })
+  f.pi.on('context_with_system', routing.contextWithSystem)
+  function startRun() {
+    const start = { type: 'before_agent_start', systemPromptOptions: { sections: {} } }
+    routing.beforeAgentStart(start, f.ctx)
+    const sections = wrapSections(start.systemPromptOptions.sections)
+    add({ role: 'system', content: '', sections: diffSections(getCurrentSystemMessage(messages)?.sections ?? {}, sections), timestamp: branch.length })
+  }
+
+  append({ type: 'custom', customType: 'pi-init-role-recovery', data: { status: 'pending', reason: 'reload' } })
+  startRun()
+  add({ role: 'user', content: 'Plan the implementation', timestamp: 2 })
+  const recovering = await f.runner.emitContext(messages)
+  const switchRole = { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'switch', name: 'switch_role', arguments: { role: 'architect' } }], timestamp: 3 }
+  await f.runner.emit({ type: 'message_end', message: switchRole })
+  add(switchRole)
+  Object.assign(f.state, { activeRole: { ...profile, role: 'architect', thinkingLevel: 'max' }, roleRecoveryPending: false, roleTransitionGeneration: 2 })
+  append({ type: 'custom', customType: 'pi-init-role-recovery', data: { status: 'acknowledged', role: 'architect' } })
+  const identity = { sessionId: f.ctx.sessionManager.getSessionId(), handoffId: 'handoff', fromRole: 'developer-test', role: 'architect', contextGeneration: 1, roleTransitionGeneration: 2 }
+  add({ role: 'toolResult', toolCallId: 'switch', toolName: 'switch_role', content: [{ type: 'text', text: 'Confirmed' }], isError: false, details: { ...f.state.activeRole, requestedRole: 'architect', reused: false, terminate: true, handoffId: identity.handoffId }, timestamp: 4 })
+  startRun()
+  add({ role: 'custom', customType: 'pi-init-role-handoff', content: 'Architect handoff', details: identity, display: false, timestamp: 5 })
+  return { ...f, add, messages, branch, recovering, isolate() {
+    isolated = true
+  } }
+}
+
+test('recovered same-model architect handoff retains the original recovery notice and appends confirmation once', async () => {
+  const f = await resumeThenConfirmArchitect()
+  const before = structuredClone(f.messages)
+  const gateIndex = f.recovering.findIndex(message => message.customType === ROLE_RECOVERY_MESSAGE_TYPE)
+  assert.ok(gateIndex >= 0)
+  const confirmed = await f.runner.emitContext(f.messages)
+  assert.deepEqual(confirmed.slice(0, f.recovering.length), f.recovering, 'the actual notice must stay in the old request prefix')
+  assert.deepEqual(confirmed[gateIndex + 1], before.find(message => message.role === 'assistant'))
+  const handoffIndex = confirmed.findIndex(message => message.customType === 'pi-init-role-handoff')
+  assert.ok(handoffIndex > gateIndex)
+  assert.match(JSON.stringify(confirmed.slice(handoffIndex + 1)), /已确认/, 'the current request must end with confirmation after the handoff')
+  assert.match(getCurrentSystemMessage(confirmed).sections.pi_init_runtime, /当前职责：架构设计/)
+  assert.match(getCurrentSystemMessage(confirmed).sections.pi_init_runtime, /职责恢复：已确认/)
+  assert.deepEqual(f.messages, before)
+
+  f.add({ role: 'assistant', content: [{ type: 'toolCall', id: 'r', name: 'read', arguments: { path: 'src/main.ts' } }], timestamp: 6 })
+  f.add({ role: 'toolResult', toolCallId: 'r', toolName: 'read', content: [{ type: 'text', text: 'file content' }], isError: false, timestamp: 7 })
+  const next = await f.runner.emitContext(f.messages)
+  assert.deepEqual(next.slice(0, confirmed.length), confirmed)
+  assert.deepEqual(next.slice(confirmed.length), f.messages.slice(-2), 'the follow-up must only append the new call and result')
+  assert.deepEqual(f.errors, [])
+})
+
+test('recovery notices from the ordinary request cannot reappear in an isolated task or another branch', async () => {
+  for (const boundary of ['task', 'branch']) {
+    const f = await resumeThenConfirmArchitect()
+    const confirmed = await f.runner.emitContext(f.messages)
+    const handoffIndex = confirmed.findIndex(message => message.customType === 'pi-init-role-handoff')
+    const confirmation = confirmed.slice(handoffIndex + 1).filter(message => message.role !== 'system')
+    if (boundary === 'task') {
+      f.isolate()
+      f.add({ role: 'custom', customType: 'pi-init-workflow-task', content: 'Isolated task', display: false, timestamp: 6 })
+    }
+    else {
+      const oldLeafId = f.branch.at(-1).id
+      f.branch.length = 0
+      f.messages.length = 0
+      f.state.roleContextGeneration++
+      f.add({ role: 'user', content: 'Different branch', timestamp: 7 })
+      await f.runner.emit({ type: 'session_tree', oldLeafId, newLeafId: f.branch.at(-1).id })
+    }
+    const output = await f.runner.emitContext(f.messages)
+    assert.ok(!output.some(message => message.customType === ROLE_RECOVERY_MESSAGE_TYPE), boundary)
+    for (const notice of confirmation)
+      assert.ok(!output.some(message => message.customType === notice.customType), boundary)
+    assert.deepEqual(f.errors, [])
+  }
+})
 
 test('SDK runtime routing preserves leading and historical system prefix across same-model role handoffs', async () => {
   const f = fixture()
