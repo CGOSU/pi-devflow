@@ -2,6 +2,12 @@
 
 本文件仅保留后续需要复用且难以重建的调查或验证依据，按日期倒序排列，不要求每次任务追加。不记录敏感信息或未经验证的结果；收尾规则见[协作指南](../AGENTS.md#会话收尾)。
 
+### 2026-12-09 Pi 的 openai-codex 通道实测显式缓存断点
+
+- 用 Pi SDK 1.8.0 的原生 WebSocket 请求 `openai-codex/gpt-6.2-astra`。在独立临时会话中用合成文本和现有任务隔离逻辑构造规划与执行请求。两者前 5 项逐项相同，第 6 项由助手消息变为用户消息。每个实验组使用独立的会话缓存键和公共文本标识，组内保持相同。
+- 在第 5 项用户消息的 `input_text` 块添加 `prompt_cache_breakpoint: {"mode":"explicit"}`。搭配顶层 `prompt_cache_options.mode` 的 `implicit` 和 `explicit` 两种模式，服务端均返回 `prompt_cache_options is not supported on this model`。只保留块内标记时返回 `prompt_cache_breakpoint is not supported on this model`。三个实验组都在首个规划请求被拒，未产生可供比较的缓存读数。[公开 Responses API 的断点格式](https://developers.openai.com/api/docs/guides/prompt-caching#how-prefix-matching-works)
+- 无断点对照中，服务端 `response.completed` 报告规划请求输入 3,014 tokens，缓存读取 0。交接首轮输入 3,018，缓存读取 2,944，缓存写入 0。Pi 在同一 WebSocket 上发送了两次完整请求。此次合成交接可由默认缓存复用共同前缀，原业务会话归零的服务端原因仍未知。
+
 ### 2026-11-11：按当前运行时测量审计后续并统一验证
 
 - 范围：以 027aaac 为实现起点，按维护者确认收紧支持基线到当前 Pi SDK 1.5.0，不兼容/测试旧版；Peer 下限 `^1.5.0`，Node engines `>=22.19.0`，本机 Node v26.13.0 / Darwin arm64。不增加 GitHub Actions/CI，不做真实 Windows、真实 Pi reload/TUI 或真实业务数据迁移。初始化单项目输出链接检查、诊断显式恢复/统一跨进程锁、结构化验证、运行时模块拆分均已完成。
