@@ -1,89 +1,105 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { NO_EDIT_READ_THRESHOLD, isMutationCall, readPathsOf, registerNoEditReadGuard } from '../extensions/no-edit-read-guard.ts'
+import { NO_EDIT_READ_THRESHOLD as threshold, registerNoEditReadGuard } from '../extensions/no-edit-read-guard.ts'
 
 function fixture() {
   const handlers = new Map()
   registerNoEditReadGuard({ on: (name, fn) => handlers.set(name, [...(handlers.get(name) ?? []), fn]) })
-  const ctx = { cwd: '/repo' }
   let id = 0
-  const emit = async (name, event = {}) => {
+  async function emit(name, event) {
     let result
-    for (const fn of handlers.get(name) ?? []) result = (await fn(event, ctx)) ?? result
+    for (const fn of handlers.get(name) ?? []) result = (await fn(event, { cwd: '/repo' })) ?? result
     return result
   }
-  async function call(toolName, input, isError = false) {
-    const toolCallId = String(++id)
-    await emit('tool_call', { toolName, toolCallId, input })
-    return emit('tool_result', { toolName, toolCallId, content: [{ type: 'text', text: 'body' }], isError })
+  async function start(input, toolName = 'read', extra = {}) {
+    const call = { toolName, toolCallId: String(++id), input, ...extra }
+    await emit('tool_call', call)
+    return (text, result = {}) => emit('tool_result', { ...call, content: [{ type: 'text', text }], isError: false, ...result })
   }
-  return { emit, call }
+  async function read(text = 'body', input = { path: 'a' }, result) {
+    return (await start(input))(text, result)
+  }
+  return { emit, start, read }
 }
-const codemodeRead = path => ({ code: `const r=await Promise.all([tools.read({path:"${path}",offset:1,limit:40})]);text(r);` })
 
-test('识别原生 read、codemode 字面量路径和修改调用', () => {
-  assert.deepEqual(readPathsOf('read', { path: ' a.ts ' }), ['a.ts'])
-  assert.deepEqual(
-    readPathsOf('codemode', { code: `tools.read({path:"a.scss"});tools.read({ offset: 1, "path": 'b.vue' });tools.read({subpath:"skip.ts"});for(const p of x) tools.read({path:p})` }),
-    ['a.scss', 'b.vue'],
-  )
-  assert.deepEqual(readPathsOf('bash', { command: 'cat a' }), [])
-  assert.equal(isMutationCall('edit', {}), true)
-  assert.equal(isMutationCall('codemode', { code: 'await tools.edit({path:\'a\'})' }), true)
-  assert.equal(isMutationCall('codemode', codemodeRead('a')), false)
-})
+const page = (body, end, total) => end === total ? body : `${body}\n\n[${total - end} more lines in file. Use offset=${end + 1} to continue.]`
 
-test('同一文件无修改重复读取到阈值时追加一次软提示，第二次在两倍阈值，之后不再提示；失败结果不误发提示', async () => {
+test('different pages and partly new ranges are progress, even when lines have identical text; covered subranges get only bounded soft hints', async () => {
   const f = fixture()
-  for (let i = 1; i < NO_EDIT_READ_THRESHOLD; i++) await f.call('read', { path: 'src/p.scss' })
-  assert.equal(await f.call('read', { path: 'src/p.scss' }, true), undefined)
+  const total = 20
+  for (let n = 1; n < total; n++) {
+    assert.equal(await f.read(page('same\nsame', n + 1, total), { path: 'a', offset: n, limit: 2 }), undefined)
+  }
   const hinted = []
-  for (let i = NO_EDIT_READ_THRESHOLD + 1; i <= NO_EDIT_READ_THRESHOLD * 4; i++) {
-    const result = await f.call(i % 2 ? 'read' : 'codemode', i % 2 ? { path: 'src/p.scss' } : codemodeRead('/repo/src/p.scss'))
-    if (result) {
-      hinted.push(i)
-      assert.deepEqual(result.content[0], { type: 'text', text: 'body' })
-      const hint = result.content[1].text
-      assert.match(hint, /NO_EDIT_PROGRESS.*src\/p\.scss.*先按公共职责路由交 architect 判断.*仍无法判断.*向用户/)
-      assert.match(hint, /工作流.*安全边界.*缺少授权.*暂停.*只读/)
+  const body = page('same\nsame\nsame', 10, total)
+  for (let n = 1; n <= threshold * 3; n++) {
+    const res = await f.read(body, { path: '/repo/a', offset: 8, limit: 3 })
+    if (res) {
+      assert.deepEqual(res.content[0], { type: 'text', text: body })
+      assert.match(res.content[1].text, /NO_EDIT_PROGRESS.*8-10.*复用/)
+      assert.doesNotMatch(res.content[1].text, /直接修改|暂停|授权/)
+      hinted.push(n)
     }
   }
-  assert.deepEqual(hinted, [NO_EDIT_READ_THRESHOLD + 1, NO_EDIT_READ_THRESHOLD * 2])
+  assert.deepEqual(hinted, [threshold, threshold * 2])
 })
 
-test('过期或未关联的读取结果不会消耗提示额度', async () => {
+test('byte-limited pages cover only returned lines; a changed file or new EOF invalidates old coverage', async () => {
   const f = fixture()
-  for (let i = 1; i < NO_EDIT_READ_THRESHOLD; i++) await f.call('read', { path: 'a.ts' })
-  for (let i = 0; i < 33; i++) {
-    await f.emit('tool_call', {
-      toolName: 'read',
-      toolCallId: `pending-${i}`,
-      input: { path: 'a.ts' },
-    })
-  }
-  assert.equal(
-    await f.emit('tool_result', { toolName: 'read', toolCallId: 'pending-0' }),
-    undefined,
-  )
-  assert.equal(await f.emit('tool_result', { toolName: 'read' }), undefined)
-  const result = await f.emit('tool_result', { toolName: 'read', toolCallId: 'pending-32' })
-  assert.match(result?.content.at(-1)?.text, /NO_EDIT_PROGRESS/)
+  assert.equal(await f.read('a\nb\n\n[Showing lines 1-2 of 5 (50.0KB limit). Use offset=3 to continue.]', { path: 'a', limit: 5 }), undefined)
+  assert.equal(await f.read('c\nd\ne', { path: 'a', offset: 3 }), undefined)
+  for (let i = 0; i < threshold - 1; i++) assert.equal(await f.read(page('a\nb', 2, 5)), undefined)
+  assert.equal(await f.read(page('a\nB', 2, 5)), undefined)
+  for (let i = 0; i < threshold; i++) assert.equal(await f.read('c\nd\ne', { path: 'a', offset: 3 }), undefined)
+  assert.equal(await f.read(page('c\nd\ne', 5, 9), { path: 'a', offset: 3 }), undefined)
 })
 
-test('修改、新回合或外部输入会重置计数；不同文件分别计数', async () => {
-  for (const resetBy of ['edit', 'codemode-edit', 'agent_start', 'input']) {
+test('a recognized native byte-limit footer can establish coverage without retaining its text as a file line', async () => {
+  const f = fixture()
+  await f.read('a\nb\n\n[Showing lines 1-2 of 5 (50.0KB limit). Use offset=3 to continue.]', { path: 'a', limit: 5 }, { details: { truncation: { truncated: true } } })
+  for (let i = 1; i < threshold; i++) assert.equal(await f.read(page('b', 2, 5), { path: 'a', offset: 2 }), undefined)
+  const result = await f.read(page('b', 2, 5), { path: 'a', offset: 2 })
+  assert.match(result?.content.at(-1)?.text, /NO_EDIT_PROGRESS.*2-2/)
+})
+
+test('errors, decorated or ambiguous output and nested codemode reads are not proof of visible coverage', async () => {
+  for (const [body, extra] of [
+    ['body', { isError: true }],
+    ['body', { content: [{ type: 'image' }] }],
+    ['body', { structuredContent: { extra: true } }],
+    ['body', { details: { unknown: true } }],
+    ['body', { content: [{ type: 'text', text: 'body' }, { type: 'text', text: 'hint' }] }],
+    ['body…637 tokens truncated…tail', {}],
+    ['a\n\n[3 more lines in file. Use offset=9 to continue.]', {}],
+  ]) {
     const f = fixture()
-    for (let i = 1; i < NO_EDIT_READ_THRESHOLD; i++) await f.call('read', { path: 'a.ts' })
-    if (resetBy === 'edit')
-      await f.call('edit', { path: 'a.ts' })
-    else if (resetBy === 'codemode-edit')
-      await f.call('codemode', { code: 'await tools.write({path:\'b\'})' })
-    else await f.emit(resetBy, { source: 'interactive', text: '继续' })
-    assert.equal(await f.call('read', { path: 'a.ts' }), undefined, resetBy)
+    for (let i = 0; i <= threshold; i++) assert.equal(await f.read(body, { path: 'a' }, extra), undefined)
   }
   const f = fixture()
-  for (let i = 1; i < NO_EDIT_READ_THRESHOLD; i++) {
-    assert.equal(await f.call('read', { path: 'a.ts' }), undefined)
-    assert.equal(await f.call('read', { path: 'b.ts' }), undefined)
+  for (let i = 0; i <= threshold; i++) {
+    const done = await f.start({ code: 'text(await tools.read({path:"a"}))' }, 'codemode')
+    assert.equal(await (await f.start({ path: 'a' }, 'read', { parentToolCallId: 'outer' }))('body'), undefined)
+    assert.equal(await done('body'), undefined)
   }
+})
+
+test('mutations, opaque calls and lifecycle boundaries invalidate both coverage and outstanding calls', async () => {
+  for (const reset of ['edit', 'write', 'bash', 'codemode', 'agent_start', 'input', 'session_compact']) {
+    const f = fixture()
+    for (let i = 0; i < threshold; i++) assert.equal(await f.read(), undefined)
+    const late = await f.start({ path: 'a' })
+    if (['edit', 'write', 'bash', 'codemode'].includes(reset))
+      await (await f.start({}, reset))('ok')
+    else
+      await f.emit(reset, { source: 'interactive', text: '继续' })
+    assert.equal(await late('body'), undefined, reset)
+    for (let i = 0; i < threshold; i++) assert.equal(await f.read(), undefined, reset)
+  }
+})
+
+test('parallel requests cannot manufacture repeats from results that were not yet available; unpaired results are ignored', async () => {
+  const f = fixture()
+  const batch = await Promise.all(Array.from({ length: 35 }, () => f.start({ path: 'a' })))
+  for (const done of batch.reverse()) assert.equal(await done('body'), undefined)
+  assert.equal(await f.emit('tool_result', { toolCallId: 'unknown', toolName: 'read', content: [{ type: 'text', text: 'body' }], isError: false }), undefined)
 })
