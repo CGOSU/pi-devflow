@@ -351,8 +351,11 @@ test('unknown boundaries and damaged pairs fail open while host system messages 
   const ordinaryPrefix = [{ role: 'user', content: 'keep all input', timestamp: 1 }]
   const absentAnchor = callContextHandler(state, harness, ordinaryPrefix)
   assert.deepEqual(absentAnchor.messages.slice(0, ordinaryPrefix.length), ordinaryPrefix)
-  assert.equal(absentAnchor.messages.at(-1).customType, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE)
-  assert.equal(absentAnchor.messages.at(-1).details.code, 'ROLE_CONTEXT_VIEW_MESSAGE_BOUNDARY_UNAVAILABLE')
+  const notice = absentAnchor.messages.at(-1)
+  assert.equal(notice.customType, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE)
+  assert.equal(notice.details.code, 'ROLE_CONTEXT_VIEW_MESSAGE_BOUNDARY_UNAVAILABLE')
+  assert.match(notice.content, /不改变执行权限.*不要仅因.*block/s)
+  assert.equal(state.workflowState.status, 'running')
 
   const danglingTool = [handoffMessage, {
     role: 'toolResult',
