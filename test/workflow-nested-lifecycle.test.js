@@ -81,9 +81,13 @@ test('新目标与原任务共用扁平队列，完成目标分组不等于完�
     await emitExtensionEvent(harness, 'agent_settled')
     assert.equal(harness.context.model.id, architect.id)
     const identity = workflowMessageIdentity(harness, 'pi-init-workflow-replan')
-    await execute(harness, { action: 'replan', ...identity, summary: '检查新子系统', retainTaskIds: ['parent-second'], tasks: [
+    const plan = { action: 'replan', ...identity, summary: '检查新子系统', retainTaskIds: ['parent-second'], tasks: [
       { id: 'check-subsystem', task: '检查子系统', files: ['src'], acceptanceCriteria: ['有验证结论'], role: 'developer-test', priority: 10 },
-    ] })
+    ] }
+    const pending = structuredClone(latestWorkflow(harness))
+    await assert.rejects(execute(harness, { ...plan, reviewRequired: true }), /插入目标.*reviewRequired/)
+    assert.deepEqual(latestWorkflow(harness), pending)
+    await execute(harness, plan)
     const queued = latestWorkflow(harness)
     assert.equal(queued.workflowId, rootWorkflowId)
     assert.equal(queued.plan.summary, '父目标：保持原计划')

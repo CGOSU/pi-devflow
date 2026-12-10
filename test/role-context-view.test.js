@@ -501,14 +501,61 @@ test('paused status survives missing ancient handoffs and repeated projections',
   }
 })
 
-test('architecture-review without handoff history retains complete read-only status observations', () => {
+test('architecture-review projects complete status and native read observations from the current question', () => {
   const state = createExtensionRuntimeState()
   state.workflowState = createWorkflowState({ summary: 'Review before execution', sessionId, reviewRequired: true, tasks: [{ id: 'first', task: 'First task', files: ['src/input.ts'], acceptanceCriteria: ['Reviewed'] }] }, 10)
   const harness = createExtensionHarness([], { sessionId })
   harness.branch.push({ type: 'custom', id: 'initial-review', customType: 'pi-init-workflow', data: structuredClone(state.workflowState) })
   const observations = pausedStatusObservation()
-  const result = createRoleContextView(state).context({ type: 'context', messages: [{ role: 'user', content: 'Review goal', timestamp: 1 }, ...observations] }, harness.context)
-  for (const observation of observations) assert.ok(result.messages.includes(observation))
+  const previousRead = [
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'previous-read', name: 'read', arguments: { path: 'old.ts' } }], timestamp: 2 },
+    { role: 'toolResult', toolCallId: 'previous-read', toolName: 'read', content: [], timestamp: 3 },
+  ]
+  const currentReads = [
+    { role: 'assistant', content: [
+      { type: 'toolCall', id: 'current-read', name: 'read', arguments: { path: 'src/input.ts' } },
+      { type: 'toolCall', id: 'current-grep', name: 'grep', arguments: { pattern: 'contract' } },
+    ], timestamp: 32 },
+    { role: 'toolResult', toolCallId: 'current-grep', toolName: 'grep', content: [], timestamp: 33 },
+    { role: 'toolResult', toolCallId: 'current-read', toolName: 'read', content: [{ type: 'text', text: 'Current contract' }], timestamp: 34 },
+  ]
+  const mixed = [
+    { role: 'assistant', content: [
+      { type: 'toolCall', id: 'mixed-read', name: 'read', arguments: { path: 'src/input.ts' } },
+      { type: 'toolCall', id: 'mixed-edit', name: 'edit', arguments: { path: 'src/input.ts' } },
+    ], timestamp: 35 },
+    { role: 'toolResult', toolCallId: 'mixed-read', toolName: 'read', content: [], timestamp: 36 },
+    { role: 'toolResult', toolCallId: 'mixed-edit', toolName: 'edit', content: [], isError: true, timestamp: 37 },
+  ]
+  const question = { role: 'user', content: 'Where is the input contract?', timestamp: 29 }
+  const messages = [{ role: 'user', content: 'Review goal', timestamp: 1 }, ...previousRead, question, ...observations, ...currentReads, ...mixed]
+  const projection = callContextHandler(state, harness, messages).messages
+  for (const observation of [...observations, ...currentReads]) assert.ok(projection.includes(observation))
+  for (const excluded of [...previousRead, ...mixed]) assert.ok(!projection.includes(excluded))
+  assert.deepEqual(callContextHandler(state, harness, projection).messages, projection)
+  assert.ok(hasCompleteToolPairs(projection))
+  assert.equal(state.workflowState.status, 'paused')
+  assert.equal(state.workflowState.currentTaskId, undefined)
+
+  for (const results of [[currentReads[1]], [currentReads[1], { ...currentReads[2], toolName: 'edit' }]]) {
+    const malformed = callContextHandler(state, harness, [question, currentReads[0], ...results]).messages
+    assert.ok(malformed.some(message => message.customType === ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE))
+    assert.ok(!malformed.some(message => message.role === 'assistant' || message.role === 'toolResult'))
+  }
+})
+
+test('architecture-review keeps the latest read whole when the byte budget is exhausted', () => {
+  const state = createExtensionRuntimeState()
+  state.workflowState = createWorkflowState({ summary: 'Review before execution', sessionId, reviewRequired: true, tasks: [{ id: 'first', task: 'First task', files: ['src/input.ts'], acceptanceCriteria: ['Reviewed'] }] }, 10)
+  const harness = createExtensionHarness([], { sessionId })
+  harness.context.model = { contextWindow: 5000 }
+  harness.branch.push({ type: 'custom', id: 'initial-review', customType: 'pi-init-workflow', data: structuredClone(state.workflowState) })
+  const read = { role: 'assistant', content: [{ type: 'toolCall', id: 'current-read', name: 'read', arguments: { path: 'src/input.ts' } }], timestamp: 30 }
+  const result = { role: 'toolResult', toolCallId: 'current-read', toolName: 'read', content: [{ type: 'text', text: 'x'.repeat(9000) }], timestamp: 31 }
+  const { messages } = callContextHandler(state, harness, [{ role: 'user', content: 'What does src/input.ts contain?', timestamp: 29 }, read, result])
+  assert.ok(messages.includes(read))
+  assert.ok(messages.includes(result))
+  assert.ok(hasCompleteToolPairs(messages))
 })
 
 test('markerless paused status remains fail closed for corrupt snapshots and incomplete or mutating groups', () => {

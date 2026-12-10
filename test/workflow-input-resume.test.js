@@ -9,6 +9,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { withTempDirectory } from './support/temp-directory.js'
 import { isExplicitWorkflowReplanInput, isWorkflowContinuationInput, parseExplicitWorkflowQuestionInput } from '../src/workflow-input-intent.ts'
+import { workflowActionIdentity } from '../src/workflow.ts'
 
 const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
 const docs = { provider: 'openai-codex', id: 'gpt-5.6-docs' }
@@ -146,7 +147,7 @@ test('待审计划按用户方向修订，恢复后仍须审批修订版才派�
 
       await emitExtensionEvent(h, 'session_start')
       const identity = workflowMessageIdentity(h, 'pi-init-workflow-replan')
-      await execute(h, 'apply', { action: 'replan', ...identity, summary: '修订计划', tasks: [task('d1', '验证本地 D1 查询')] })
+      await execute(h, 'apply', { action: 'replan', ...identity, summary: '修订计划', reviewRequired: false, tasks: [task('d1', '验证本地 D1 查询')] })
       await emitExtensionEvent(h, 'agent_settled')
       assert.equal(latestWorkflow(h).pauseReason, 'architecture-review')
       assert.equal(latestWorkflow(h).currentTaskId, undefined)
@@ -160,6 +161,61 @@ test('待审计划按用户方向修订，恢复后仍须审批修订版才派�
       assert.equal(latestWorkflow(h).currentTaskId, 'd1')
       assert.equal(dispatches(h).length, 1)
       assert.equal(architectModel.calls.length, 1)
+    }
+    finally {
+      await emitExtensionEvent(h, 'session_shutdown')
+    }
+  })
+})
+
+test('执行者请求重规划后，架构师提交的待审修订须由用户批准才派发', async () => {
+  await withTempDirectory(async (directory) => {
+    const h = await makeHarness(directory, { deferSendMessagePersistence: true })
+    try {
+      const taskIdentity = await startTask(h)
+      const direction = '旧方案与验收冲突，调整后请先审阅'
+      await execute(h, 'request', { action: 'request-replan', ...taskIdentity, summary: direction })
+      await execute(h, 'block', { action: 'block', ...taskIdentity, reason: direction })
+      await emitExtensionEvent(h, 'agent_settled')
+      h.persistSentMessage()
+      assert.equal(latestWorkflow(h).pendingRevision.reviewRequired, undefined)
+      const identity = workflowMessageIdentity(h, 'pi-init-workflow-replan')
+      await execute(h, 'apply', {
+        action: 'replan',
+        ...identity,
+        summary: '修订方案待审',
+        reviewRequired: true,
+        tasks: [task('revision', '按修订方案验证')],
+      })
+      const waiting = latestWorkflow(h)
+      assert.equal(waiting.status, 'paused')
+      assert.equal(waiting.pauseReason, 'architecture-review')
+      assert.deepEqual(waiting.continuation, { kind: 'review' })
+      assert.equal(waiting.revisions.at(-1).reviewRequired, true)
+      assert.equal(waiting.currentTaskId, undefined)
+      await emitExtensionEvent(h, 'agent_settled')
+      assert.equal(dispatches(h).length, 1, '只派发过原任务')
+
+      await input(h, '继续')
+      await emitExtensionEvent(h, 'agent_start')
+      const rejected = await emitExtensionEvent(h, 'tool_call', {
+        toolName: 'task_workflow',
+        toolCallId: 'model-resume',
+        input: { action: 'resume' },
+      })
+      assert.equal(rejected.block, true)
+      await assert.rejects(
+        execute(h, 'model-resume', { action: 'resume', ...workflowActionIdentity(waiting) }),
+        { code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED' },
+      )
+      await emitExtensionEvent(h, 'agent_settled')
+      assert.deepEqual(latestWorkflow(h), waiting)
+      assert.equal(dispatches(h).length, 1)
+
+      await h.commands.get('devflow').handler('workflow resume', h.context)
+      await emitExtensionEvent(h, 'agent_settled')
+      assert.equal(latestWorkflow(h).currentTaskId, 'revision')
+      assert.deepEqual(dispatches(h).map(({ message }) => message.details.taskId), ['check', 'revision'])
     }
     finally {
       await emitExtensionEvent(h, 'session_shutdown')

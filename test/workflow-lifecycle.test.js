@@ -4,6 +4,7 @@ import { createWorkflowActions } from '../extensions/workflow/workflow-actions.t
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow.ts'
 import { transitionWorkflowDispatch, transitionWorkflowLifecycle } from '../src/workflow-orchestrator.ts'
+import { SESSION_HANDOFF_REVIEW } from '../src/session-handoff.ts'
 
 function plan(summary, id) {
   return { summary, tasks: [{ id, task: summary, role: 'developer-test', files: ['src'], acceptanceCriteria: ['测试通过'] }] }
@@ -213,13 +214,21 @@ test('最终完成一次提交终态，提交失败不清除调度标记', async
 test('工具重试和恢复的写入失败不报告成功或改变业务状态', async () => {
   const running = executingState()
   const blocked = transitionWorkflowLifecycle(running, { type: 'task-blocked', identity: workflowHandoffIdentity(running), reason: '权限不足' }, 120).state
-  const review = createWorkflowState({ ...plan('需审阅', 'review-task'), sessionId: 'test-session', reviewRequired: true }, 100)
-  for (const [initial, action, taskId] of [[blocked, 'retry', 'child-task'], [review, 'resume', undefined]]) {
+  const handoff = { ...flatState(), status: 'paused', pauseReason: SESSION_HANDOFF_REVIEW }
+  for (const [initial, action, taskId] of [[blocked, 'retry', 'child-task'], [handoff, 'resume', undefined]]) {
     const h = actionHarness(initial, { fail: true })
     await assert.rejects(h.actions.runTaskWorkflowAction({ action, taskId, ...workflowActionIdentity(initial) }, undefined, h.ctx), /session write failed/)
     assert.equal(h.state.workflowState, initial)
     assert.deepEqual(h.order, ['persist'])
   }
+})
+
+test('用户批准计划的写入失败保留待审状态且不派发', async () => {
+  const review = createWorkflowState({ ...plan('需审阅', 'review-task'), sessionId: 'test-session', reviewRequired: true }, 100)
+  const h = actionHarness(review, { fail: true })
+  await h.actions.workflowCommand('resume', undefined, h.ctx)
+  assert.equal(h.state.workflowState, review)
+  assert.deepEqual(h.order, ['persist'])
 })
 
 test('退役的子流程审阅事件不能改变当前扁平工作流', () => {
