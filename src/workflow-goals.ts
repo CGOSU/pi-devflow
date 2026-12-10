@@ -59,6 +59,8 @@ export function validateWorkflowGoalPlan(state: WorkflowState, input: unknown): 
   if (!isRecord(input))
     throw new Error('目标计划格式无效')
   const plan = input as Record<string, unknown>
+  if (plan.reviewRequired === true)
+    throw new Error('插入目标不支持 reviewRequired；需先审阅时请使用普通重规划')
   if (!Array.isArray(plan.tasks) || !plan.tasks.length)
     throw new Error('新目标至少需要一个任务')
   const tasks = plan.tasks.map((task, index) => normalizeTask(task, index))

@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { groupToolMessages, type ContextMessage, isRecord } from '../role/role-context-protocol.ts'
+import { splitNativeReadOutput } from '../../src/native-read-output.ts'
 import { compactSearch } from './compaction-search.ts'
 import { readHandoffArchive } from './session-replacement.ts'
 
@@ -26,16 +27,15 @@ function readLocation(args: Record<string, unknown>, text: string) {
   if (Object.keys(args).some(key => !['path', 'offset', 'limit'].includes(key)))
     return
   // Unknown notices, decorated output and oversized single-line errors are not file contents.
-  const notice = /\n\n\[(?:\d+ more lines in file|Showing lines \d+-\d+ of \d+(?: \([^\n]+ limit\))?)\. Use offset=(\d+) to continue\.\]$/.exec(text)
-  const body = notice ? text.slice(0, notice.index) : text
+  const { body, nextOffset } = splitNativeReadOutput(text)
   if (!body.trim() || /^\[.*\]$/m.test(body))
     return
   const lines = body.split('\n').length
   const end = offset + lines - 1
-  if (!Number.isSafeInteger(end) || (notice && Number(notice[1]) !== end + 1)
+  if (!Number.isSafeInteger(end) || (nextOffset !== undefined && nextOffset !== end + 1)
     || (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || lines > limit)))
     return
-  return `${path}:${offset}-${end}${notice ? ' (partial)' : ''}`
+  return `${path}:${offset}-${end}${nextOffset !== undefined ? ' (partial)' : ''}`
 }
 
 type Result = Extract<ContextMessage, { role: 'toolResult' }>

@@ -27,7 +27,7 @@ import {
 import type { RoleRuntime } from '../role/role-runtime.ts'
 import type { RuntimeStateAccess } from '../runtime-state.ts'
 import { taskMemoryText } from './task-memory-runtime.ts'
-import { nextWorkflowAction } from './workflow-action-policy.ts'
+import { isAwaitingArchitectureReview, nextWorkflowAction } from './workflow-action-policy.ts'
 import {
   formatWorkflowCompletionText,
   formatWorkflowTaskCompletionText,
@@ -318,6 +318,7 @@ export function createWorkflowActions(
               constraints: params.constraints,
               tasks: params.tasks,
               retainTaskIds: params.retainTaskIds,
+              reviewRequired: params.reviewRequired,
               confirmUnknownOutcome: params.confirmUnknownOutcome === true,
               reason: params.reason,
             })
@@ -380,6 +381,11 @@ export function createWorkflowActions(
       case 'resume': {
         const workflow = requireActiveWorkflow()
         requireIdentity(validateWorkflowMutationIdentity(workflow, params, readWorkflowIdentityContext(ctx)))
+        if (isAwaitingArchitectureReview(workflow)) {
+          throw Object.assign(new Error('架构规划等待用户审阅，请由用户执行 /devflow workflow resume 批准。'), {
+            code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED',
+          })
+        }
         if (workflow.status === 'replanning') {
           await deps.dispatch.scheduleWorkflow(ctx)
           return {

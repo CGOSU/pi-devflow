@@ -1,69 +1,60 @@
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import { TASK_MEMORY_MESSAGE } from '../../src/task-memory-protocol.ts'
 import type { ContextEventResult, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
 import { workflowActionIdentity } from '../../src/workflow.ts'
+import { isAwaitingArchitectureReview } from '../workflow/workflow-action-policy.ts'
 import { displayTaskPauseReason } from '../workflow/workflow-pause-labels.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { type ContextMessage, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE, carriesUserConstraints, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, toolCallIds, hasCompleteToolPairs, diagnosticMessage, verifyPersistedWorkflowSnapshot } from './role-context-protocol.ts'
 
-// Repeated projections have no executable marker. Only complete read-only
-// status groups may cross that boundary; old execution calls are never revived.
-function pausedStatusObservations(messages: ContextMessage[], afterIndex = -1): { selected: Set<ContextMessage>, hasRecent: boolean } | undefined {
+// With no visible handoff, retain complete status groups and the native reads
+// made in response to the current review question.
+function pausedToolObservations(messages: ContextMessage[], lastUser: number, reviewReadAfter?: number): { selected: Set<ContextMessage>, hasRecentStatus: boolean } | undefined {
   const selected = new Set<ContextMessage>()
-  const pending = new Map<string, number>()
+  const pending = new Map<string, { name: string, recentStatus: boolean }>()
   const completed = new Set<string>()
-  let hasRecent = false
-  let recentPending = 0
-  let recentCompleted = 0
+  let hasRecentStatus = false
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]
     const record = messageRecord(message)
     if (!record)
       continue
     if (record.role === 'assistant' && Array.isArray(record.content)) {
-      let hasCall = false
-      let allStatus = true
-      for (const item of record.content) {
-        if (!isRecord(item) || item.type !== 'toolCall')
-          continue
-        hasCall = true
-        if (item.name !== 'task_workflow' || !isRecord(item.arguments) || item.arguments.action !== 'status') {
-          allStatus = false
-          break
-        }
-      }
-      if (!hasCall || !allStatus)
+      const calls = record.content.filter(item => isRecord(item) && item.type === 'toolCall')
+      const allowRead = reviewReadAfter !== undefined && index > reviewReadAfter
+      if (!calls.length || !calls.every((call): call is Record<string, unknown> & { name: string } =>
+        typeof call.name === 'string' && (call.name === 'task_workflow'
+          ? isRecord(call.arguments) && call.arguments.action === 'status'
+          : allowRead && isCoreReadOnlyTool(call.name)),
+      ))
         continue
       const ids = toolCallIds(record)
       if (!ids)
         return undefined
-      for (const id of ids) {
+      for (const [callIndex, id] of ids.entries()) {
         if (pending.has(id))
           return undefined
-        pending.set(id, index)
-        if (index > afterIndex)
-          recentPending += 1
+        const { name } = calls[callIndex]
+        pending.set(id, { name, recentStatus: name === 'task_workflow' && index > lastUser })
       }
       selected.add(message)
-      if (index > afterIndex)
-        hasRecent = true
       continue
     }
     if (record.role === 'toolResult' && typeof record.toolCallId === 'string') {
-      const ownerIndex = pending.get(record.toolCallId)
-      if (ownerIndex === undefined)
+      const call = pending.get(record.toolCallId)
+      if (!call)
         continue
-      if (completed.has(record.toolCallId) || record.toolName !== 'task_workflow')
+      if (completed.has(record.toolCallId) || record.toolName !== call.name)
         return undefined
       completed.add(record.toolCallId)
       selected.add(message)
-      if (ownerIndex > afterIndex)
-        recentCompleted += 1
+      hasRecentStatus ||= call.recentStatus
     }
   }
   if (pending.size !== completed.size)
     return undefined
-  return { selected, hasRecent: hasRecent && recentPending === recentCompleted }
+  return { selected, hasRecentStatus }
 }
 
 // A paused workflow has no executable handoff. Its persisted state is the trust
@@ -74,17 +65,17 @@ export function pausedContextView(
   ctx: ExtensionContext,
 ): ContextEventResult {
   const lastUser = messages.findLastIndex(message => messageRecord(message)?.role === 'user')
-  const observed = pausedStatusObservations(messages, lastUser)
-  const allObservations = observed?.selected
-  const recentObservation = observed?.hasRecent ?? false
   const workflowState = state.workflowState
+  const reviewReadAfter = isAwaitingArchitectureReview(workflowState) && lastUser >= 0 ? lastUser : undefined
+  const observations = pausedToolObservations(messages, lastUser, reviewReadAfter)
+  const allObservations = observations?.selected
   const unchangedObservation = workflowState && [...(allObservations ?? [])].some((message) => {
     const record = messageRecord(message)
-    return record?.role === 'toolResult' && record.isError !== true && isRecord(record.details)
+    return record?.role === 'toolResult' && record.toolName === 'task_workflow' && record.isError !== true && isRecord(record.details)
       && identityMatches(record.details, workflowActionIdentity(workflowState))
       && record.details.status === workflowState.status && record.details.updatedAt === workflowState.updatedAt
   })
-  const statusObserved = recentObservation || Boolean(unchangedObservation)
+  const statusObserved = observations?.hasRecentStatus || Boolean(unchangedObservation)
   const fail = (code: string, reason: string): ContextEventResult => ({
     messages: [
       ...messages.filter(message => message?.role === 'user' || message?.role === 'system'),
@@ -137,7 +128,7 @@ export function pausedContextView(
         if (messages.some(isManagedHandoffMessage))
           return fail('ROLE_CONTEXT_VIEW_BRANCH_MISMATCH', '当前观察边界缺失但仍有其他交接')
         if (!allObservations)
-          return fail('ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '只读状态观察配对不完整')
+          return fail('ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '只读观察配对不完整')
         selected = messages.filter(message => protectedContextMessage(message) || allObservations.has(message))
       }
       else {
@@ -154,7 +145,7 @@ export function pausedContextView(
       if (messages.some(isManagedHandoffMessage))
         return fail('ROLE_CONTEXT_VIEW_BRANCH_MISMATCH', '无历史记录但存在交接消息')
       if (!allObservations)
-        return fail('ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '只读状态观察配对不完整')
+        return fail('ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '只读观察配对不完整')
       selected = messages.filter(message => protectedContextMessage(message) || allObservations.has(message))
     }
     // A persisted recovery summary is an observation, even when compaction removed the old handoff.
@@ -181,7 +172,7 @@ export function pausedContextView(
         verificationRef: task.verification?.length ? task.id : undefined,
       })),
     }
-    return { messages: [...selected, {
+    const pausedMessage = {
       role: 'custom',
       customType: 'pi-init-workflow-paused-context',
       content: [
@@ -192,7 +183,11 @@ export function pausedContextView(
       details: identity,
       display: false,
       timestamp: workflow.updatedAt ?? 0,
-    } as ContextMessage] }
+    } as ContextMessage
+    // Keep the current review observations at the end so the budget protects the latest tool group.
+    const questionIndex = reviewReadAfter === undefined ? -1 : selected.indexOf(messages[reviewReadAfter])
+    selected.splice(questionIndex < 0 ? selected.length : questionIndex + 1, 0, pausedMessage)
+    return { messages: selected }
   }
   catch {
     return fail('ROLE_CONTEXT_VIEW_PAUSED_BOUNDARY_UNAVAILABLE', '暂停恢复状态或 branch 边界不可读取')

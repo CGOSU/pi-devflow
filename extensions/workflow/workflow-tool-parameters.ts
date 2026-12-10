@@ -44,7 +44,7 @@ export const taskWorkflowParameters = Type.Object({
   revisionId: Type.Optional(Type.String()),
   retainTaskIds: Type.Optional(Type.Array(Type.String(), { description: 'replan时仅填写需要原样保留的pending任务ID；已完成任务自动保留，不要填入' })),
   tasks: Type.Optional(Type.Array(workflowTaskSchema, { minItems: 0, description: '依赖优先的顺序任务；建议不超过 ' + WORKFLOW_RECOMMENDED_TASKS + ' 项，不是硬上限；replan时仅放新增或替换任务，须使用未出现过的新ID，并同步更新依赖' })),
-  reviewRequired: Type.Optional(Type.Boolean({ description: '仅用户明确要求先审阅规划时设置' })),
+  reviewRequired: Type.Optional(Type.Boolean({ description: '仅 plan 或普通 replan 使用。用户明确要求先审阅时设为 true，保存后等待批准再派发；false 不取消已登记的审阅要求' })),
   taskId: Type.Optional(Type.String()),
   workflowId: Type.Optional(Type.String()),
   planVersion: Type.Optional(Type.Integer({ minimum: 0 })),

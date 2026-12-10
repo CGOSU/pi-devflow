@@ -27,6 +27,7 @@ type WorkflowReplanApplication = {
   tasks?: unknown
   retainTaskIds?: unknown
   preserveTaskIds?: unknown
+  reviewRequired?: boolean
   confirmUnknownOutcome?: boolean
   reason?: unknown
 }
@@ -176,7 +177,7 @@ export function appendWorkflowReplanDirection(
 
 export function applyWorkflowReplan(
   state: WorkflowState,
-  { revisionId, summary, constraints, tasks, retainTaskIds, preserveTaskIds, confirmUnknownOutcome = false, reason }: WorkflowReplanApplication = {},
+  { revisionId, summary, constraints, tasks, retainTaskIds, preserveTaskIds, reviewRequired, confirmUnknownOutcome = false, reason }: WorkflowReplanApplication = {},
   now = Date.now(),
 ): WorkflowState {
   if (!state || state.status !== 'replanning') {
@@ -263,6 +264,8 @@ export function applyWorkflowReplan(
     throw new Error(`工作流重规划 revisionId 已应用或不存在：${id}`)
   }
   revision.status = 'applied'
+  if (pendingRevision.reviewRequired || reviewRequired === true)
+    revision.reviewRequired = true
   if (outcomeResolution)
     revision.direction += '\n未知结果核对处置：' + outcomeResolution
   revision.appliedAt = now
@@ -295,7 +298,7 @@ export function applyWorkflowReplan(
     result.completedAt = now
     delete result.continuation
   }
-  else if (pendingRevision.reviewRequired) {
+  else if (revision.reviewRequired) {
     result.status = 'paused'
     result.pauseReason = 'architecture-review'
     result.continuation = { kind: 'review' }
