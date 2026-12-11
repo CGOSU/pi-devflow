@@ -287,6 +287,7 @@ function createExtensionHarness(branch = [], options = {}) {
     persistSentMessage,
     completeCompaction,
     getThinkingLevel: pi.getThinkingLevel,
+    setThinkingLevel: pi.setThinkingLevel,
   }
 }
 

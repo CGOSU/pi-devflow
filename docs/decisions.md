@@ -8,6 +8,12 @@
 
 ## 已确认决策
 
+### 2026-12-11 隔离视图下的推理强度基线锚定与规划转首任务前缀追加
+
+- **请求级 `effort` 基线锚定与去动态强度段**：对 `openai-codex-responses` 且 `compat.supportsMidConvoEffort === true` 的模型，`extensions/role/codex-effort-baseline.ts` 在隔离投影前记录当前上下文最早一条可重放同模型 `assistant` 的 `providerThinkingLevel` 作为分支基线，并在 `before_provider_request`（早于诊断采集与 WebSocket 增量比对）将因隔离裁剪而漂移的顶层 `reasoning.effort` 还原为该基线，同时在首个同模型已重放 `assistant` 输出项之前（无则末尾）补齐对应的 `configuration_update`。`pi_init_execution` 与 `pi_init_auto_model` 移除随每次调档变化的当前强度文本；`roles` 策略下同模型手动 `thinking_level_select` 同步更新 `activeRole.thinkingLevel`，同角色同模型仅强度变化不再通过 `role-handoff` 终止当前回合。
+- **同模型规划转首任务前缀追加（选项 B2）**：`activeContextView` 在首任务首次直接派发（无前序托管交接、`planVersion === 0`、`recoveryGeneration === 0`、无重规划记录、其余任务均为 `pending`、前序规划最后一条有效 `assistant` 与当前 `provider/model` 相同且整段工具配对完整）时保留完整规划前缀不回删，使 `architect → 首任务` 切角色与切强度首轮直接衔接请求前缀与 Codex WebSocket `previous_response_id` 增量链。跨模型规划、重试恢复及后续 `Task 1 → Task 2` 交接仍执行既有物理隔离，所有权限与身份门禁不变。
+- **原因与约束**：隔离裁掉早期 `assistant` 会令 Pi SDK `effortBaseline: "initial"` 翻转顶层 `body.reasoning.effort` 并打断缓存键与 WebSocket 增量；把强度写进系统段也会在不支持中途 `system` 的模型上折叠改写 `messages[0]`；而 `architect` 刚读完代码转入同模型首任务就物理回退前缀，既废掉热缓存又诱发重复读文件。若下游扩展异常改写载荷使首条同模型 `assistant` 强度与载荷不一致，以及对未开启 `supportsMidConvoEffort` 的模型，基线归一化均保持原载荷不动；真实在线 Provider 缓存命中收益仍待更新本机副本并 reload 后观察。
+
 ### 2026-12-09 结束报告复用最后一个执行请求的上下文
 
 结束报告沿用发起 `complete` 时的消息顺序，再追加完整的调用与回执、运行状态更新和报告依据。这样既保留模型刚使用的执行记录，也保留可供缓存匹配的请求前缀。复用只限于能核对来源的同一次任务完成，报告中的工具提议仍由执行门禁拦截。新任务沿用已有交接隔离规则。

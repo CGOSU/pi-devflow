@@ -75,10 +75,10 @@ test('package policy follows the active role without replacing project instructi
   assert.equal(sections.pi_init_role_policy, undefined)
   assert.equal(sections.project_owned, 'Project-specific rules remain unchanged')
 })
-test('runtime sections isolate thinking changes and preserve stable policy across trusted state transitions', () => {
+test('runtime sections keep pure thinking changes prefix-stable and isolate model changes', () => {
   const state = createExtensionRuntimeState()
   const h = createExtensionHarness([], { sessionId: 'routing-session' })
-  state.activeRole = { role: 'developer-test', provider: 'test', model: 'test', thinkingLevel: 'high' }
+  state.activeRole = { role: 'developer-test', provider: 'test-provider', model: 'session-default', thinkingLevel: 'high' }
   let thinking = 'high'
   const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole, getThinkingLevel: () => thinking })
   const event = { systemPromptOptions: { sections: { project_owned: 'unchanged' } } }
@@ -90,13 +90,17 @@ test('runtime sections isolate thinking changes and preserve stable policy acros
   assert.deepEqual(snapshot(), first)
   thinking = 'max'
   const stronger = snapshot()
-  assert.deepEqual(Object.keys(stronger).filter(key => stronger[key] !== first[key]), ['pi_init_execution'])
-  assert.match(stronger.pi_init_execution, /max/)
+  assert.deepEqual(stronger, first, 'pure thinking changes must not dirty system prompt sections')
+  h.context.model = { provider: 'test-provider', id: 'next-model' }
+  state.activeRole.model = 'next-model'
+  const switchedModel = snapshot()
+  assert.deepEqual(Object.keys(switchedModel).filter(key => switchedModel[key] !== first[key]), ['pi_init_execution'])
+  assert.match(switchedModel.pi_init_execution, /next-model/)
   assert.equal(event.systemPrompt, undefined, 'use host section deltas, never force a replacement prompt')
   state.activeRole.role = 'docs-commit'
   const handedOff = snapshot()
-  assert.notEqual(handedOff.pi_init_runtime, stronger.pi_init_runtime)
-  assert.notEqual(handedOff.pi_init_role_policy, stronger.pi_init_role_policy)
+  assert.notEqual(handedOff.pi_init_runtime, switchedModel.pi_init_runtime)
+  assert.notEqual(handedOff.pi_init_role_policy, switchedModel.pi_init_role_policy)
   assert.equal(handedOff.pi_init_policy, first.pi_init_policy)
   state.workflowState = createWorkflowState({ summary: 'New workflow', sessionId: 'routing-session', reviewRequired: true, tasks: [{ id: 'new', task: 'Review', files: ['src/input.ts'], acceptanceCriteria: ['Done'] }] }, 1)
   state.roleRecoveryPending = true

@@ -13,9 +13,12 @@ type RoleHandoffDependencies = {
   requireRecovery: (ctx: ExtensionContext, reason: string) => void
 }
 
+function sameRoleAndModel(left: ActiveRole | undefined, right: ActiveRole) {
+  return left?.role === right.role && left.provider === right.provider && left.model === right.model
+}
+
 function sameRole(left: ActiveRole | undefined, right: ActiveRole) {
-  return left?.role === right.role && left.provider === right.provider
-    && left.model === right.model && left.thinkingLevel === right.thinkingLevel
+  return sameRoleAndModel(left, right) && left?.thinkingLevel === right.thinkingLevel
 }
 
 export function createRoleHandoff(pi: ExtensionAPI, state: ExtensionRuntimeState, deps: RoleHandoffDependencies) {
@@ -62,7 +65,7 @@ export function createRoleHandoff(pi: ExtensionAPI, state: ExtensionRuntimeState
   function finishSwitch(ctx: ExtensionContext, scope: Scope, result: ActiveRole, aborted = false) {
     if (!scope.runActive)
       return { terminate: false }
-    const unchanged = sameRole(scope.activeRole, result)
+    const unchanged = sameRoleAndModel(scope.activeRole, result)
     const resumeSchedule = unchanged && scope.recoveryPending && !recoveryBlocked() && isWaitingWorkflowBoundary(state)
     if (unchanged && !resumeSchedule)
       return { terminate: false }
