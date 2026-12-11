@@ -63,7 +63,7 @@ async function chooseInitialization({ h, options }, action) {
 }
 
 test('初始化菜单按所选范围调用并展开 skill-config，不创建协作文件', () => fixture(async (env) => {
-  env.h.branch.push({ type: 'thinking_level_change', thinkingLevel: 'high' })
+  env.h.branch.push({ type: 'message', message: { role: 'user', content: '继续配置项目' } })
   await env.start()
   const actions = ['配置项目', '配置本机']
   for (const action of actions)
