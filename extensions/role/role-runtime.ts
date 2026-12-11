@@ -316,14 +316,14 @@ export function createRoleRuntime(
           throw error
         }
       }
-      if (model && !sameModel && !(await pi.setModel(model))) {
+      if (model && !sameModel && !(await autoModel.setInternalModel(target, model))) {
         const error = new Error(`角色 ${roleLabel(normalizedRole)} 无法使用模型 ${target.provider}/${target.model}：缺少可用凭据`)
         Object.assign(error, { code: 'ROLE_MODEL_AUTH_UNAVAILABLE' })
         throw error
       }
       checkExecution()
       if (model && pi.getThinkingLevel() !== target.thinkingLevel) {
-        pi.setThinkingLevel(target.thinkingLevel as Parameters<typeof pi.setThinkingLevel>[0])
+        autoModel.setInternalThinkingLevel(target.thinkingLevel as Parameters<typeof pi.setThinkingLevel>[0])
       }
       checkExecution()
     }

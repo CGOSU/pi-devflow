@@ -52,6 +52,40 @@ function hasManagedWork(state: ExtensionRuntimeState) {
   return Boolean(state.workflowRestoreError || (state.workflowState && ['running', 'replanning'].includes(state.workflowState.status)))
 }
 
+function canRetainInitialPlanningPrefix(
+  workflow: NonNullable<ExtensionRuntimeState['workflowState']>,
+  messages: readonly ContextMessage[],
+  anchorIndex: number,
+  previousIndex: number,
+  ctx: ExtensionContext,
+) {
+  if (previousIndex >= 0 || !isWorkflowRunning(workflow) || workflow.planVersion !== 0 || workflow.recoveryGeneration !== 0 || workflow.revisions.length > 0)
+    return false
+  const provider = ctx.model?.provider
+  const modelId = ctx.model?.id
+  if (typeof provider !== 'string' || !provider || typeof modelId !== 'string' || !modelId)
+    return false
+  const currentTask = workflow.tasks.find(item => item.id === workflow.currentTaskId)
+  if (!currentTask)
+    return false
+  if (!workflow.tasks.every(item => item.id === currentTask.id || item.status === 'pending'))
+    return false
+  let lastPlanningAssistant: Record<string, unknown> | undefined
+  for (let index = anchorIndex - 1; index >= 0; index -= 1) {
+    const record = messageRecord(messages[index])
+    if (!record || record.role !== 'assistant' || record.stopReason === 'error' || record.stopReason === 'aborted')
+      continue
+    lastPlanningAssistant = record
+    break
+  }
+  return Boolean(
+    lastPlanningAssistant
+    && lastPlanningAssistant.provider === provider
+    && lastPlanningAssistant.model === modelId
+    && hasCompleteToolPairs(messages),
+  )
+}
+
 export function activeContextView(state: ExtensionRuntimeState, event: ContextEvent, ctx: ExtensionContext): ContextEventResult | undefined {
   let managedWork: boolean
   try {
@@ -137,6 +171,15 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
   const groups = groupToolMessages(event.messages, 0, anchorIndex)
   if (!groups)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '历史前缀工具观察配对不完整，未尝试复用裁剪')
+  if (state.activeRole?.role !== anchor.role) {
+    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_ROLE_MISMATCH', '当前 active role 与 handoff 目标不一致')
+  }
+  if (anchor.customType === WORKFLOW_TASK_MESSAGE_TYPE
+    && state.workflowState
+    && canRetainInitialPlanningPrefix(state.workflowState, event.messages, anchorIndex, previousIndex, ctx)) {
+    state.traceHandoff?.(ctx, 'context.planning_prefix_retained', { prefixMessages: anchorIndex })
+    return undefined
+  }
   const protectedIndices = groups.filter((group) => {
     const head = event.messages[group.indices[0]]
     return group.failed || carriesUserConstraints(head.role)
@@ -153,9 +196,6 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
   const messages = [...prefixIndices.map(index => event.messages[index]), ...suffix]
   if (!hasCompleteToolPairs(messages)) {
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '裁剪后检测到不完整或重复的工具调用/结果配对')
-  }
-  if (state.activeRole?.role !== anchor.role) {
-    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_ROLE_MISMATCH', '当前 active role 与 handoff 目标不一致')
   }
   if (reused.retainedGroups > 0) {
     messages.splice(prefixIndices.length, 0, { role: 'custom', customType: 'pi-init-prior-tool-observations', display: false, content: '以上为当前 branch 相邻交接窗口内的历史工具观察，供复用调查和验证；并非当前文件版本、测试结果或执行授权。来源变化、关键缺口或必要安全复核时定向补查，不复用旧角色/attempt/handoff 身份。', timestamp: event.messages[anchorIndex].timestamp } as ContextMessage)

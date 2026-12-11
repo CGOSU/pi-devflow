@@ -26,6 +26,7 @@ import { createRunTimingView } from './run-timing-view.ts'
 import { renderRunTimingReport } from './run-timing-renderer.ts'
 import { registerEditGuard } from './edit-guard.ts'
 import { createRoleRecovery } from './role/role-recovery.ts'
+import { createCodexEffortBaseline } from './role/codex-effort-baseline.ts'
 import { createRoleContextView } from './role/role-context-view.ts'
 import { createRoleContextPipeline } from './role/role-context-pipeline.ts'
 import { registerContextCapacity } from './role/role-context-capacity.ts'
@@ -120,6 +121,8 @@ export default function initProjectExtension(pi: ExtensionAPI) {
       runtimeState.traceHandoff?.(ctx, 'workflow.rejection_stopped', { toolCallId: event.toolCallId, code: rejection.code })
     }
   })
+  const codexEffortBaseline = createCodexEffortBaseline(pi)
+  pi.on('context_with_system', codexEffortBaseline.captureUnisolated)
   createRoleContextPipeline(pi, runtimeState, { contextView: roleContextView.context, taskMemory, observeHistory })
   const runTimingDiagnostics = createRunTimingDiagnostics(
     pi,
@@ -484,6 +487,8 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const statusPollingGuard = createWorkflowStatusPollingGuard(pi, runtimeState)
   const rejectionGuard = createRepeatedRejectionGuard(pi, runtimeState)
   const workflowDelivery = createWorkflowDelivery(pi, runtimeState)
+  pi.on('context_with_system', codexEffortBaseline.observeProjected)
+  pi.on('before_provider_request', codexEffortBaseline.beforeProviderRequest)
   const diagnostics = createHandoffDiagnostics(pi, runtimeState)
   const diagnosticControls = createDiagnosticControls(diagnostics)
   pi.registerCommand('blackbox', {

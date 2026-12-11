@@ -48,7 +48,7 @@ const needsAssessmentReminder = (saved: AutoState) => !(saved.manual || saved.as
 function assessmentStatusText(saved: AutoState) {
   return firstPolicyMatch([
     [saved.pendingBoundary && saved.scope.kind === 'ordinary' && saved.assessment, '新用户输入仅为可能的新任务边界，上一评估只适用于原任务。先判断是否独立任务；若是且需换角可直接随 switch_role 传 thinkingLevel/reason，同角则以 taskBoundary=true 显式评估；若是继续或补充，复用原决定。'],
-    [saved.assessment, `当前任务已显式评估：${saved.assessment?.decision === 'keep' ? '保持' : '调整'} ${saved.assessment?.to}；完整理由作为数据保存在会话记录，不作为系统指令。`],
+    [saved.assessment, '当前任务已记录显式强度评估；完整决定与理由作为数据保存在会话记录，不作为系统指令。'],
     [saved.attempted, '当前任务未记录成功评估（曾尝试，可能取消、失败或中断）；实际强度以当前状态为准，不自动重试、反复确认或伪称已评估。'],
   ]) ?? '当前任务待显式评估：切角/确认职责时可随 switch_role 同传 thinkingLevel 与非空 reason 一步定档，或随后以当前职责补充评估（保持当前强度也需理由）；切入 architect 或 docs-commit 已自动按边界定档。简单无工具问答无需新增调用。'
 }
@@ -57,7 +57,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
   let memory: AutoState | undefined
   let session: string | undefined
   let ownThinkingChange = false
-  let selectingModel: AutoModelConfig | undefined
+  let selectingModel: { provider: string, model: string } | undefined
   let manualEpoch = 0
 
   function load(ctx: ExtensionContext, config: AutoModelConfig) {
@@ -156,7 +156,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     }
     onThinkingChanged(ctx)
   }
-  function setLevel(level: ThinkingLevel, ctx: ExtensionContext) {
+  function setInternalThinkingLevel(level: ThinkingLevel) {
     ownThinkingChange = true
     try {
       pi.setThinkingLevel(level)
@@ -164,6 +164,18 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     finally {
       ownThinkingChange = false
     }
+  }
+  async function setInternalModel(target: { provider: string, model: string }, model: Parameters<ExtensionAPI['setModel']>[0]) {
+    selectingModel = target
+    try {
+      return await pi.setModel(model)
+    }
+    finally {
+      selectingModel = undefined
+    }
+  }
+  function setLevel(level: ThinkingLevel, ctx: ExtensionContext) {
+    setInternalThinkingLevel(level)
     if (pi.getThinkingLevel() !== level)
       throw new Error(`Auto 强度未生效：请求 ${level}，实际 ${pi.getThinkingLevel()}`)
     updateActive(ctx)
@@ -222,15 +234,8 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     level: ThinkingLevel,
     epoch: number,
   ) {
-    if (!ready.sameModel) {
-      selectingModel = fixed
-      try {
-        if (!await pi.setModel(ready.model))
-          throw new Error('Auto 固定模型应用失败')
-      }
-      finally {
-        selectingModel = undefined
-      }
+    if (!ready.sameModel && !await setInternalModel(fixed, ready.model)) {
+      throw new Error('Auto 固定模型应用失败')
     }
     if (manualEpoch !== epoch || ready.executionProtected())
       throw new Error('模型应用期间用户已停止或手动调整，未继续调整强度')
@@ -454,7 +459,14 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     manualEpoch += 1
     if (memory)
       memory.manual = true
-    const config = await readConfig(ctx)
+    updateActive(ctx)
+    let config: ResolvedRoleConfig
+    try {
+      config = await readConfig(ctx)
+    }
+    catch {
+      return
+    }
     if (config.modelStrategy !== 'auto') {
       memory = undefined
       return
@@ -568,10 +580,10 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
           '内部续跑、普通工具失败或每轮消息本身不是重新评估依据；漏评估仅一次软提醒，不新增工具、complete 或 Provider 硬门控。',
         ].join(' ')
     sections.pi_init_auto_model = [
-      `模型策略 Auto：固定 ${fixed.provider}/${fixed.model}；允许强度 ${fixed.minThinkingLevel}–${fixed.maxThinkingLevel}（起始 ${fixed.initialThinkingLevel}）；当前 ${pi.getThinkingLevel()}。`,
+      `模型策略 Auto：固定 ${fixed.provider}/${fixed.model}；允许强度 ${fixed.minThinkingLevel}–${fixed.maxThinkingLevel}（起始 ${fixed.initialThinkingLevel}）。`,
       guidance,
       '职责权限、格式化、验证、文档和提交仍沿用共享流程；用户停止、恢复和手动接管保护始终优先。',
     ].join(' ')
   })
-  return { ensure, applyForRole, suggest, resume }
+  return { ensure, applyForRole, suggest, resume, setInternalThinkingLevel, setInternalModel }
 }

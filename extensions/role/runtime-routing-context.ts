@@ -29,7 +29,7 @@ function formatRuntimeSection(existing: string, section: string) {
 
 type RuntimeRoutingDependencies = {
   getActiveRole: (ctx: ExtensionContext) => ActiveRole | undefined
-  getThinkingLevel: () => string
+  getThinkingLevel?: () => string
 }
 
 function workflowSummary(state: RuntimeStateView) {
@@ -120,7 +120,7 @@ export function createRuntimeRoutingContext(
         sections.pi_init_role_policy = '[当前插件角色说明，已加载]\n来源：' + fileURLToPath(new URL('roles/' + role + '.md', policyRoot)) + '\n' + profile
     }
     const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : '未选择'
-    sections.pi_init_execution = `当前模型：${model}，推理强度：${deps.getThinkingLevel()}`
+    sections.pi_init_execution = `当前模型：${model}`
     sections[SECTION_KEY] = buildRuntimeSection(state, ctx, deps)
   }
 
