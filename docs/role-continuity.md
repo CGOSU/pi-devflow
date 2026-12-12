@@ -6,7 +6,7 @@
 
 - 活动工作流的显式任务角色优先于模型自行判断；当前任务未退出时，沿用既有运行时角色守卫，不因分析 Bug 或读取 API 文档切角。必要计划变化先登记 request-replan，再通过真实 complete/block 到达安全边界。
 - 无活动任务时优先用户明确指定角色，否则按交付物选择；同一交付物内连续调查、实现和验证，遇到独立交付物、必要架构决策或无法判断的关键疑问时交接。无工作流仅有提示指导，未新增任务状态机或硬绑定，不能保证模型总能正确选角。
-- `architect` 可为当前决策查询本地事实和规划，不承担执行任务。跨职责切换在顶层单独调用 `switch_role`，同批工具不能获得新职责权限。恢复、身份、用户停止和未知结果保护继续生效。
+- `architect` 可为当前决策查询本地事实和规划，不承担执行任务。所有角色都在顶层调用 `switch_role` 和 `task_workflow`。跨职责切换须单独发起，同批工具不能获得新职责权限。恢复、身份、用户停止和未知结果保护继续生效。
 - `docs-commit` 可用工具取证、改文档和版本、执行已授权的收尾。运行时按文件名及符号链接目标拦截 `edit`、`write` 对常见源码和构建文件的修改。该检查不覆盖任意命令和外部工具的副作用，不得借其他工具改代码。
 
 影响答复或执行的关键疑问，按[公共职责路由](../skills/pi-init-role-routing/SKILL.md#连续执行职责)先交架构师判断。普通会话使用 `switch_role`。活动任务确因疑问受阻时，先用 `request-replan` 登记疑问，再用 `block` 交接依据和进展。已有待处理方向时不重复登记。架构师能判断就答复或安排原执行者接续，仍无法判断才请用户补充信息或决策。缺少授权等必须由用户处理的阻塞直接反馈。
@@ -15,7 +15,9 @@
 
 ## 本地只读查询
 
-架构师可以直接使用 Pi 内置的 `read`、`grep`、`find`、`ls`。扩展查询按用户级安装来源和工具名配对，默认识别 `@ff-labs/pi-fff` 的 `ffgrep`、`fffind`，`CGOSU/pi-graph` 的 `graph_locate`、`graph_inspect` 和 `NVlabs/SoL-Pi` 的 `obs_recall`。
+架构师能看到本轮已启用且获准的查询、只读脚本和流程入口。其他角色隐藏架构只读脚本，用户启用列表保持不变。Pi 的 Codemode 设为 `only` 时，直接查询也会被隐藏。此时可在获准的 `architect_codemode` 中用 `ALL_TOOLS` 查看能调用的查询。用户禁用的入口不会自动开启。
+
+内置查询包括 `read`、`grep`、`find`、`ls`。扩展查询按用户级安装来源和工具名配对，默认识别 `@ff-labs/pi-fff` 的 `ffgrep`、`fffind`，`CGOSU/pi-graph` 的 `graph_locate`、`graph_inspect` 和 `NVlabs/SoL-Pi` 的 `obs_recall`。
 
 其他本地查询须先核实实现和安装来源。可在启动 Pi 的环境中用 `PI_DEVFLOW_ARCHITECT_READ_TOOLS` 指定工具名到 Pi 注册来源绝对路径（`sourceInfo.path`）的 JSON 映射。例如，已核实的扩展可按以下格式授权。
 

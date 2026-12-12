@@ -15,9 +15,10 @@ import { registerWorkflowTool } from './workflow/workflow-tool.ts'
 import { registerRoleTool } from './role/role-tool.ts'
 import { createRoleRuntime } from './role/role-runtime.ts'
 import { registerActivityStatusSources } from './activity-status-registration.ts'
-import { createArchitectBoundary } from './role/architect-boundary.ts'
+import { guardArchitectToolCall } from './role/architect-boundary.ts'
 import { registerArchitectCodemode } from './role/architect-codemode.ts'
-import { architectReadGuidance } from './role/architect-permissions.ts'
+import { architectReadGuidance, checkArchitectTool } from './role/architect-permissions.ts'
+import { createRoleToolVisibility } from './role/role-tool-visibility.ts'
 import { createDocsBoundary } from './role/docs-boundary.ts'
 import { createExtensionRuntimeState, textOf } from './runtime-state.ts'
 import { createWorkflowActions } from './workflow/workflow-actions.ts'
@@ -177,12 +178,22 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     },
   })
   pi.on('tool_call', (event, ctx) => {
-    const result = userControl.guardToolCall(event)
-    if (result?.block)
+    // Share one source check within this synchronous dispatch, never across calls.
+    const architect = roleRuntime.activeRoleFor(ctx)?.role === 'architect' ? checkArchitectTool(pi, event.toolName) : undefined
+    if (architect && 'block' in architect)
+      return architect
+    const rejection = roleRecovery.onToolCall(event, ctx, architect)
+    if (rejection)
+      return rejection
+    const stopped = userControl.guardToolCall(event)
+    if (stopped?.block) {
       ctx.abort()
-    return result
+      return stopped
+    }
+    return guardArchitectToolCall(event, ctx, runtimeState, architect)
   })
 
+  const prepareLoadout = createRoleToolVisibility(pi, runtimeState, ctx => roleRuntime.activeRoleFor(ctx)?.role)
   const runtimeRoutingContext = createRuntimeRoutingContext(runtimeState, {
     getActiveRole: roleRuntime.activeRoleFor,
     architectReadGuidance: ctx => architectReadGuidance(pi, runtimeState, ctx),
@@ -190,7 +201,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   pi.on('before_agent_start', projectTaskContext)
   pi.on('before_agent_start', runtimeRoutingContext.beforeAgentStart)
   pi.on('context_with_system', runtimeRoutingContext.contextWithSystem)
-  createArchitectBoundary(pi, runtimeState, ctx => roleRuntime.activeRoleFor(ctx)?.role)
   createDocsBoundary(pi, ctx => roleRuntime.activeRoleFor(ctx)?.role)
   registerAbnormalToolGuard(pi, ctx => userControl.suspend(ctx, 'abnormal-tool-arguments'))
   registerEditGuard(pi)
@@ -314,9 +324,10 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
 
   registerProjectTool(pi, loadScaffoldRuntime)
-  registerArchitectCodemode(pi, runtimeState)
+  registerArchitectCodemode(pi, runtimeState, prepareLoadout)
 
   registerWorkflowTool(pi, runtimeState, {
+    prepareLoadout,
     workflowActions,
     roleRecovery,
     workflowBinding,
@@ -327,6 +338,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
 
   registerRoleTool(pi, runtimeState, {
+    prepareLoadout,
     roleRuntime,
     roleHandoff,
     userControl,

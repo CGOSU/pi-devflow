@@ -9,9 +9,11 @@ import { replanForExtendedReads } from '../workflow/workflow-action-policy.ts'
 import { branchContainsExactlyOneAnchor } from './role-context-protocol.ts'
 
 export const ARCHITECT_CODEMODE = 'architect_codemode'
+const REGISTRY_UNAVAILABLE = '暂时无法核对工具来源，架构师工具调用已阻止。'
 
 type Tool = ReturnType<ExtensionAPI['getAllTools']>[number]
 type Registry = Partial<Pick<ExtensionAPI, 'getAllTools'>>
+export type ArchitectToolRegistry = Pick<ExtensionAPI, 'getAllTools' | 'getActiveTools' | 'getThinkingLevel'>
 const fff = /^npm:@ff-labs\/pi-fff(?:@[^/]+)?$/
 const graph = /^git:github\.com\/CGOSU\/pi-graph(?:\.git)?(?:@[^/]+)?$/
 const queryProviders: Record<typeof EXTENSION_READ_ONLY_TOOLS[number], RegExp> = {
@@ -83,13 +85,43 @@ export function architectInspectionToolNames(pi?: Registry): string[] {
 export function isArchitectInspectionTool(pi: Registry, name: string) {
   if (!pi.getAllTools)
     return isArchitectReadOnlyTool(name)
-  return architectInspectionToolNames(pi).includes(name)
+  const tool = pi.getAllTools().find(item => item.name === name)
+  return tool ? localQuery(tool, trustedQueries()) : isCoreReadOnlyTool(name)
 }
 
-// Only list direct calls in the role prompt. The sandbox has its own callable
-// inventory (ctx.tools), which may include deferred tools as well.
-export function architectDirectQueries(pi: ExtensionAPI, coreOnly = false) {
+// Scope this view to one synchronous decision. Re-read the registry after every
+// await and for each nested invocation, even when tool call IDs are reused.
+export function architectToolSnapshot(pi: ArchitectToolRegistry): ArchitectToolRegistry | undefined {
+  if (!pi.getAllTools)
+    return pi
+  try {
+    const tools = pi.getAllTools()
+    return {
+      getAllTools: () => tools,
+      getActiveTools: pi.getActiveTools?.bind(pi),
+      getThinkingLevel: pi.getThinkingLevel?.bind(pi),
+    }
+  }
+  catch {
+    return undefined
+  }
+}
+
+export type ArchitectToolCheck = { registry: ArchitectToolRegistry, localQuery: boolean }
+
+export function checkArchitectTool(pi: ArchitectToolRegistry, name: string): ArchitectToolCheck | { block: true, reason: string } {
+  const registry = architectToolSnapshot(pi)
+  if (!registry)
+    return { block: true, reason: '[pi-init-architect-boundary] ' + REGISTRY_UNAVAILABLE }
+  return { registry, localQuery: isArchitectInspectionTool(registry, name) }
+}
+
+function architectDirectQueries(pi: ArchitectToolRegistry, coreOnly: boolean) {
   const active = pi.getActiveTools?.()
+  // Codemode's "only" mode can hide active tools. The host does not expose
+  // the final merged declarations here. The sandbox has its own inventory.
+  if (active?.includes('codemode'))
+    return coreOnly ? '本轮可见的核心读取工具' : '本轮可见的查询工具'
   return architectInspectionToolNames(pi)
     .filter(name => (!active || active.includes(name)) && (!coreOnly || isCoreReadOnlyTool(name)))
     .join('、') || '无'
@@ -97,7 +129,7 @@ export function architectDirectQueries(pi: ExtensionAPI, coreOnly = false) {
 
 // A different extension may register an existing name. Devflow's privileged
 // entry points must share the registration source of its routing tools.
-export function isDevflowEntry(pi: ExtensionAPI, name: string) {
+export function isDevflowEntry(pi: Pick<ExtensionAPI, 'getAllTools'>, name: string) {
   const tools = pi.getAllTools?.()
   if (!tools)
     return name === 'switch_role' || name === 'task_workflow'
@@ -110,11 +142,11 @@ export function isDevflowEntry(pi: ExtensionAPI, name: string) {
     && (name !== ARCHITECT_CODEMODE || tool.exposure === 'model-only')
 }
 
-export function hasArchitectCodemode(pi: ExtensionAPI) {
+function hasArchitectCodemode(pi: Pick<ExtensionAPI, 'getAllTools' | 'getActiveTools'>) {
   return pi.getActiveTools?.().includes(ARCHITECT_CODEMODE) && isDevflowEntry(pi, ARCHITECT_CODEMODE)
 }
 
-export function canUseArchitectCodemode(state: RuntimeStateView, pi: ExtensionAPI, ctx: ExtensionContext) {
+export function canUseArchitectCodemode(state: RuntimeStateView, pi: ArchitectToolRegistry, ctx: ExtensionContext) {
   if (!ctx.isProjectTrusted() || isExecutionBlockedState(state) || state.activeRole?.role !== 'architect'
     || !activeRoleMatches(state, ctx, pi.getThinkingLevel()) || !hasArchitectCodemode(pi))
     return false
@@ -127,12 +159,24 @@ export function canUseArchitectCodemode(state: RuntimeStateView, pi: ExtensionAP
   return Boolean(identity && branchContainsExactlyOneAnchor(ctx.sessionManager.getBranch(), WORKFLOW_REPLAN_MESSAGE_TYPE, identity))
 }
 
-export function architectReadGuidance(pi: ExtensionAPI, state: RuntimeStateView, ctx?: ExtensionContext) {
+export function architectCoreOnly(state: RuntimeStateView) {
+  const workflow = state.workflowState
+  return isExecutionBlockedState(state) || workflow?.status === 'paused'
+    || (workflow?.status === 'replanning' && replanForExtendedReads(state)?.phase !== 'queued')
+}
+
+export function architectReadGuidance(pi: ArchitectToolRegistry, state: RuntimeStateView, ctx?: ExtensionContext, phase: 'current' | 'handoff' = 'current') {
   if (state.roleRecoveryPending || state.roleRecoveryPersistenceFailed)
     return '职责恢复完成前不能查询。'
-  const workflow = state.workflowState
-  const coreOnly = isExecutionBlockedState(state) || workflow?.status === 'paused'
-    || (workflow?.status === 'replanning' && replanForExtendedReads(state)?.phase !== 'queued')
-  const batch = ctx && canUseArchitectCodemode(state, pi, ctx) ? `。批量查询用 ${ARCHITECT_CODEMODE}` : ''
-  return `当前可直接调用的本地只读查询为 ${architectDirectQueries(pi, coreOnly)}${batch}。`
+  const registry = architectToolSnapshot(pi)
+  if (!registry)
+    return REGISTRY_UNAVAILABLE
+  // A handoff is composed before dispatch. Describe the queries available once queued.
+  const dispatching = phase === 'handoff' && replanForExtendedReads(state)
+  const script = ctx && (phase === 'handoff'
+    ? dispatching && ctx.isProjectTrusted() && hasArchitectCodemode(registry)
+    : canUseArchitectCodemode(state, registry, ctx))
+  const queries = architectDirectQueries(registry, !dispatching && architectCoreOnly(state))
+  const label = phase === 'handoff' ? '本地只读补查' : '当前本地只读查询'
+  return `${label}限于 ${queries}。` + (script ? `只读脚本可用 ${ARCHITECT_CODEMODE}。` : '')
 }

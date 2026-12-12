@@ -89,14 +89,26 @@ test('重规划中的停止与恢复保护仍优先于扩展只读权限', () =>
   }
 })
 
-test('重规划仍有未知结果时，提示与守卫都只允许核心只读查询', () => {
+test('重规划有未知结果时仅允许核心只读查询，职责待恢复时提示和守卫均禁止查询', () => {
   const { state, workflow, guard } = replanFixture()
+  const tools = [
+    ...['read', 'grep', 'find', 'ls'].map(name => ({ name, sourceInfo: { path: 'builtin:' + name } })),
+    { name: 'ffgrep', sourceInfo: { scope: 'user', path: '/user/ffgrep.ts', source: 'npm:@ff-labs/pi-fff' } },
+    { name: 'switch_role', sourceInfo: { path: '/devflow/index.ts' } },
+    { name: 'architect_codemode', exposure: 'model-only', sourceInfo: { path: '/devflow/index.ts' } },
+  ]
+  const pi = { getAllTools: () => tools, getActiveTools: () => tools.map(tool => tool.name) }
+  const messages = createWorkflowMessages(state, { pi })
+  const prompt = () => messages.workflowReplanPrompt({ isProjectTrusted: () => true })
+  assert.match(prompt(), /ffgrep.*architect_codemode/s)
   workflow.tasks[0].outcomeUnknown = true
   assert.equal(guard(), 'WORKFLOW_EXECUTION_NOT_AUTHORIZED')
   assert.equal(guard('read'), undefined)
-  const prompt = createWorkflowMessages(state, { pi: { getAllTools: () => [{ name: 'ffgrep' }] } }).workflowReplanPrompt()
-  assert.match(prompt, /read、grep、find、ls/)
-  assert.doesNotMatch(prompt, /ffgrep|architect_codemode/)
+  assert.match(prompt(), /read、grep、find、ls/)
+  assert.doesNotMatch(prompt(), /ffgrep|architect_codemode/)
+  state.roleRecoveryPending = true
+  assert.equal(guard('read'), 'ROLE_RECOVERY_REQUIRED')
+  assert.doesNotMatch(prompt(), /read、|ffgrep|architect_codemode/)
 })
 
 test('模型自行填写确认布尔值不能授权结果未知的任务重放', () => {
@@ -118,12 +130,9 @@ test('恢复失败及待持久化恢复状态阻止执行，正常运行不被�
 })
 test('结构化拒绝保留恢复、未知结果、暂停执行的优先级并适配宿主边界', () => {
   const { state } = fixture()
-  const handlers = new Map()
   const diagnostics = [], rejected = []
   state.traceHandoff = (_ctx, _event, data) => diagnostics.push(data)
-  const recovery = createRoleRecovery({ on(name, handler) {
-    handlers.set(name, handler)
-  } }, state, (_event, _ctx, code) => rejected.push(code))
+  const recovery = createRoleRecovery({ on() {} }, state, (_event, _ctx, code) => rejected.push(code))
   const event = { toolName: 'task_workflow', toolCallId: 'denied', input: { action: 'retry', confirmUnknownOutcome: true } }
   state.roleRecoveryPending = true
   for (const [code, input] of [
@@ -134,7 +143,7 @@ test('结构化拒绝保留恢复、未知结果、暂停执行的优先级并�
     event.input = input
     const denial = recovery.guardToolCall(event)
     assert.equal(denial.code, code)
-    assert.deepEqual(handlers.get('tool_call')(event, {}), { block: true, reason: denial.message })
+    assert.deepEqual(recovery.onToolCall(event, {}), { block: true, reason: denial.message })
     assert.equal(diagnostics.at(-1).code, code)
     assert.equal(rejected.at(-1), code)
     state.roleRecoveryPending = false

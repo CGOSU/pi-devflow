@@ -1,7 +1,7 @@
 import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
-import { ARCHITECT_CODEMODE, architectReadGuidance, isArchitectInspectionTool } from './architect-permissions.ts'
+import { ARCHITECT_CODEMODE, type ArchitectToolCheck, architectReadGuidance, isArchitectInspectionTool } from './architect-permissions.ts'
 import { textOf } from '../../src/error-utils.ts'
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from '@earendil-works/pi-coding-agent'
 import {
   matchPolicy,
   type RuntimeStateAccess,
@@ -98,12 +98,12 @@ export function createRoleRecovery(
     }
   }
 
-  function guardToolCall(event: { toolName: string, input?: Record<string, unknown> }, ctx?: ExtensionContext) {
+  function guardToolCall(event: { toolName: string, input?: Record<string, unknown> }, ctx?: ExtensionContext, architect?: ArchitectToolCheck) {
     if (event.toolName === 'switch_role')
       return undefined
     const inspecting = replanForExtendedReads(state)?.phase === 'queued'
     const readOnly = isCoreReadOnlyTool(event.toolName)
-      || (inspecting && (event.toolName === ARCHITECT_CODEMODE || isArchitectInspectionTool(pi, event.toolName)))
+      || (inspecting && (event.toolName === ARCHITECT_CODEMODE || (architect?.localQuery ?? isArchitectInspectionTool(pi, event.toolName))))
     const workflowAction = event.toolName === 'task_workflow' ? event.input?.action : undefined
     const workflow = state.workflowState
     const recoveryAllowed = workflowAction === 'status' || Boolean(state.activeRole?.role && state.activeRole.role !== 'architect' && readOnly)
@@ -118,24 +118,25 @@ export function createRoleRecovery(
       [() => executionBlocked, () => ({
         code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED',
         message: inspecting
-          ? `[pi-init-workflow-execution] 本次调用未执行。${architectReadGuidance(pi, state, ctx)}禁止 MCP、命令和写入。已有足够依据时直接提交 replan。`
+          ? `[pi-init-workflow-execution] 本次调用未执行。${architectReadGuidance(architect?.registry ?? pi, state, ctx)}禁止 MCP、命令和写入。已有足够依据时直接提交 replan。`
           : '[pi-init-workflow-execution] 工作流暂停、重规划或恢复未完成；职责确认不授权继续执行。' + nextWorkflowAction(state).nextAction + 'codemode/bash 包装不属于暂停时允许的只读入口。',
       })],
     ])
   }
 
   pi.on('session_compact', (event, ctx) => afterCompact(event, ctx))
-  pi.on('tool_call', (event, ctx) => {
-    const rejection = guardToolCall(event, ctx)
+  function onToolCall(event: ToolCallEvent, ctx: ExtensionContext, architect?: ArchitectToolCheck) {
+    const rejection = guardToolCall(event, ctx, architect)
     if (!rejection)
       return
     const { code, message } = rejection
     state.traceHandoff?.(ctx, 'workflow.action_rejected', { toolCallId: event.toolCallId, toolName: event.toolName, action: event.input && 'action' in event.input ? event.input.action : undefined, code })
     onRejected?.(event, ctx, code)
     return { block: true, reason: message }
-  })
+  }
 
   return {
+    onToolCall,
     restore,
     reset,
     requireConfirmation,

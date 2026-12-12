@@ -68,7 +68,8 @@ test('重规划交接携带完整身份，architect 可批量调用提示中的�
       handoffId: latest.continuation.handoffId,
     })
     assert.match(message.message.content, /本地只读补查.*不执行项目代码、不连接 MCP、不写入、不提交执行任务结果/)
-    assert.match(message.message.content, /architect_codemode/)
+    assert.equal(message.message.content.match(/architect_codemode/g)?.length, 1)
+    assert.doesNotMatch(message.message.content, /ALL_TOOLS|await tools\./)
     assert.doesNotMatch(message.message.content, /read、grep/)
     assert.match(message.message.content, /独立调查可交 docs-commit/)
     await emitExtensionEvent(harness, 'agent_start')

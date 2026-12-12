@@ -1,10 +1,10 @@
-import type { ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { CodemodeResult, CodemodeTool } from '@earendil-works/pi-codemode'
 import { Type } from 'typebox'
 import type { RuntimeStateView } from '../runtime-state.ts'
 import { textOf } from '../runtime-state.ts'
 import { workflowRunBinding } from '../workflow/workflow-tool-binding.ts'
-import { ARCHITECT_CODEMODE, architectInspectionToolNames, canUseArchitectCodemode } from './architect-permissions.ts'
+import { ARCHITECT_CODEMODE, type ArchitectToolRegistry, architectInspectionToolNames, architectToolSnapshot, canUseArchitectCodemode, isArchitectInspectionTool } from './architect-permissions.ts'
 
 const MAX_TIMEOUT_MS = 60_000
 const MAX_MEMORY_BYTES = 64 * 1024 * 1024
@@ -34,18 +34,17 @@ function scriptOutput(result: CodemodeResult, tokens?: number) {
   return output(lines.join('\n'), !result.ok || failed.length > 0, tokens)
 }
 
-function querySources(pi: ExtensionAPI) {
-  const registered = pi.getAllTools()
-  const allowed = new Set(architectInspectionToolNames({ getAllTools: () => registered }))
-  return new Map(registered.filter(tool => allowed.has(tool.name) && tool.sourceInfo?.path)
-    .map(tool => [tool.name, tool.sourceInfo.path]))
+function querySources(registry: ArchitectToolRegistry) {
+  const allowed = new Set(architectInspectionToolNames(registry))
+  return new Map(registry.getAllTools().filter(tool => allowed.has(tool.name) && tool.sourceInfo?.path).map(tool => [tool.name, tool.sourceInfo.path]))
 }
 
-function inspectionTools(pi: ExtensionAPI, ctx: ExtensionToolContext, checkAccess: () => void, budget: AbortController): CodemodeTool[] {
-  const sources = querySources(pi)
+function inspectionTools(ctx: ExtensionToolContext, checkAccess: () => ArchitectToolRegistry, budget: AbortController): CodemodeTool[] {
+  const sources = querySources(checkAccess())
   function checkQuery(name: string) {
-    checkAccess()
-    if (querySources(pi).get(name) !== sources.get(name) || !ctx.tools.some(tool => tool.name === name))
+    const registry = checkAccess()
+    const path = registry.getAllTools().find(tool => tool.name === name)?.sourceInfo?.path
+    if (path !== sources.get(name) || !isArchitectInspectionTool(registry, name) || !ctx.tools.some(tool => tool.name === name))
       throw new Error(`只读工具 ${name} 当前不可用或已更换来源。`)
   }
   let queries = 0
@@ -66,14 +65,15 @@ function inspectionTools(pi: ExtensionAPI, ctx: ExtensionToolContext, checkAcces
   }))
 }
 
-export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateView) {
+export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateView, prepareLoadout: ToolDefinition['prepareLoadout']) {
   const binding = workflowRunBinding(state)
   pi.registerTool({
     name: ARCHITECT_CODEMODE,
     label: '架构只读查询',
     exposure: 'model-only',
+    prepareLoadout,
     executionMode: 'sequential',
-    description: 'Architect only. Run a JavaScript async function body in QuickJS to batch and filter permitted local reads. Use ALL_TOOLS, await tools.read({path}), text(value) or return. No shell, MCP, models, writes, persistent store, images or workflow actions. Report any failed queries.',
+    description: 'Combine local queries in one read-only QuickJS async body. Use ALL_TOOLS, await tools.read({path}), and text(value) or return.',
     parameters: Type.Object({ code: Type.String({ minLength: 1, maxLength: 65536 }) }),
     async execute(_id, { code }, signal, _onUpdate, ctx) {
       try {
@@ -83,16 +83,17 @@ export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateV
         const cancellation = AbortSignal.any([budget.signal, signal, ctx.signal].filter(item => item !== undefined))
         const checkAccess = () => {
           cancellation.throwIfAborted()
-          if (state.userStopGeneration !== stopGeneration || binding.stale(scope, ctx) || !canUseArchitectCodemode(state, pi, ctx))
+          const registry = architectToolSnapshot(pi)
+          if (!registry || state.userStopGeneration !== stopGeneration || binding.stale(scope, ctx) || !canUseArchitectCodemode(state, registry, ctx))
             throw new Error('当前职责或工作流状态不允许架构只读脚本。')
+          return registry
         }
         checkAccess()
         const { CodemodeSandbox, parseCodemodeSource } = await import('@earendil-works/pi-codemode')
         const source = parseCodemodeSource(code)
-        checkAccess()
         // Only the injected queries cross the VM boundary. Never load or persist the session store.
         const sandbox = new CodemodeSandbox({
-          tools: inspectionTools(pi, ctx, checkAccess, budget),
+          tools: inspectionTools(ctx, checkAccess, budget),
           timeoutMs: Math.min(source.options.timeoutMs ?? MAX_TIMEOUT_MS, MAX_TIMEOUT_MS),
           memoryLimitBytes: MAX_MEMORY_BYTES,
         })

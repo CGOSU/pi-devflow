@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import { createExtensionHarness, emitExtensionEvent, callToolCall } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
+import { createWorkflowState, requestWorkflowReplan } from '../src/workflow.ts'
 import {
   ARCHITECT_ALLOWED_ACTIONS_TEXT,
   ARCHITECT_ALLOWED_TASK_WORKFLOW_ACTIONS,
@@ -22,6 +23,66 @@ function architectHarness(options = {}) {
 function assertArchitectBlocked(result, toolName) {
   assert.equal(result?.block, true, toolName)
 }
+
+test('清单读取失败时架构师提示和实际调用都不放行，恢复后重新核对来源', async () => {
+  let unavailable = false
+  const h = createExtensionHarness([], {
+    model: architect,
+    activeTools: ['read', 'mcp'],
+    get allTools() {
+      if (unavailable)
+        throw new Error('registry unavailable')
+      return [{ name: 'read', sourceInfo: { path: 'builtin:read' } }]
+    },
+  })
+  await emitExtensionEvent(h, 'session_start')
+  await h.tools.find(tool => tool.name === 'switch_role').execute('architect', { role: 'architect' }, undefined, undefined, h.context)
+  unavailable = true
+  const sections = {}
+  await emitExtensionEvent(h, 'before_agent_start', { systemPromptOptions: { sections } })
+  assert.match(sections.pi_init_runtime, /无法核对工具来源/)
+  for (const name of ['read', 'mcp', 'switch_role'])
+    assertArchitectBlocked(await callToolCall(h, name), name)
+  unavailable = false
+  assert.equal(await callToolCall(h, 'read'), undefined)
+  assertArchitectBlocked(await callToolCall(h, 'mcp'), 'mcp')
+  await emitExtensionEvent(h, 'session_shutdown')
+})
+
+test('重规划一次调用只读取一次工具清单，下一次立即识别同名来源替换', async () => {
+  await withTempDirectory(async (cwd) => {
+    const workflow = createWorkflowState({
+      sessionId: 'test-session',
+      summary: '核实查询权限',
+      tasks: [{ id: 'task', task: '检查', role: 'developer-test', files: ['src'], acceptanceCriteria: ['核实'] }],
+    })
+    const data = requestWorkflowReplan(workflow, { direction: '调整范围' })
+    const query = { name: 'ffgrep', sourceInfo: { source: 'npm:@ff-labs/pi-fff', scope: 'user', path: '/plugins/fff.ts' } }
+    let scans = 0
+    const h = createExtensionHarness([{ type: 'custom', customType: 'pi-init-workflow', data }], {
+      cwd,
+      trusted: true,
+      model: architect,
+      activeTools: ['ffgrep', 'read'],
+      get allTools() {
+        scans++
+        return [query, { name: 'read', sourceInfo: { path: 'builtin:read' } }]
+      },
+    })
+    await emitExtensionEvent(h, 'session_start')
+    await emitExtensionEvent(h, 'agent_start')
+    scans = 0
+    const search = () => callToolCall(h, 'ffgrep', { pattern: 'test' }, { toolCallId: 'query' })
+    assert.equal(await search(), undefined)
+    assert.equal(scans, 1)
+    query.sourceInfo.path = 'builtin:mcp'
+    const denied = await search()
+    assert.equal(denied?.block, true)
+    assert.doesNotMatch(denied.reason, /ffgrep/)
+    assert.equal(scans, 2)
+    await emitExtensionEvent(h, 'session_shutdown')
+  })
+})
 
 test('architect 允许职责切换与扁平队列规划但拒绝执行动作', async () => {
   const harness = architectHarness()
@@ -281,6 +342,10 @@ test('architect 提示只列出当前启用且获准的直接查询，工具状�
   assert.doesNotMatch(sections.pi_init_runtime, /architect_codemode|grep/)
   activeTools.push('grep', 'find', 'ls')
   assert.match((await callToolCall(bareHarness, 'bash')).reason, /read、grep、find、ls/)
+  activeTools.push('codemode')
+  const codemode = await callToolCall(bareHarness, 'bash')
+  assert.match(codemode.reason, /本轮可见/)
+  assert.doesNotMatch(codemode.reason, /read、grep|architect_codemode/)
 
   const extendedHarness = architectHarness({
     activeTools: ['read', 'grep', 'find', 'ls', 'obs_recall', 'graph_locate'],

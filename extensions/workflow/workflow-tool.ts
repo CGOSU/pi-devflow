@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Text } from '@earendil-works/pi-tui'
 import { WORKFLOW_RECOMMENDED_TASKS } from '../../src/workflow.ts'
 import { ARCHITECT_ALLOWED_ACTIONS_TEXT } from '../role/architect-boundary.ts'
@@ -19,6 +19,7 @@ import { createWorkflowStatusView } from './workflow-status-view.ts'
 import { formatWorkflowStatusText } from './workflow-status-renderer.ts'
 
 export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRuntimeState, dependencies: {
+  prepareLoadout: ToolDefinition['prepareLoadout']
   workflowActions: Pick<ReturnType<typeof createWorkflowActions>, 'runTaskWorkflowAction'>
   roleRecovery: Pick<ReturnType<typeof createRoleRecovery>, 'guardToolCall'>
   workflowBinding: Pick<ReturnType<typeof createWorkflowToolBinding>, 'bind'>
@@ -31,9 +32,10 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
   pi.registerTool<typeof taskWorkflowParameters>({
     name: 'task_workflow',
     label: 'Task Workflow',
-    description:
-      `Manage an architecture-led sequential task workflow with a recommended size of ${WORKFLOW_RECOMMENDED_TASKS} tasks (a soft planning guideline, not a limit). The Architect analyzes, decides and plans, with allowlisted local read-only inspection for current decisions; executable tasks must use non-architect roles and the runtime rejects architect as a task role. Tasks complete one at a time, and the next task starts automatically after verified completion. Pause for an explicit user request (including session handoff), an explicit architecture review, or a real blocker.`,
-    promptSnippet: 'Create and advance an architecture-led sequential implementation task workflow',
+    exposure: 'model-only',
+    prepareLoadout: dependencies.prepareLoadout,
+    description: `Manage sequential tasks at the top level. Aim for ${WORKFLOW_RECOMMENDED_TASKS} tasks when appropriate. Verified completion advances the queue automatically.`,
+    promptSnippet: 'Plan, inspect or advance a sequential workflow',
     promptGuidelines: [
       `architect 在本工具只可用 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。仅 architect 可 plan/replan，执行任务交非 architect。按可验收交付物拆分，写明 task、acceptanceCriteria 和依赖。auto 下两项以内确需持久调度时在 plan 设 orchestration=required，off 仍拒绝。只要方案时不派发实现。仅用户明确要求先审后做时设 reviewRequired；后置人工验收不触发待审。不要把「批准前不实施」写成长期约束；同一计划正式批准后，原范围内不逐项重批，独立的只读或禁写限制仍有效。`,
       '共同约束写入顶层 constraints，单项约束写入 task。files 默认供定位，明确的隔离和权限边界仍有效。身份由运行时绑定，不得套用旧回合结果。优先复用当前状态，缺 checkpoint 来源时按需一次 status(detail=full) 取任务记忆 observations[].id 与 revision。',
