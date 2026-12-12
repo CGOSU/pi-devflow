@@ -2,9 +2,9 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent'
-import { findMatchingRole } from '../src/roles.ts'
-import { clearRoleConfigNotice, showRoleConfigNotice } from './role/role-config-notice.ts'
-import { clearWorkflowStopped, isWorkflowRunning, markWorkflowStopped, markWorkflowTaskOutcomeUnknown, resetWorkflowNudges, workflowActionIdentity } from '../src/workflow.ts'
+import { createAgentLifecycle } from './agent-lifecycle.ts'
+import { registerSessionLifecycle } from './session-lifecycle.ts'
+import { clearWorkflowStopped, isWorkflowRunning, markWorkflowStopped, markWorkflowTaskOutcomeUnknown, resetWorkflowNudges } from '../src/workflow.ts'
 import { createWorkflowRevisionInput, workflowTaskCorrectionInput } from './workflow/workflow-revision-input.ts'
 import { createWorkflowDirectionInput } from './workflow/workflow-direction-input.ts'
 import { isExternalRunSource } from '../src/run-timing.ts'
@@ -57,18 +57,8 @@ const RUN_TIMING_ENTRY_TYPE = 'pi-init-run-timing'
  */
 export default function initProjectExtension(pi: ExtensionAPI) {
   const runtimeState = createExtensionRuntimeState()
-  let assistantFailureScope: string | undefined
-  let failedAssistant: object | undefined
-  function executionScope(ctx: ExtensionContext) {
-    return JSON.stringify([ctx.sessionManager.getSessionId(), runtimeState.roleContextGeneration, runtimeState.roleTransitionGeneration, runtimeState.activeRole, workflowActionIdentity(runtimeState.workflowState), runtimeState.workflowState?.handoff?.handoffId])
-  }
   const workflowBinding = createWorkflowToolBinding(pi, runtimeState)
-  pi.on('message_end', (event, ctx) => {
-    if (event.message.role !== 'assistant' || workflowBinding.isCurrentSource(event.message, ctx) === false)
-      return
-    assistantFailureScope = ['error', 'aborted'].includes(event.message.stopReason) ? executionScope(ctx) : undefined
-    failedAssistant = assistantFailureScope ? event.message : undefined
-  })
+  const agentLifecycle = createAgentLifecycle(pi, runtimeState, workflowBinding)
   const taskMemory = createTaskMemoryRuntime(pi, runtimeState, workflowBinding, ctx => userControl.suspend(ctx, 'task-memory-unavailable'), (ctx, id, dependencies) => sessionHandoff.readEvidence(ctx, id, dependencies), (ctx) => {
     const next = runtimeState.workflowState ? resetWorkflowNudges(runtimeState.workflowState) : undefined
     if (!next || next === runtimeState.workflowState)
@@ -192,7 +182,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
 
   const runtimeRoutingContext = createRuntimeRoutingContext(runtimeState, {
     getActiveRole: roleRuntime.activeRoleFor,
-    getThinkingLevel: () => pi.getThinkingLevel(),
   })
   pi.on('before_agent_start', projectTaskContext)
   pi.on('before_agent_start', runtimeRoutingContext.beforeAgentStart)
@@ -247,20 +236,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   function loadScaffoldRuntime() {
     return scaffoldRuntimePromise ??= import('./scaffold-runtime.ts')
   }
-  function settleExternalRunTiming() {
-    runTimingDiagnostics.settle()
-  }
-  let workflowTaskConsumptionRunActive = false
-  function clearRunFailure() {
-    assistantFailureScope = undefined
-    failedAssistant = undefined
-  }
-  function resetAgentRun(retireHandoff = false) {
-    runtimeState.agentRunActive = false
-    workflowTaskConsumptionRunActive = false
-    if (retireHandoff)
-      roleHandoff.reset()
-  }
   pi.registerEntryRenderer<RunTimingEntryData>(RUN_TIMING_ENTRY_TYPE, (entry, _options, theme) => {
     const data = entry.data && typeof entry.data === 'object'
       ? entry.data as RunTimingEntryData
@@ -306,154 +281,21 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     return direction ?? { action: 'continue' }
   })
 
-  pi.on('before_agent_start', (_event, ctx) => {
-    clearRunFailure()
-    runtimeState.traceHandoff?.(ctx, 'agent.continuation', { internal: runtimeState.internalContinuationPending })
-    runTimingDiagnostics.beforeAgentStart(runtimeState.internalContinuationPending)
-    runtimeState.internalContinuationPending = false
-  })
-
-  pi.on('agent_start', (_event, ctx) => {
-    if (runtimeState.userStopRequested && !userControl.allowsExternalTurn()) {
-      ctx.abort()
-      return
-    }
-    clearRoleConfigNotice(ctx)
-    roleHandoff.reset() // A host-started run consumes any waiting continuation.
-    runtimeState.agentRunActive = true
-    workflowTaskConsumptionRunActive = !runtimeState.userStopRequested
-    runtimeState.currentContext = ctx
-    roleRuntime.refreshRoleStatus(ctx)
-    runtimeState.internalContinuationPending = false
-    runTimingDiagnostics.agentStart()
-  })
-
-  pi.on('message_start', (event, ctx) => {
-    if (!workflowTaskConsumptionRunActive)
-      return
-    workflowDispatch.markCurrentTaskStartedFromMessage(ctx, event.message)
-  })
-
-  pi.on('agent_end', () => resetAgentRun())
-
-  pi.on('agent_settled', async (_event, ctx) => {
-    resetAgentRun()
-    runtimeState.currentContext = ctx
-    roleRuntime.refreshRoleStatus(ctx)
-    if (runtimeState.userStopRequested) {
-      settleExternalRunTiming()
-      userControl.settled()
-      return
-    }
-    if (assistantFailureScope === executionScope(ctx) && runtimeState.workflowState
-      && ['running', 'replanning'].includes(runtimeState.workflowState.status)) {
-      const resumeGuard = !_event.aborted && failedAssistant ? workflowBinding.providerFailureGuard(failedAssistant, ctx) : undefined
-      clearRunFailure()
-      userControl.suspend(ctx, resumeGuard ? 'provider-request-failed' : 'assistant-failure', !resumeGuard, resumeGuard)
-      if (resumeGuard)
-        ctx.ui.notify('模型请求失败，已停止自动请求；当前任务身份与已保存成果保留。处理网络、限额或凭据问题后说“继续”，无需重试整个任务。', 'warning')
-      settleExternalRunTiming()
-      userControl.settled()
-      return
-    }
-    if (await roleHandoff.schedule(ctx)) {
-      if (runtimeState.roleRecoveryPending || runtimeState.roleRecoveryPersistenceFailed)
-        settleExternalRunTiming()
-      return
-    }
-    settleExternalRunTiming()
-
-    await workflowDispatch.scheduleWorkflow(ctx)
-  })
-  pi.on('session_shutdown', async (_event, ctx) => {
-    directionInput.invalidate()
-    userControl.invalidate()
-    resetAgentRun(true)
-    runtimeState.roleContextGeneration += 1
-    runtimeState.roleTransitionGeneration += 1
-
-    workflowReport.dispose(ctx)
-    runtimeState.runtimeDisposed = true
-    runTimingDiagnostics.reset()
-    runtimeState.internalContinuationPending = false
-    roleRecovery.reset()
-    runtimeState.configuredRoleNames = []
-    runtimeState.currentContext = undefined
-  })
-
-  pi.on('session_start', async (event, ctx) => {
-    directionInput.invalidate()
-    userControl.invalidate()
-    clearRunFailure()
-    resetAgentRun(true)
-    try {
-      runtimeState.runtimeDisposed = false
-      runtimeState.roleContextGeneration += 1
-      runtimeState.roleTransitionGeneration += 1
-      runtimeState.sessionRoleConfigOverrides = {}
-      runtimeState.configuredRoleNames = []
-      runtimeState.activeRole = undefined
-      runtimeState.workflowNoticeAcknowledgement = undefined
-      runtimeState.workflowState = undefined
-      runtimeState.workflowRestoreError = undefined
-      runtimeState.pendingWorkflowRecovery = undefined
-      runtimeState.userStopRequested = false
-      runtimeState.currentContext = undefined
-      roleRecovery.restore(ctx, event.reason)
-      workflowDispatch.restoreWorkflowState(ctx)
-      userControl.restore(ctx)
-      workflowProgressObserver.observe()
-      const config = await roleRuntime.readSessionRoleConfig(ctx)
-      runtimeState.currentContext = ctx
-      runtimeState.workflowModeStatus = config.workflowMode
-      const thinkingLevel = pi.getThinkingLevel()
-      const role = config.modelStrategy === 'auto' ? undefined : findMatchingRole(config, ctx.model, thinkingLevel)
-      runtimeState.activeRole = role && ctx.model
-        ? {
-            role,
-            provider: ctx.model.provider,
-            model: ctx.model.id,
-            thinkingLevel,
-          }
-        : undefined
-      roleRuntime.refreshRoleStatus(ctx)
-      showRoleConfigNotice(ctx, config)
-      if (config.modelStrategy === 'auto' && !config.requiresAutomaticMigration && config.autoModel
-        && (ctx.model?.provider !== config.autoModel.provider || ctx.model?.id !== config.autoModel.model)) {
-        try {
-          await roleRuntime.ensureAutoModel(ctx, config)
-        }
-        catch {
-          // Keep startup notice/status intact; unavailable Auto models still fail closed before execution.
-        }
-      }
-      if (!runtimeState.userStopRequested) {
-        await workflowDispatch.scheduleWorkflow(ctx)
-      }
-    }
-    catch (error) {
-      diagnostics.trace(ctx, 'pi-init.initialization_failed')
-      ctx.ui.notify(textOf(error), 'error')
-    }
-  })
-
-  pi.on('session_tree', async (event, ctx) => {
-    directionInput.invalidate()
-    resetAgentRun(true)
-    workflowDispatch.restoreWorkflowState(ctx, { updateStatus: false })
-    userControl.restore(ctx)
-    workflowProgressObserver.observe()
-    if (event.oldLeafId !== event.newLeafId) {
-      runtimeState.roleContextGeneration += 1
-      runtimeState.roleTransitionGeneration += 1
-      runtimeState.activeRole = undefined
-      runtimeState.workflowNoticeAcknowledgement = undefined
-      roleRecovery.requireConfirmation(ctx, 'branch')
-    }
-    else {
-      roleRecovery.restore(ctx)
-    }
-    workflowReport.updateWorkflowStatus(ctx)
+  agentLifecycle.register({ userControl, roleRuntime, roleHandoff, workflowDispatch, runTimingDiagnostics })
+  registerSessionLifecycle(pi, runtimeState, {
+    directionInput,
+    userControl,
+    roleRecovery,
+    workflowReport,
+    workflowProgressObserver,
+    workflowDispatch,
+    roleRuntime,
+    runTimingDiagnostics,
+    retireRun() {
+      agentLifecycle.retireRun()
+      roleHandoff.reset()
+    },
+    initializationFailed: ctx => diagnostics.trace(ctx, 'pi-init.initialization_failed'),
   })
 
   registerExtensionCommand(pi, runtimeState, {

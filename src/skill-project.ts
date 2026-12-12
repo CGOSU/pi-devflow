@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { constants, lstat, open } from 'node:fs/promises'
+import { constants, lstat, open, opendir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parse } from 'smol-toml'
@@ -61,12 +61,47 @@ export async function readLocalManifest(path: string, limit = maxBytes) {
   }
 }
 
+const jsGroups = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+
+async function hasJsFiles(dir: string) {
+  for (const path of [dir, join(dir, 'src')]) {
+    if (!(await statEntry(path))?.isDirectory())
+      continue
+    let count = 0
+    for await (const entry of await opendir(path)) {
+      if (entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name))
+        return true
+      if (++count >= 256)
+        throw new Error('目录过大，无法排除工程文件')
+    }
+  }
+  return false
+}
+
+async function jsProject(dir: string, content: string) {
+  const pkg: unknown = JSON.parse(content)
+  if (!isRecord(pkg))
+    throw new Error('项目清单格式无效')
+  const dependencies = manifestDependencies(pkg, 'ts-js')
+  const guide = isRecord(pkg.pi) && Array.isArray(pkg.pi.skills) && pkg.pi.skills.length > 0
+  if (isRecord(pkg.pi) && Array.isArray(pkg.pi.skills) && pkg.pi.skills.some(path => typeof path !== 'string' || !path.trim()))
+    throw new Error('Pi 指南路径无效')
+  const active = !guide || dependencies.length > 0
+    || ['scripts', 'main', 'bin', 'exports', 'module', 'types', 'workspaces'].some(key => key in pkg)
+    || await hasJsFiles(dir)
+  const groups = jsGroups.map((key) => {
+    const group = pkg[key]
+    return isRecord(group) ? Object.keys(group).sort().map(name => [name, group[name]]) : []
+  })
+  return { dependencies, active, groups }
+}
+
 function manifestDependencies(manifest: unknown, language: 'rust' | 'ts-js') {
   if (!isRecord(manifest))
     throw new Error('项目清单格式无效')
   const keys = language === 'rust'
     ? ['dependencies', 'dev-dependencies', 'build-dependencies']
-    : ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+    : jsGroups
   const names = new Set<string>()
   for (const key of keys) {
     const entries = manifest[key]
@@ -118,11 +153,9 @@ function goDependencies(content: string) {
   return [...names].sort()
 }
 
-function target(file: typeof manifests[number], content: string): CatalogTarget | undefined {
+function target(file: 'go.mod' | 'Cargo.toml', content: string): CatalogTarget | undefined {
   if (file === 'go.mod')
     return { language: 'go', dependencies: goDependencies(content) }
-  if (file === 'package.json')
-    return { language: 'ts-js', dependencies: manifestDependencies(JSON.parse(content), 'ts-js') }
   const cargo = parse(content)
   if (cargo.package === undefined && isRecord(cargo.workspace))
     return // A virtual workspace does not opt every member into its shared dependencies.
@@ -133,6 +166,7 @@ function target(file: typeof manifests[number], content: string): CatalogTarget 
 
 export async function detectSkillProject(cwd: string) {
   const hash = createHash('sha256')
+  const preview = createHash('sha256')
   const targets: CatalogTarget[] = []
   let directory = resolve(cwd)
   try {
@@ -141,10 +175,20 @@ export async function detectSkillProject(cwd: string) {
       directory = dir
       if (contents.every(content => content === undefined))
         continue
+      preview.update(JSON.stringify(contents))
       for (const [index, content] of contents.entries()) {
         if (content === undefined)
           continue
-        const item = target(manifests[index], content)
+        const file = manifests[index]
+        if (file === 'package.json') {
+          const { dependencies, active, groups } = await jsProject(dir, content)
+          if (active)
+            targets.push({ language: 'ts-js', dependencies })
+          // Only the reminder uses normalized inputs. Confirmation binds to the exact preview.
+          contents[index] = JSON.stringify([active, groups])
+          continue
+        }
+        const item = target(file, content)
         if (item)
           targets.push(item)
       }
@@ -156,5 +200,5 @@ export async function detectSkillProject(cwd: string) {
     // Unknown input must never be interpreted as a removed dependency.
     throw new Error('无法可靠识别子项目或依赖，请检查清单和目录后重试。')
   }
-  return { directory, targets, fingerprint: hash.digest('hex') }
+  return { directory, targets, fingerprint: hash.digest('hex'), previewHash: preview.digest('hex') }
 }

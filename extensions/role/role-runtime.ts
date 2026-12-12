@@ -1,3 +1,4 @@
+import { isSameModel, requireSupportedLevel } from './model-preflight.ts'
 import { isRecord, hasOwn } from '../../src/value-guards.ts'
 import { createAutoModelRuntime, type AutoRoleAssessmentInput } from './auto-model-runtime.ts'
 import type { AutoAssessment } from '../../src/auto-assessment.ts'
@@ -291,6 +292,8 @@ export function createRoleRuntime(
         Object.assign(error, { code: 'ROLE_MODEL_NOT_AVAILABLE' })
         throw error
       }
+      if (model)
+        requireSupportedLevel(model, target.thinkingLevel)
     }
     checkExecution()
     const current = activeRoleFor(ctx)
@@ -302,12 +305,12 @@ export function createRoleRuntime(
       return { ok: true, result: current, assessment: autoOutcome?.assessment, persistFailed: autoOutcome?.persistFailed }
     }
     if (!verifiedDuringEnsure) {
-      const sameModel = ctx.model?.provider === target.provider && ctx.model?.id === target.model
+      const sameModel = isSameModel(ctx, target)
       if (model && sameModel) {
         const thinkingBeforeAuth = pi.getThinkingLevel()
         const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model)
         checkExecution()
-        if (ctx.model?.provider !== target.provider || ctx.model?.id !== target.model || pi.getThinkingLevel() !== thinkingBeforeAuth) {
+        if (!isSameModel(ctx, target) || pi.getThinkingLevel() !== thinkingBeforeAuth) {
           throw Object.assign(new Error('等待凭据期间用户已改变模型或强度，未覆盖宿主选择'), { code: 'ROLE_CONTEXT_CHANGED' })
         }
         if (!auth.ok) {
@@ -322,12 +325,14 @@ export function createRoleRuntime(
         throw error
       }
       checkExecution()
+      if (model && !isSameModel(ctx, target))
+        throw Object.assign(new Error('角色模型未按配置生效，未继续调整强度'), { code: 'ROLE_MODEL_NOT_APPLIED' })
       if (model && pi.getThinkingLevel() !== target.thinkingLevel) {
         autoModel.setInternalThinkingLevel(target.thinkingLevel as Parameters<typeof pi.setThinkingLevel>[0])
       }
       checkExecution()
     }
-    if ((verifiedDuringEnsure || model) && (ctx.model?.provider !== target.provider || ctx.model?.id !== target.model || pi.getThinkingLevel() !== target.thinkingLevel)) {
+    if ((verifiedDuringEnsure || model) && (!isSameModel(ctx, target) || pi.getThinkingLevel() !== target.thinkingLevel)) {
       throw Object.assign(new Error('角色模型或推理强度未按配置生效，未确认职责'), { code: 'ROLE_MODEL_NOT_APPLIED' })
     }
     const result = {

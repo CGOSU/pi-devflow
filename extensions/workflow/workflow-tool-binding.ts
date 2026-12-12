@@ -66,7 +66,39 @@ function settledReadOnlyCodemode(message: ContextMessage) {
   })
 }
 
+export function workflowRunBinding(state: RuntimeStateView) {
+  function capture(ctx: ExtensionContext): RunBinding {
+    const branch = ctx.sessionManager.getBranch()
+    return {
+      sessionId: ctx.sessionManager.getSessionId(),
+      contextGeneration: state.roleContextGeneration,
+      roleGeneration: state.roleTransitionGeneration,
+      role: JSON.stringify(state.activeRole ?? null),
+      branchAnchor: branch.findLast(entry => typeof entry.id === 'string')?.id,
+      workflow: workflowActionIdentity(state.workflowState),
+      task: workflowHandoffIdentity(state.workflowState),
+      replan: workflowReplanIdentity(state.workflowState),
+      workflowStatus: state.workflowState?.status,
+      currentTaskId: state.workflowState?.currentTaskId,
+    }
+  }
+
+  function stale(binding: RunBinding, ctx: ExtensionContext) {
+    const current = capture(ctx)
+    const previousAnchor = binding.branchAnchor
+    const previous = { ...binding }
+    const now = { ...current }
+    delete previous.branchAnchor
+    delete now.branchAnchor
+    return state.runtimeDisposed || JSON.stringify(previous) !== JSON.stringify(now)
+      || (previousAnchor !== undefined && !ctx.sessionManager.getBranch().some(entry => entry.id === previousAnchor))
+  }
+
+  return { capture, stale }
+}
+
 export function createWorkflowToolBinding(pi: ExtensionAPI, state: RuntimeStateView) {
+  const { capture, stale } = workflowRunBinding(state)
   let request: RunBinding | undefined
   let toolEpoch = 0
   let nonObservationEpoch = 0
@@ -85,35 +117,8 @@ export function createWorkflowToolBinding(pi: ExtensionAPI, state: RuntimeStateV
     return typeof message.timestamp === 'number' ? JSON.stringify([message.timestamp, message.provider, message.model]) : undefined
   }
 
-  function capture(ctx: ExtensionContext): RunBinding {
-    const branch = ctx.sessionManager.getBranch()
-    return {
-      sessionId: ctx.sessionManager.getSessionId(),
-      contextGeneration: state.roleContextGeneration,
-      roleGeneration: state.roleTransitionGeneration,
-      role: JSON.stringify(state.activeRole ?? null),
-      branchAnchor: branch.findLast(entry => typeof entry.id === 'string')?.id,
-      workflow: workflowActionIdentity(state.workflowState),
-      task: workflowHandoffIdentity(state.workflowState),
-      replan: workflowReplanIdentity(state.workflowState),
-      workflowStatus: state.workflowState?.status,
-      currentTaskId: state.workflowState?.currentTaskId,
-    }
-  }
-
   function remember(id: string, binding: RunBinding) {
     rememberBounded(calls, id, binding)
-  }
-
-  function stale(binding: RunBinding, ctx: ExtensionContext) {
-    const current = capture(ctx)
-    const previousAnchor = binding.branchAnchor
-    const previous = { ...binding }
-    const now = { ...current }
-    delete previous.branchAnchor
-    delete now.branchAnchor
-    return state.runtimeDisposed || JSON.stringify(previous) !== JSON.stringify(now)
-      || (previousAnchor !== undefined && !ctx.sessionManager.getBranch().some(entry => entry.id === previousAnchor))
   }
 
   function bind<T extends Record<string, unknown>>(toolCallId: string, params: T, ctx: ExtensionContext): T {

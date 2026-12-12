@@ -127,23 +127,42 @@ export function diffCatalog(previous: readonly CatalogResource[], current: reado
   return { added, changed, removed: [...remaining.values()] }
 }
 
+function exactRevision(name: string, ref: string) {
+  if (!name.startsWith('npm:'))
+    return /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(ref)
+  const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([a-z0-9-]+(?:\.[a-z0-9-]+)*))?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/i.exec(ref)
+  if (!version)
+    return false
+  return !version[4]?.split('.').some(part => /^0\d+$/.test(part))
+}
+
 // A visible name is a reuse candidate, not proof of source, version, or complete coverage.
-export function resourceStatus(resource: CatalogResource, skillNames: readonly string[], packageSources: readonly string[]) {
+export function resourceStatus(resource: CatalogResource, skillNames: readonly string[], personal: readonly string[], project: readonly string[] = []) {
   const desired = sourceIdentity(resource.source)
   if (!desired)
     return 'conflict'
   let configured = false
-  for (const source of packageSources) {
-    const installed = sourceIdentity(source.replace(/^(?:git:)?(?:https:\/\/github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])/i, 'git:github.com/'))
-    // Pi may already have an npm version range that the catalog does not accept.
-    if (!installed && source.startsWith(desired.name + '@'))
-      return 'conflict'
-    if (installed?.name !== desired.name)
-      continue
-    if (installed.ref !== desired.ref)
-      return 'conflict'
-    configured = true
+  let pinned: string | undefined
+  for (const [scope, sources] of Object.entries({ personal, project })) {
+    for (const source of sources) {
+      const installed = sourceIdentity(source.replace(/^(?:git:)?(?:https:\/\/github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])/i, 'git:github.com/'))
+      // Pi may already have an npm version range that the catalog does not accept.
+      if (!installed && source.startsWith(desired.name + '@'))
+        return 'conflict'
+      if (installed?.name !== desired.name)
+        continue
+      if (installed.ref === desired.ref) {
+        configured = true
+        continue
+      }
+      if (scope !== 'project' || resource.kind !== 'skill' || desired.ref || !installed.ref
+        || !exactRevision(installed.name, installed.ref) || (pinned && pinned !== installed.ref))
+        return 'conflict'
+      pinned = installed.ref
+    }
   }
+  if (pinned)
+    return configured ? 'conflict' : 'pinned'
   const visible = resource.names?.some(pattern => pattern.endsWith('*')
     ? skillNames.some(name => name.startsWith(pattern.slice(0, -1)))
     : skillNames.includes(pattern))

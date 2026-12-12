@@ -1,3 +1,5 @@
+import { dispatchFeedback, type DispatchOutcome } from './dispatch-outcome.ts'
+import { notifyWorkflow } from './workflow-store.ts'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { appendWorkflowReplanDirection, requestWorkflowReplan, requestWorkflowGoal } from '../../src/workflow.ts'
 import { isExternalRunSource } from '../../src/run-timing.ts'
@@ -33,14 +35,15 @@ export function applyWorkflowTaskCorrection(state: RuntimeStateView, direction: 
 
 export function createWorkflowRevisionInput(runtimeState: ExtensionRuntimeState, dependencies: {
   persistWorkflowState: (next: WorkflowState, ctx: ExtensionContext) => void
-  scheduleWorkflow: (ctx: ExtensionContext) => Promise<void>
+  scheduleWorkflow: (ctx: ExtensionContext) => Promise<DispatchOutcome>
 }) {
   const { persistWorkflowState, scheduleWorkflow } = dependencies
   async function persistWorkflowDirection(next: NonNullable<WorkflowState>, ctx: ExtensionContext, reviewRequired?: true) {
     persistWorkflowState(next, ctx)
     // A reviewed natural-language revision must not start another run while the current one is settling.
     if (next.status === 'replanning' && (!reviewRequired || (!runtimeState.agentRunActive && ctx.isIdle()))) {
-      await scheduleWorkflow(ctx)
+      const outcome = await scheduleWorkflow(ctx)
+      notifyWorkflow(ctx, dispatchFeedback[outcome], outcome === 'queued' ? 'info' : 'warning')
     }
   }
 
@@ -74,7 +77,7 @@ export function createWorkflowRevisionInput(runtimeState: ExtensionRuntimeState,
         try {
           const next = requestWorkflowReplan(runtimeState.workflowState, { direction, reviewRequired })
           await persistWorkflowDirection(next, ctx, reviewRequired)
-          ctx.ui.notify('目标插入已转为共享队列重规划；保留新目标意图和原有成果，当前任务不会被强行中断。', 'info')
+          notifyWorkflow(ctx, '目标插入已转为共享队列重规划；保留新目标意图和原有成果，当前任务不会被强行中断。', 'info')
         }
         catch (error) {
           ctx.ui.notify(`无法调整队列请求：${textOf(error)}`, 'warning')
@@ -89,16 +92,13 @@ export function createWorkflowRevisionInput(runtimeState: ExtensionRuntimeState,
         const next = appendWorkflowReplanDirection(runtimeState.workflowState, direction, undefined, reviewRequired)
         await persistWorkflowDirection(next, ctx, reviewRequired)
         const nested = revision.kind === 'goal'
-        ctx.ui.notify(
-          next.status === 'replanning'
-            ? nested
-              ? `已将新目标合并到待处理的目标分组 ${revision.revisionId}，并交由架构师规划；原有成果与队列保留。`
-              : `已将新指令合并到待处理 revision ${revision.revisionId}，并重新交给架构师重规划。`
-            : nested
-              ? `已将新目标合并到待处理的目标分组 ${revision.revisionId}，将在当前任务边界规划；原有成果与队列保留。`
-              : `已将新指令合并到待处理 revision ${revision.revisionId}，将在任务边界交给架构师重规划。`,
-          'info',
-        )
+        notifyWorkflow(ctx, next.status === 'replanning'
+          ? nested
+            ? `已将新目标合并到待处理的目标分组 ${revision.revisionId}，等待架构师规划；原有成果与队列保留。`
+            : `已将新指令合并到待处理 revision ${revision.revisionId}，等待架构师重规划。`
+          : nested
+            ? `已将新目标合并到待处理的目标分组 ${revision.revisionId}，将在当前任务边界规划；原有成果与队列保留。`
+            : `已将新指令合并到待处理 revision ${revision.revisionId}，将在任务边界交给架构师重规划。`, 'info')
       }
       catch (error) {
         ctx.ui.notify(`无法记录工作流方向变更：${textOf(error)}`, 'warning')
@@ -114,16 +114,13 @@ export function createWorkflowRevisionInput(runtimeState: ExtensionRuntimeState,
         ? requestWorkflowReplan(previous, { direction, reviewRequired })
         : requestWorkflowGoal(previous, { direction })
       await persistWorkflowDirection(next, ctx, reviewRequired)
-      ctx.ui.notify(
-        replan
-          ? next.currentTaskId
-            ? `已记录工作流重规划，将在当前任务 ${next.currentTaskId} 到达安全边界后交给架构师。`
-            : '已记录工作流重规划，等待架构师处理。'
-          : next.currentTaskId
-            ? `已记录共享队列新目标，将在当前任务 ${next.currentTaskId} 完成后规划；父工作流进度保留。`
-            : '已记录共享队列新目标，等待架构师规划；原队列进度保留。',
-        'info',
-      )
+      notifyWorkflow(ctx, replan
+        ? next.currentTaskId
+          ? `已记录工作流重规划，将在当前任务 ${next.currentTaskId} 到达安全边界后交给架构师。`
+          : '已记录工作流重规划，等待架构师处理。'
+        : next.currentTaskId
+          ? `已记录共享队列新目标，将在当前任务 ${next.currentTaskId} 完成后规划；父工作流进度保留。`
+          : '已记录共享队列新目标，等待架构师规划；原队列进度保留。', 'info')
     }
     catch (error) {
       ctx.ui.notify(`无法记录工作流方向变更：${textOf(error)}`, 'warning')

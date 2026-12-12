@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
 import type { ExtensionRuntimeState, WorkflowState } from '../runtime-state.ts'
 import { transferFrozen, handoffBoundary, SESSION_HANDOFF_IMPORTED, SESSION_HANDOFF_REVIEW } from '../../src/session-handoff.ts'
-import { hasStoppedTerminalWorkflow, NEW_TASK_PANEL_LABEL, newTaskReleaseBlockReason } from './workflow-action-policy.ts'
+import { continuationBlockReason, hasStoppedTerminalWorkflow, NEW_TASK_PANEL_LABEL, newTaskReleaseBlockReason } from './workflow-action-policy.ts'
 
 export type WorkflowPanelChoice = {
   value: string
@@ -47,7 +47,7 @@ export function workflowPanelChoices(state: ExtensionRuntimeState): WorkflowPane
       : !handoffBoundary(workflow)
           ? '请等待当前交付物完成并到达安全任务边界'
           : Object.keys(state.sessionRoleConfigOverrides).length ? '会话配置尚未持久化，不能直接交接' : undefined })
-  const unavailable = state.runtimeDisposed ? '当前运行时已退出，请重新打开面板' : state.workflowRestoreError || state.pendingWorkflowRecovery || state.roleRecoveryPersistenceFailed ? '恢复尚未确认；先检查技术详情与恢复提示' : undefined
+  const unavailable = continuationBlockReason(state)
   const inflight = state.workflowDispatchInFlight || state.internalContinuationPending || (workflow.continuation?.kind !== 'review' && workflow.continuation?.phase === 'compacting')
   return choices.map(choice => ({ ...choice, disabledReason: unavailable
     ?? (transferFrozen(workflow) && !(imported && choice.action === 'fresh') ? '会话交接期间队列只读，请查看目标会话' : undefined)
@@ -64,7 +64,7 @@ export async function runWorkflowPanelRequest(
 ): Promise<WorkflowCommandResult> {
   const current = () => !state.runtimeDisposed && state.workflowState === request.workflow && state.roleContextGeneration === request.contextGeneration
     && ctx.sessionManager.getSessionId() === request.sessionId
-    && (request.choice.value !== 'new-task' || request.stopGeneration === state.userStopGeneration)
+    && request.stopGeneration === state.userStopGeneration
   const validate = () => {
     if (!current()) {
       if (!state.runtimeDisposed)
