@@ -124,6 +124,38 @@ test('受信任时才检查清单，确认后无变化不再提醒，过期预�
   assert.equal(JSON.parse(await saved()).resources[0].source, 'npm:plugin@3')
 }))
 
+test('项目描述和排版不触发启动提醒，但不能确认过期预览；旧基准需显式重审', () => fixture(async ({ cwd, start, skills, baseline }) => {
+  const file = join(cwd, 'package.json')
+  await writeFile(file, '{"dependencies":{"vue":"3","vite":"6"}}')
+  await start()
+  await skills()
+  await skills('ack')
+  const path = join(baseline, (await readdir(baseline))[0])
+  const saved = () => readFile(path, 'utf8')
+  const before = await saved()
+  const manifest = { description: 'text', dependencies: { vite: '6', vue: '3' } }
+  await writeFile(file, JSON.stringify(manifest, null, 2))
+  assert.equal(await start(), false)
+  manifest.dependencies.vue = '2'
+  await writeFile(file, JSON.stringify(manifest))
+  assert.equal(await start(), true)
+  await skills()
+  await writeFile(file, JSON.stringify(manifest, null, 2))
+  await skills('ack')
+  assert.equal(await saved(), before)
+  await writeFile(file, '{')
+  await skills('ack')
+  assert.equal(await saved(), before)
+  await writeFile(file, JSON.stringify(manifest))
+  const legacy = JSON.stringify({ ...JSON.parse(before), fingerprint: 'a'.repeat(64) })
+  await writeFile(path, legacy)
+  assert.equal(await start(), true)
+  assert.equal(await saved(), legacy)
+  await skills()
+  await skills('ack')
+  assert.equal(await start(), false)
+}))
+
 test('同源包切换启用筛选或安装范围后需重新审阅，无关设置不使预览过期', () => fixture(async ({ skills, baseline, cwd, agent }) => {
   const local = join(cwd, '.pi', 'settings.json')
   const global = join(agent, 'settings.json')

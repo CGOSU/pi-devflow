@@ -29,6 +29,26 @@ test('从当前子项目读取直接依赖，不穿过内嵌 Git 边界，不遍
   })
 })
 
+test('纯 Pi 指南保留成员边界，不遮蔽同层 Go 或实际 JS/TS 源码', async () => {
+  await withTempDirectory(async (dir) => {
+    await mkdir(join(dir, '.git'))
+    await writeFile(join(dir, 'package.json'), '{"dependencies":{"vue":"3"}}')
+    const member = join(dir, 'guide')
+    await mkdir(member)
+    await writeFile(join(member, 'package.json'), JSON.stringify({
+      name: 'pi-skill-config',
+      private: true,
+      pi: { skills: ['./SKILL.md'] },
+    }))
+    assert.deepEqual((await detectSkillProject(member)).targets, [])
+    await writeFile(join(member, 'go.mod'), 'module example.com/guide')
+    assert.deepEqual((await detectSkillProject(member)).targets.map(t => t.language), ['go'])
+    await mkdir(join(member, 'src'))
+    await writeFile(join(member, 'src', 'tool.ts'), '')
+    assert.deepEqual((await detectSkillProject(member)).targets.map(t => t.language), ['ts-js', 'go'])
+  })
+})
+
 test('同层语言分别匹配，排除 go.mod 间接依赖和 Cargo 的共享候选依赖', async () => {
   await withTempDirectory(async (dir) => {
     await writeFile(join(dir, 'go.mod'), [

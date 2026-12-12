@@ -71,7 +71,7 @@ export async function readSkillGuide(guideFile: string) {
 
 export async function reviewSkills(cwd: string, agentDir: string, guideFile: string, names: string[]) {
   const { guide, raw, catalog } = await readSkillGuide(guideFile)
-  const { directory, targets, fingerprint: projectHash } = await detectSkillProject(cwd)
+  const { directory, targets, fingerprint: projectHash, previewHash } = await detectSkillProject(cwd)
   const path = join(agentDir, 'devflow-skills', hash(directory) + '.json')
   const [baseline, ledger, personal, project, local] = await Promise.all([
     readLocalManifest(path, MAX_CATALOG_BYTES + 1024),
@@ -117,7 +117,7 @@ export async function reviewSkills(cwd: string, agentDir: string, guideFile: str
       result.push(`待核查 ${id} · 清单已移除，项目有安装记录。核实归属、完整性与独享条件后才可提议卸载。`)
     return result.join('\n')
   }
-  return { directory, path, snapshot, baseline, changed, lines, token: hash(JSON.stringify([path, baseline, snapshot, guideFile, raw])) }
+  return { directory, path, snapshot, baseline, changed, lines, token: hash(JSON.stringify([path, baseline, snapshot, guideFile, raw, previewHash])) }
 }
 
 export async function acknowledgeSkills(review: Awaited<ReturnType<typeof reviewSkills>>, stillTrusted: () => boolean) {
