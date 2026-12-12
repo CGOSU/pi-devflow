@@ -1,5 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { RuntimeStateView } from '../runtime-state.ts'
+import { completedWorkflowOmissions } from '../role/role-context-completed.ts'
 import { groupToolMessages, type ContextMessage, isRecord } from '../role/role-context-protocol.ts'
 import { splitNativeReadOutput } from '../../src/native-read-output.ts'
 import { compactSearch } from './compaction-search.ts'
@@ -130,6 +132,61 @@ function beforeCompact(event: SessionBeforeCompactEvent, ctx: ExtensionContext) 
   }
 }
 
-export function registerSourceCompaction(pi: Pick<ExtensionAPI, 'on'>) {
-  pi.on('session_before_compact', beforeCompact)
+function editsSource(call: unknown) {
+  return isRecord(call) && (call.name === 'edit' || call.name === 'write')
+}
+
+function hasNestedEdits(message: ContextMessage) {
+  if (message.role !== 'toolResult')
+    return false
+  const details = message.details
+  return message.nestedCalls?.calls.some(editsSource)
+    || (isRecord(details) && Array.isArray(details.calls) && details.calls.some(editsSource))
+}
+
+// Only omit intact, original groups. Keep edits, replacements and Pi's recent-history boundary.
+function completedHistory(messages: ContextMessage[], omitted: Set<ContextMessage>) {
+  const groups = groupToolMessages(messages)
+  if (!groups)
+    return messages
+  const removed = new Set<number>()
+  for (const group of groups) {
+    if (group.calls.length && !group.calls.some(editsSource)
+      && group.indices.every(index => omitted.has(messages[index]) && !hasNestedEdits(messages[index])))
+      group.indices.forEach(index => removed.add(index))
+  }
+  return removed.size && removed.size < messages.length ? messages.filter((_, index) => !removed.has(index)) : messages
+}
+
+// Pi may compact from the previous response's usage before the next context hook.
+function reduceOversizedHistory(event: SessionBeforeCompactEvent, ctx: ExtensionContext, state: RuntimeStateView) {
+  const { preparation } = event
+  const window = ctx.model?.contextWindow
+  if (state.workflowState?.status !== 'completed' || (event.reason !== 'threshold' && event.reason !== 'overflow')
+    || event.customInstructions || event.signal?.aborted || ctx.model?.api === 'pi-virtual'
+    || !window || !Number.isFinite(window) || window <= 0 || !Number.isFinite(preparation?.tokensBefore) || preparation.tokensBefore <= window)
+    return
+  try {
+    const leaf = ctx.sessionManager.getLeafId()
+    if (!leaf || event.branchEntries.at(-1)?.id !== leaf)
+      return
+    const messages = ctx.sessionManager.buildSessionProjection().messages.filter(message => message.role !== 'system')
+    const omitted = completedWorkflowOmissions(state, messages, ctx)
+    if (!omitted)
+      return
+    const messagesToSummarize = completedHistory(preparation.messagesToSummarize, omitted)
+    const turnPrefixMessages = completedHistory(preparation.turnPrefixMessages, omitted)
+    Object.assign(preparation, { messagesToSummarize, turnPrefixMessages })
+  }
+  catch {
+    // Leave the original preparation to Pi when its projection cannot be verified.
+  }
+}
+
+export function registerSourceCompaction(pi: Pick<ExtensionAPI, 'on'>, state?: RuntimeStateView) {
+  pi.on('session_before_compact', (event, ctx) => {
+    if (state)
+      reduceOversizedHistory(event, ctx, state)
+    beforeCompact(event, ctx)
+  })
 }
