@@ -1,35 +1,15 @@
-import {
-  ARCHITECT_READ_ONLY_TOOLS,
-  CORE_READ_ONLY_TOOLS,
-  isArchitectReadOnlyTool,
-  resolveArchitectReadOnlyTools,
-} from '../../src/tool-classification.ts'
+import type { RuntimeStateView } from '../runtime-state.ts'
+import { ARCHITECT_CODEMODE, type ArchitectToolCheck, architectReadGuidance, canUseArchitectCodemode, isDevflowEntry } from './architect-permissions.ts'
 import { isRecord } from '../../src/value-guards.ts'
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionContext, ToolCallEvent } from '@earendil-works/pi-coding-agent'
 
-const ARCHITECT_ROLE = 'architect'
 /** architect 允许的 task_workflow 动作由这一份定义同时驱动运行时边界与工具/交接指导。 */
 export const ARCHITECT_ALLOWED_TASK_WORKFLOW_ACTIONS = ['plan', 'replan', 'status', 'request-replan', 'request-goal'] as const
 export const ARCHITECT_ALLOWED_ACTIONS_TEXT = ARCHITECT_ALLOWED_TASK_WORKFLOW_ACTIONS.join('、')
 const ALLOWED_TASK_WORKFLOW_ACTIONS = new Set<string>(ARCHITECT_ALLOWED_TASK_WORKFLOW_ACTIONS)
-export { ARCHITECT_READ_ONLY_TOOLS }
-export const ARCHITECT_CORE_READ_ONLY_TOOLS_TEXT = CORE_READ_ONLY_TOOLS.join('、')
-export const ARCHITECT_STATIC_READ_ONLY_GUIDANCE
-  = `${ARCHITECT_CORE_READ_ONLY_TOOLS_TEXT} 及当前会话已注册的只读检索/回溯白名单工具`
-
-type RegisteredToolsReader = {
-  getAllTools?: () => ReadonlyArray<{ name: string }>
-}
-
-export function registeredArchitectReadOnlyToolsText(pi?: RegisteredToolsReader): string {
-  const registered = typeof pi?.getAllTools === 'function'
-    ? pi.getAllTools().map(tool => tool.name)
-    : undefined
-  return resolveArchitectReadOnlyTools(registered).join('、')
-}
 
 function architectBoundaryReason(allowedToolsText: string): string {
-  return `[pi-init-architect-boundary] 架构师只负责分析、决策、规划和安排；为当前决策可用的本地只读工具仅限 ${allowedToolsText}，另可调用 switch_role 及 task_workflow 的 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。恢复、停止和未知结果守卫仍优先。执行、验收、shell/bash、codemode、browser、edit/write、初始化、协作、MCP（含只读包装）及未知工具均被阻断；需要执行时请交给匹配角色。`
+  return `[pi-init-architect-boundary] 本次调用未执行。${allowedToolsText}顶层可调用 switch_role 及 task_workflow 的 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。禁止运行项目代码、shell/bash、原生 codemode、browser、edit/write、初始化、协作、MCP（含只读包装）和未知工具。需要执行时请交给匹配角色。`
 }
 
 function taskWorkflowBoundaryReason(allowedToolsText: string): string {
@@ -50,14 +30,6 @@ function isTaskWorkflowAction(input: unknown): boolean {
   }
 }
 
-function isAllowedArchitectToolCall(toolName: unknown, input: unknown): boolean {
-  if (toolName === 'switch_role')
-    return true
-  if (typeof toolName === 'string' && isArchitectReadOnlyTool(toolName))
-    return true
-  return toolName === 'task_workflow' && isTaskWorkflowAction(input)
-}
-
 function isArchitectOnlyWorkflowPlan(toolName: unknown, input: unknown): boolean {
   if (toolName !== 'task_workflow' || !isRecord(input)) {
     return false
@@ -66,37 +38,32 @@ function isArchitectOnlyWorkflowPlan(toolName: unknown, input: unknown): boolean
   return action === 'plan' || action === 'replan'
 }
 
-export function createArchitectBoundary(
-  pi: ExtensionAPI,
-  getActiveRole: (ctx: ExtensionContext) => string | undefined,
-  onBlocked?: (toolName: string, ctx: ExtensionContext) => void,
+export function guardArchitectToolCall(
+  event: ToolCallEvent,
+  ctx: ExtensionContext,
+  state: RuntimeStateView,
+  architect?: ArchitectToolCheck,
 ) {
-  pi.on('tool_call', (event, ctx) => {
-    const toolName = typeof event?.toolName === 'string' ? event.toolName : undefined
-    const activeRole = getActiveRole(ctx)
-    if (activeRole !== ARCHITECT_ROLE) {
-      if (isArchitectOnlyWorkflowPlan(toolName, event?.input)) {
-        return { block: true, reason: NON_ARCHITECT_WORKFLOW_PLAN_REASON }
-      }
-      return undefined
-    }
-    if (isAllowedArchitectToolCall(toolName, event?.input))
-      return undefined
+  const { toolName, input, parentToolCallId } = event
+  if (toolName === ARCHITECT_CODEMODE) {
+    if (!parentToolCallId && architect && canUseArchitectCodemode(state, architect.registry, ctx))
+      return
+    return { block: true, reason: '[pi-init-architect-boundary] 架构只读脚本仅供职责已确认的架构师在正常规划时直接调用。' }
+  }
+  if (!architect) {
+    if (isArchitectOnlyWorkflowPlan(toolName, input))
+      return { block: true, reason: NON_ARCHITECT_WORKFLOW_PLAN_REASON }
+    return
+  }
+  if (architect.localQuery)
+    return
+  const control = toolName === 'switch_role' || (toolName === 'task_workflow' && isTaskWorkflowAction(input))
+  if (!parentToolCallId && control && isDevflowEntry(architect.registry, toolName))
+    return
 
-    if (toolName) {
-      try {
-        onBlocked?.(toolName, ctx)
-      }
-      catch {
-        // Keep the architectural guard fail-closed even if state reporting fails.
-      }
-    }
-    const allowedToolsText = registeredArchitectReadOnlyToolsText(pi)
-    return {
-      block: true,
-      reason: toolName === 'task_workflow'
-        ? taskWorkflowBoundaryReason(allowedToolsText)
-        : architectBoundaryReason(allowedToolsText),
-    }
-  })
+  const guidance = architectReadGuidance(architect.registry, state, ctx)
+  return {
+    block: true,
+    reason: toolName === 'task_workflow' ? taskWorkflowBoundaryReason(guidance) : architectBoundaryReason(guidance),
+  }
 }

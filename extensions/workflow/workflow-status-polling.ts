@@ -1,6 +1,8 @@
 import { resolve } from 'node:path'
 import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext, TurnEndEvent } from '@earendil-works/pi-coding-agent'
+import { workflowReplanIdentity } from '../../src/workflow-handoff.ts'
+import { ARCHITECT_CODEMODE, isArchitectInspectionTool } from '../role/architect-permissions.ts'
 import { fingerprint } from '../diagnostics/handoff-tool-diagnostics.ts'
 import { createWorkflowProgressTracker } from '../../src/workflow-progress.ts'
 import {
@@ -13,7 +15,7 @@ import {
 } from '../runtime-state.ts'
 import { workflowHandoffMessageOnBranch } from './workflow-session-adapter.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
-import { isAwaitingArchitectureReview } from './workflow-action-policy.ts'
+import { isAwaitingArchitectureReview, replanForExtendedReads } from './workflow-action-policy.ts'
 
 type RepeatedReadStop = 'task' | 'review'
 type ObservationScope = { id: string, stop?: RepeatedReadStop }
@@ -24,11 +26,11 @@ const REVIEW_REPEATED_READ_HINT = 'WORKFLOW_REPEATED_READ：待审期间多次�
 const SESSION_REPEATED_READ_HINT = 'WORKFLOW_REPEATED_READ：相同范围的只读观察连续重复，未发现新信息。请依据已有事实直接推进、收敛结论，或在准备 session_handoff 时将已排除方向记入 approachesTried。'
 const REPEATED_EDIT_ERROR_HINT = 'WORKFLOW_REPEATED_TOOL_ERROR：同一目标的 edit 连续失败。请停止盲目微调替换文本，先用 read 重新核对目标文件的当前完整片段与唯一上下文；若当前修改方案不可行，请改换实现路径，或在阻塞/交接时将已试错路径记入 blockReason 或 approachesTried。'
 const REPEATED_TOOL_ERROR_HINT = 'WORKFLOW_REPEATED_TOOL_ERROR：相同工具调用连续返回相同错误。请停止原样重试，先核对前置假设、参数或环境状态并改换排查/实现路径；若确认外部阻塞或方案不可行，请如实报告阻塞或在准备交接时记入 blockReason 或 approachesTried。'
+const routingTools = new Set(['task_workflow', 'switch_role', 'session_handoff'])
 
 export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeStateAccess<'workflowProgressObservation'>, options: { onRepeatedRead?: (ctx: ExtensionContext, stop: RepeatedReadStop) => void | Promise<void> } = {}) {
   const tracker = createWorkflowProgressTracker()
   const pendingStatusCalls = new Set<string>()
-  const routingTools = new Set(['task_workflow', 'switch_role', 'session_handoff'])
   const pendingReads = new Map<string, PendingScopedCall>()
   const pendingFailures = new Map<string, PendingScopedCall>()
   const nonReadInFlight = new Set<string>()
@@ -357,17 +359,79 @@ export function createWorkflowStatusPollingGuard(pi: ExtensionAPI, state: Runtim
   onLifecycleReset(pi, reset, { agentStart: true, modelSelect: true, externalInput: true })
   return { observe }
 }
-export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeStateView) {
+
+function successfulInspection(pi: ExtensionAPI, result: TurnEndEvent['toolResults'][number]) {
+  if (result.isError !== false || !Array.isArray(result.content)
+    || !result.content.some(item => item?.type === 'image' || (item?.type === 'text' && typeof item.text === 'string' && item.text.trim())))
+    return false
+  if (result.toolName !== ARCHITECT_CODEMODE)
+    return isArchitectInspectionTool(pi, result.toolName)
+  // A script can emit text without querying anything. Only the SDK records the calls it actually made.
+  const nested = result.nestedCalls
+  return nested?.complete === true && Array.isArray(nested.calls)
+    && nested.calls.some(call => call?.status === 'ok' && isArchitectInspectionTool(pi, call.name))
+}
+
+export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeStateView, onRepeatedReplanRejection?: (ctx: ExtensionContext) => void) {
   const counts = new Map<string | undefined, { count: number, calls: Set<string> }>()
   let scope: string | undefined
+  let replan: { identity: string, count: number, turn?: { index: number, rejected: Set<string> } } | undefined
+  function replanScope(ctx: ExtensionContext) {
+    const workflow = state.workflowState
+    if (!onRepeatedReplanRejection || workflow?.status !== 'replanning' || workflow.sessionId !== ctx.sessionManager.getSessionId()
+      || ctx.signal?.aborted || !ctx.isProjectTrusted()
+      || replanForExtendedReads(state)?.phase !== 'queued')
+      return
+    return fingerprint([workflowReplanIdentity(workflow), state.activeRole, state.roleContextGeneration, state.roleTransitionGeneration, state.userStopGeneration])
+  }
+  // A single assistant response can propose many tools before receiving the first rejection.
+  // Wait for all results so a successful query in the same batch counts regardless of call order.
+  pi.on('turn_start', (event, ctx) => {
+    const identity = replanScope(ctx)
+    if (!identity) {
+      replan = undefined
+      return
+    }
+    if (identity !== replan?.identity)
+      replan = { identity, count: 0 }
+    replan.turn = { index: event.turnIndex, rejected: new Set() }
+  })
+  pi.on('turn_end', (event, ctx) => {
+    const turn = replan?.turn
+    if (!replan || !turn || turn.index !== event.turnIndex)
+      return
+    delete replan.turn
+    if ((!turn.rejected.size && !replan.count) || replan.identity !== replanScope(ctx) || event.outcome !== 'completed'
+      || event.message?.role !== 'assistant' || !Array.isArray(event.message.content) || !Array.isArray(event.toolResults))
+      return
+    const calls = new Map(event.message.content.flatMap(item => item?.type === 'toolCall' ? [[item.id, item.name] as const] : []))
+    const results = event.toolResults.filter(result => result?.role === 'toolResult' && calls.get(result.toolCallId) === result.toolName)
+    if (results.some(result => successfulInspection(pi, result)))
+      replan.count = 0
+    else if (results.some(result => result.isError && turn.rejected.has(result.toolCallId))) {
+      replan.count++
+      if (replan.count === 3)
+        onRepeatedReplanRejection?.(ctx)
+    }
+  })
   function reset() {
     counts.clear()
     scope = undefined
+    replan = undefined
   }
   function observe(event: { toolName: string, toolCallId: string, action?: unknown, role?: unknown, code: string }, ctx: ExtensionContext) {
     const workflow = state.workflowState
     const task = workflow?.tasks.find(item => item.id === workflow.currentTaskId)
     const sessionId = ctx.sessionManager.getSessionId()
+    if (event.code === 'WORKFLOW_EXECUTION_NOT_AUTHORIZED' && !routingTools.has(event.toolName)) {
+      const current = replanScope(ctx)
+      if (current) {
+        // Late calls from a retired turn must not consume the new handoff's budget.
+        if (replan?.identity === current)
+          replan.turn?.rejected.add(event.toolCallId)
+        return { stop: false as const }
+      }
+    }
     const awaitingReview = workflow?.sessionId === sessionId && isAwaitingArchitectureReview(workflow)
       && !state.workflowRestoreError && !state.pendingWorkflowRecovery
       && !state.roleRecoveryPending && !state.roleRecoveryPersistenceFailed
@@ -388,7 +452,7 @@ export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeSta
       contextGeneration: state.roleContextGeneration,
     })
     if (scope !== identity) {
-      reset()
+      counts.clear()
       scope = identity
     }
     if (!workflow || !['running', 'replanning', 'paused'].includes(workflow.status) || (workflow.status === 'running' && !task))

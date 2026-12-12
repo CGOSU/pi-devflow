@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.3",
+    "@earendil-works/pi-codemode": "1.6.1",
     "smol-toml": "1.9.1"
   },
   "peerDependencies": {

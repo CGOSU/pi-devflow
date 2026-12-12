@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Text } from '@earendil-works/pi-tui'
 import { isThinkingLevel, normalizeRoleId, roleLabel } from '../../src/roles.ts'
 import { switchRoleParameters } from './role-tool-parameters.ts'
@@ -9,9 +9,9 @@ import type { createRoleHandoff } from './role-handoff.ts'
 import type { createWorkflowUserControl } from '../workflow/workflow-user-control.ts'
 import type { createRepeatedRejectionGuard } from '../workflow/workflow-status-polling.ts'
 import { nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
-import { ARCHITECT_STATIC_READ_ONLY_GUIDANCE } from './architect-boundary.ts'
 
 export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntimeState, dependencies: {
+  prepareLoadout: ToolDefinition['prepareLoadout']
   roleRuntime: Pick<ReturnType<typeof createRoleRuntime>, 'automaticRole'>
     & Partial<Pick<ReturnType<typeof createRoleRuntime>, 'suggestThinking' | 'automaticRoleWithThinking' | 'activeRoleFor'>>
   roleHandoff: Pick<ReturnType<typeof createRoleHandoff>, 'checkSwitchRole' | 'capture' | 'finishSwitch'>
@@ -22,12 +22,35 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
   let reusedScope: string | undefined
   let reusedCount = 0
   const reusedCalls = new Set<string>()
+  const batchedSwitches = new Set<string>()
   function resetReused() {
     reusedScope = undefined
     reusedCount = 0
     reusedCalls.clear()
   }
   onLifecycleReset(pi, resetReused, { agentStart: true, modelSelect: true, compact: true, externalInput: true })
+  // Pi executes the rest of a sequential batch even when switch_role returns terminate.
+  // Keep the old role for the whole batch. A change must get its own handoff.
+  pi.on('turn_start', () => batchedSwitches.clear())
+  pi.on('message_end', ({ message }) => {
+    if (message.role !== 'assistant')
+      return
+    batchedSwitches.clear()
+    const calls = message.content?.filter(item => item.type === 'toolCall') ?? []
+    if (calls.length > 1) {
+      for (const call of calls) {
+        if (call.name === 'switch_role')
+          batchedSwitches.add(call.id)
+      }
+    }
+  })
+  pi.on('tool_call', (event, ctx) => {
+    if (event.toolName !== 'switch_role' || (!event.parentToolCallId && !batchedSwitches.has(event.toolCallId)))
+      return
+    const current = roleRuntime.activeRoleFor?.(ctx)?.role
+    if (current && event.input?.role !== current)
+      return { block: true, reason: '跨职责切换请在顶层单独调用 switch_role。当前批次仍按原职责执行。' }
+  })
   // A terminated run cannot produce a final reply, so the user must hear about it from the host.
   function notifyTerminated(ctx: { ui?: { notify?: (message: string, level: 'warning') => void } }) {
     ctx.ui?.notify?.('pi-devflow：模型在本回合重复调用 switch_role，回合已被终止，任务可能未完成。请核对当前进度后发送新的指令。', 'warning')
@@ -35,15 +58,13 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
   pi.registerTool({
     name: 'switch_role',
     label: 'Switch Role',
-    description:
-      'Switch the active Pi model and reasoning level for a configured responsibility. Reads the project model strategy and session overrides; switching never writes .pi/role-models.json. Under Auto model strategy, provider/model is pinned: entering architect defaults to maxThinkingLevel and entering docs-commit defaults to minThinkingLevel (auto-assessed, no follow-up call needed). For developer-test or custom roles, you may pass thinkingLevel and a bounded reason either together with switch_role when switching/confirming the role, or separately at task entry and material complexity/risk changes (e.g. dropping to minThinkingLevel for docs/wrap-up or raising to maxThinkingLevel for repeated failures). Missing assessment gets one soft reminder, not an execution gate. Simple no-tool answers need no assessment-only call. Stop, recovery and manual host overrides remain protected. Use /devflow save to explicitly persist staged configuration.',
-    promptSnippet: 'Switch model and reasoning level for a configured project role',
+    exposure: 'model-only',
+    prepareLoadout: dependencies.prepareLoadout,
+    description: 'Select a configured role or assess Auto reasoning effort. A role change ends this run and hands off unfinished work. Use /devflow save to persist configuration.',
+    promptSnippet: 'Confirm or switch responsibility and reasoning effort',
     promptGuidelines: [
-      'Call switch_role when entering a responsibility selected by the project\'s role-routing Skill or crossing a role boundary; do not repeat it within the same responsibility. Under Auto model strategy: architect automatically applies maxThinkingLevel and docs-commit automatically applies minThinkingLevel without extra assessment calls; when switching/confirming developer-test or custom roles you may include thinkingLevel and a bounded non-sensitive reason in the same call, or assess once at task entry / material phase change. Simple no-tool answers need no assessment-only call; failures or cancellation must not trigger automatic retries.',
-      'Keep one execution responsibility throughout a structure review: reading, analysis, recommendations and recording findings are one deliverable. Batch only genuine architecture decisions for a separate handoff; do not switch roles for each file or repeat already established evidence.',
-      'A real role/model change during an active run ends that run; the runtime resumes unfinished work in a fresh run with the new role system prompt. Do not continue the old-role run after switching.',
-      'After context compaction, reload, or session recovery, confirm the task boundary again instead of inheriting the previous role from the summary; call switch_role before resuming implementation, tests, docs, or shell work when the role is not already re-established.',
-      `Use the role required by the current task. Keep implementation, tests, directly necessary explanations and authorized whole-task Git wrap-up with one execution owner; independent docs/version deliverables remain docs-commit. Architect may inspect local facts for current decisions only through ${ARCHITECT_STATIC_READ_ONLY_GUIDANCE}; no shell, codemode, MCP, writes or execution-task completion. Recovery, stop and unknown-outcome guards still take precedence.`,
+      'Change roles in a standalone top-level call. Confirm only when the runtime requires it. Reuse valid findings across handoffs. Never retry a failed or cancelled switch automatically.',
+      'Auto keeps the model fixed. Architect and docs-commit get maximum and minimum effort automatically. For other roles, supply thinkingLevel and a brief non-sensitive reason at entry or on material complexity changes. Simple answers need no assessment call.',
     ],
     parameters: switchRoleParameters,
     renderCall(args, theme) {
