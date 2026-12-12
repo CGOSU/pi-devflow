@@ -147,6 +147,9 @@ test('目标分组按验收汇总展示，不把分组结束当作父目标成�
   assert.doesNotMatch(text, /等待子目标/)
   assert.match(formatWorkflowStatusText(view), /目标归属 JSON/)
   assert.equal(next.status, 'running')
+  next.tasks[1].delivery = { followUps: ['核对迁移窗口'] }
+  assert.equal(workflowGoalProgress(next)[0].status, 'review-required')
+  delete next.tasks[1].delivery
   for (const status of ['failed', 'not-run']) {
     next.tasks[1].verification = [
       { check: '单测', status: 'passed', details: '通过' },

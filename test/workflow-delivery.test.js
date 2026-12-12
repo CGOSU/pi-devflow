@@ -297,6 +297,31 @@ test('flat cancelled work and unknown effects remain visible without replay', as
   assert.match(details, /副作用结果未知/)
 })
 
+test('只复用本次完整交付回执，末任务按实际调度顺序取，待办仍逐行补齐', async () => {
+  const f = fixture()
+  const task = f.state.workflowState.tasks[0]
+  task.delivery = { followUps: ['核对迁移窗口'], receipts: [{ summary: 'build 782', evidenceId: 'source' }] }
+  const report = formatWorkflowCompletionText(createWorkflowCompletionView(f.state.workflowState, task))
+  f.controller.prepare('complete', task.id)
+  for (const [id, text] of [['complete', report], ['complete', 'truncated'], ['other', report]]) {
+    const receipt = { ...result(id), toolName: 'task_workflow', content: [{ type: 'text', text }] }
+    const out = f.emit('context_with_system', { messages: [call(id), receipt] }).messages
+    const prompt = out.at(-1).content
+    if (id === 'complete' && text === report) {
+      assert.doesNotMatch(prompt, /build 782/)
+      assert.ok(out.includes(receipt))
+    }
+    else {
+      assert.ok(prompt.endsWith(report))
+      assert.match(prompt, /最终结果：Result 1/)
+    }
+  }
+  f.emit('message_end', final('任务已完成'))
+  await f.emit('agent_settled')
+  assert.match(f.sent[0][0].content, /待处理.*核对迁移窗口/)
+  assert.doesNotMatch(f.sent[0][0].content, /build 782/)
+})
+
 test('model basis preserves full immutable evidence while fallback uses its concise projection', async () => {
   const f = fixture()
   const view = createWorkflowCompletionView(f.state.workflowState)

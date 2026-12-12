@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { parseWorkflowVerification } from './workflow-verification.ts'
+import { normalizeDeliveryRecord, type WorkflowDeliveryRecord } from './workflow-delivery-record.ts'
 import { WORKFLOW_MAX_NUDGES } from './workflow-protocol.ts'
 import { cloneState } from './workflow-state.ts'
 import { getWorkflowExecutionBounds, getWorkflowTask, getNextWorkflowTask } from './workflow-queries.ts'
@@ -12,6 +13,7 @@ type CompleteTaskInput = {
   implementationRationale: unknown
   verification: unknown
   verificationEvidenceIds?: string[]
+  delivery?: WorkflowDeliveryRecord
 }
 type TaskReasonInput = { taskId: string, reason: unknown }
 
@@ -107,7 +109,7 @@ export function markWorkflowTaskStarted(state: WorkflowState, taskId: string, no
 
 export function completeWorkflowTask(
   state: WorkflowState,
-  { taskId, completionSummary, implementationRationale, verification, verificationEvidenceIds }: CompleteTaskInput,
+  { taskId, completionSummary, implementationRationale, verification, verificationEvidenceIds, delivery }: CompleteTaskInput,
   now = Date.now(),
 ): WorkflowState {
   if (!state || state.status !== 'running')
@@ -133,6 +135,11 @@ export function completeWorkflowTask(
   task.verification = checks
   if (verificationEvidenceIds !== undefined)
     task.verificationEvidenceIds = normalizeTextList(verificationEvidenceIds, '验证来源ID', { required: true })
+  const record = normalizeDeliveryRecord(delivery)
+  if (record?.receipts?.some(item => !task.verificationEvidenceIds?.includes(item.evidenceId)))
+    throw workflowError('WORKFLOW_DELIVERY_INVALID', '关键回执必须引用本任务已核对的来源')
+  if (record)
+    task.delivery = record
   task.completedAt = now
   result.currentTaskId = undefined
   delete result.handoff
@@ -240,6 +247,8 @@ export function retryWorkflowTask(
   delete task.completionSummary
   delete task.implementationRationale
   delete task.verification
+  delete task.verificationEvidenceIds
+  delete task.delivery
   delete task.startedAt
   delete task.executionStartedAt
   delete task.completedAt

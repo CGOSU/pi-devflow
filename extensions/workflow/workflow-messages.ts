@@ -2,7 +2,7 @@ import { notifyWorkflow } from './workflow-store.ts'
 import type { DispatchOutcome } from './dispatch-outcome.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
+import { dependencyRecord } from './workflow-task-record.ts'
 import { ARCHITECT_ALLOWED_ACTIONS_TEXT } from '../role/architect-boundary.ts'
 import { architectReadGuidance } from '../role/architect-permissions.ts'
 import {
@@ -40,13 +40,14 @@ function taskGuidance(role: string, pi: ExtensionAPI, state: RuntimeStateView) {
     role === 'docs-commit' ? '交接取证事实与风险，不改代码，不代替 architect 决策。仅在明确要求 Git 验收或统一收尾时执行 Git 收尾。' : '',
     '子任务不默认承担整项 Git 收尾。仅为核对改动归属、冲突、验收或提交检查 Git 状态，不为 complete 或报告重复跑全仓 git status/git diff。编辑、共享工作区变化或提交前按需刷新，勿沿用过期 diff。',
     '可逆细节自主处理并记录必要假设。关键疑问按运行时指引交 architect 判断。缺少必要权限、凭据或授权时直接 block 并说明。完成或 block 后才重新调度，不中断写操作，不重放未知副作用。',
-    'checkpoint 只保存进展。复用有效来源和当前 revision，缺来源时用一次 status(detail=full) 取 observations[].id 和 revision。验收通过后用 complete 提交 completionSummary、implementationRationale 和 verification。evidenceIds 可引用本任务成功工具结果，历史验证仅供参考。',
+    'checkpoint 只保存进展。复用有效来源和当前 revision，缺来源时用一次 status(detail=full) 取 observations[].id 和 revision。验收通过后用 complete 记录实际变化、关键取舍和 verification。关键回执（如提交号）用 receipts 摘要并引用可分享的本任务成功来源。未处理的非验证事项写 followUps，不重复验证项。不为凑来源重跑工具。',
     '受阻或用户要求暂停、准备交接时用 block，保留未知结果。工具与回合结束后由用户运行 /devflow fresh 核验交接条件。',
   ]
 }
 
 export type WorkflowMessageDependencies = {
   pi: ExtensionAPI
+  dependencyEvidenceIds?: (ctx: ExtensionContext, taskId: string) => string[]
   setInternalContinuationPending: (value: boolean) => void
   persistWorkflowState: (next: WorkflowState, ctx: ExtensionContext) => WorkflowState
 }
@@ -56,7 +57,7 @@ export function createWorkflowMessages(
   state: RuntimeStateView,
   deps: WorkflowMessageDependencies,
 ) {
-  function workflowTaskPrompt(taskId: string, note?: string) {
+  function workflowTaskPrompt(taskId: string, note?: string, ctx?: ExtensionContext) {
     const workflowState = state.workflowState
     if (!workflowState)
       throw new Error('当前没有活动工作流')
@@ -69,7 +70,10 @@ export function createWorkflowMessages(
     const dependencyIds = new Set(task.dependsOn)
     const completed = workflowState.tasks
       .filter(item => item.status === 'completed' && dependencyIds.has(item.id))
-      .map(item => `- ${item.id}: ${item.completionSummary ?? '已完成'}${item.implementationRationale ? `；取舍：${item.implementationRationale}` : ''}${(item.verification ?? []).length ? `；验证：${(item.verification ?? []).map(formatWorkflowVerification).join('；')}` : ''}${item.verificationEvidenceIds?.length ? `；历史验证来源ID（status可读，不证明当前版本）：${item.verificationEvidenceIds.join(', ')}` : ''}`)
+      .map((item) => {
+        const sources = item.verificationEvidenceIds ?? (ctx && deps.dependencyEvidenceIds?.(ctx, item.id))
+        return dependencyRecord(item, sources ?? [])
+      })
 
     return [
       '[PI-INIT 自动任务工作流]',
@@ -114,7 +118,7 @@ export function createWorkflowMessages(
     const firstDispatch = transition.state !== current
     let dispatchAttempted = false
     try {
-      const content = [handoffSnapshotPrompt(state, task.role), workflowTaskPrompt(taskId, note)].join('\n\n')
+      const content = [handoffSnapshotPrompt(state, task.role), workflowTaskPrompt(taskId, note, ctx)].join('\n\n')
       if (firstDispatch) {
         deps.persistWorkflowState(transition.state, ctx)
       }
@@ -183,7 +187,16 @@ export function createWorkflowMessages(
         status: task.status,
         dependsOn: task.dependsOn,
         completionSummary: task.completionSummary,
+        implementationRationale: task.implementationRationale,
         verification: task.verification,
+        ...(task.delivery
+          ? {
+              changes: task.delivery.changes?.map(item => item.path),
+              omittedChanges: task.delivery.omittedChanges,
+              receipts: task.delivery.receipts?.map(item => item.summary),
+              followUps: task.delivery.followUps,
+            }
+          : {}),
         outcomeUnknown: task.outcomeUnknown,
         blockReason: task.blockReason,
         ...(task.status === 'blocked' ? { role: task.role, files: task.files, acceptanceCriteria: task.acceptanceCriteria } : {}),

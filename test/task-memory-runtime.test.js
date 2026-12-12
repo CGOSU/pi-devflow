@@ -278,9 +278,11 @@ test('task_workflow checkpoint persists progress and status reads evidence witho
   assert.match(result.content[0].text, /任务仍在执行，未暂停/)
   assert.match(result.content[0].text, /用户明确要求交接.*block/)
   assert.deepEqual(f.state.workflowState, before.workflow, 'saving progress must not pause or otherwise change execution state')
+  await f.commit('unrequested observation')
   const status = await actions.runTaskWorkflowAction({ action: 'status', evidenceIds: [id] }, undefined, f.ctx)
   assert.match(status.content[0].text, /91 passed/)
   assert.match(status.content[0].text, /generate patch/)
+  assert.doesNotMatch(status.content[0].text, /unrequested observation/)
   assert.equal(f.state.workflowState.status, 'running')
   assert.equal(f.state.workflowState.tasks[0].status, 'in_progress')
 })
@@ -571,24 +573,37 @@ test('verification sources reject missing or failed receipts without claiming te
   const good = f.runtime.read(f.ctx).memory.observations[0].id
   await f.commit('failed test', true)
   const bad = f.runtime.read(f.ctx).memory.observations.at(-1).id
+  const unknown = (await f.commit('no confirmation', false, 'publish', { details: { outcomeUnknown: true } })).toolResultEntryIds[0]
   assert.deepEqual(f.runtime.verificationSources(f.ctx, [good, good]), [good])
-  for (const ids of [[bad], ['fake'], []]) assert.throws(() => f.runtime.verificationSources(f.ctx, ids), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID')
+  for (const ids of [[bad], [unknown], ['fake'], []]) assert.throws(() => f.runtime.verificationSources(f.ctx, ids), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID')
   assert.equal(f.state.workflowState.tasks[0].status, 'in_progress')
 })
 test('only declared successful direct-dependency sources can be reused as historical observations', async () => {
   const f = fixture()
   await f.commit()
   const id = f.runtime.read(f.ctx).memory.observations[0].id
+  const [failed] = (await f.commit('private failed check', false, 'verify', { details: { exitCode: 1 } })).toolResultEntryIds
+  assert.equal(f.runtime.read(f.ctx, [failed]).evidence[0].text, 'private failed check')
   const previous = f.state.workflowState.tasks[0]
   previous.status = 'completed'
-  previous.verificationEvidenceIds = [id]
+  // A persisted declaration from an earlier failure rule cannot override the actual result.
+  previous.verificationEvidenceIds = [id, failed]
   f.state.workflowState.planVersion = 1
   f.state.workflowState.currentTaskId = 'next'
   f.state.workflowState.tasks.push({ id: 'next', role: 'developer-test', status: 'in_progress', dependsOn: ['task'] })
   const current = { ...f.identity, taskId: 'next', planVersion: 1, handoffId: 'next-handoff', attemptId: 'next-attempt' }
   f.state.workflowState.handoff = { ...current, phase: 'executing' }
   f.branch.push({ type: 'custom_message', id: 'next-anchor', customType: 'pi-init-workflow-task', details: current, content: 'next' })
+  const withArchive = createTaskMemoryRuntime({ on() {} }, f.state, f.binding, undefined, () => assert.fail('a rejected local result must not resolve to an archived ID'))
+  const denied = withArchive.read(f.ctx, [id, failed])
+  assert.equal(denied.reason, 'TASK_MEMORY_SOURCE_MISSING')
+  assert.equal(denied.evidence, undefined)
+  assert.doesNotMatch(taskMemoryText(denied), /91 passed|private failed check/)
+  assert.equal(taskMemoryText(f.runtime.read(f.ctx)), '')
   const observed = f.runtime.read(f.ctx, [id])
+  assert.deepEqual(observed.memory.observations, [])
+  assert.match(taskMemoryText(observed), /91 passed/)
+  assert.doesNotMatch(taskMemoryText(observed), /private failed check/)
   assert.equal(observed.evidence[0].sourceTaskId, 'task')
   assert.equal(observed.evidence[0].historical, true)
   assert.match(observed.evidence[0].text, /91 passed/)

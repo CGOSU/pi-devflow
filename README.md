@@ -256,6 +256,10 @@ return source.split('\n').filter(line => line.includes('workflowReplanIdentity')
 
 checkpoint按需保存阶段进展，不是complete、block或交接的新增前置条件。缺少已知有效来源时，一次full status可从任务记忆正文取得`observations[].id`和`revision`；缺revision优先使用错误反馈已给出的值，版本陈旧则先核对已保存进展再决定提交。来源范围、失败观察及字段用法见公共[操作参考](skills/pi-init-role-routing/references/runtime-operations.md#检查点与历史来源)。
 
+任务完成时，pi-devflow 会从本次执行中可核对的 `edit`、`write` 回执提取最近 12 个不同项目文件的路径和来源编号，超出部分显示省略数。记录包含完整成功的 `codemode` 批次中的编辑，不推断 shell 修改、链接指向或最终 Git 差异。
+
+执行角色可用 `receipts` 留下关键回执和来源，用 `followUps` 记录仍需处理的非验证事项。待办随验证缺口逐条显示，回执和编辑索引在详情中查看。只有显式声明的成功来源可由后续直接依赖通过 `status(evidenceIds)` 查阅。自动收集的文件编号仅供追溯。历史结果不授予重新执行权限。
+
 ## 容量提醒与手动新会话
 
 工作流完成后，后续追问和重开会话会根据当前分支上的任务交接、完成快照及对应的 `complete` 回执核对范围。请求会省去该段内的任务派发提示和已成功的纯工具调用组，保留用户原话、助手文字、工作流操作及交付结果、失败或结果不明的调用组。多段工作流分别核对，中间的普通对话和完成后的新操作照常保留。无法核对时沿用原输入，原会话记录不变。

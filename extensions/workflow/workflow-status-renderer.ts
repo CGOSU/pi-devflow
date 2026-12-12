@@ -1,6 +1,7 @@
 import { Text, type SelectItem } from '@earendil-works/pi-tui'
 import type { ReportTheme } from '../report-theme.ts'
 import { attentionLines } from './workflow-attention.ts'
+import { deliveryDetails } from './workflow-task-record.ts'
 import { formatWorkflowPauseBlockLines, pauseActionLines, pauseSummaryLines } from './workflow-pause-renderer.ts'
 import type { WorkflowStatusActivity, WorkflowStatusView } from './workflow-status-view.ts'
 import { formatWorkflowDuration, formatWorkflowTimestamp } from './workflow-view-format.ts'
@@ -121,7 +122,8 @@ export function formatWorkflowStatusText(view: WorkflowStatusView) {
         ? formatWorkflowDuration(task.duration.milliseconds, TASK_DURATION_UNAVAILABLE)
         : TASK_DURATION_UNAVAILABLE}`
       : ''
-    return `- [${task.status}] ${task.id} · ${task.role} · ${task.task}${task.goalId ? ` · 归属：${task.goalId}` : ''}${task.priority !== undefined ? ` · 优先级：${task.priority}` : ''}${duration}${task.completionSummary ? ` · ${task.completionSummary}` : ''}`
+    const heading = `- [${task.status}] ${task.id} · ${task.role} · ${task.task}${task.goalId ? ` · 归属：${task.goalId}` : ''}${task.priority !== undefined ? ` · 优先级：${task.priority}` : ''}${duration}${task.completionSummary ? ` · ${task.completionSummary}` : ''}`
+    return [heading, ...task.dependencyDetails ?? [], ...deliveryDetails(task.delivery, { includeFollowUps: false })].join('\n  ')
   }))
   return lines.join('\n')
 }

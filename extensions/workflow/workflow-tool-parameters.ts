@@ -2,6 +2,7 @@ import { StringEnum } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import { ROLE_ID_PATTERN } from '../../src/roles.ts'
 import { TASK_MEMORY_LIMITS } from '../../src/task-memory-protocol.ts'
+import { DELIVERY_LIMITS } from '../../src/workflow-delivery-record.ts'
 import { WORKFLOW_RECOMMENDED_TASKS, WORKFLOW_VERIFICATION_STATUSES } from '../../src/workflow-protocol.ts'
 
 const workflowTaskRoleSchema = Type.String({
@@ -53,8 +54,13 @@ export const taskWorkflowParameters = Type.Object({
   attemptId: Type.Optional(Type.String()),
   handoffId: Type.Optional(Type.String()),
   confirmUnknownOutcome: Type.Optional(Type.Boolean({ description: '模型布尔值不构成未知结果重放授权，必须由用户命令或面板确认' })),
-  completionSummary: Type.Optional(Type.String()),
-  implementationRationale: Type.Optional(Type.String()),
+  completionSummary: Type.Optional(Type.String({ description: 'complete 记录实际交付、关键位置和行为变化，包含不能从编辑记录恢复的结果' })),
+  implementationRationale: Type.Optional(Type.String({ description: '关键决定、原因和适用条件' })),
+  receipts: Type.Optional(Type.Array(Type.Object({
+    summary: Type.String({ minLength: 1, maxLength: DELIVERY_LIMITS.text }),
+    evidenceId: Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.evidenceIdLength }),
+  }, { additionalProperties: false }), { maxItems: DELIVERY_LIMITS.receipts, description: 'complete 可选，关键回执写脱敏单行摘要及本任务成功来源 observations[].id。与 evidenceIds 合计最多 8 个不同来源。仅选允许后续直接依赖查原文的来源，不贴日志、密钥或签名链接。' })),
+  followUps: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: DELIVERY_LIMITS.text }), { maxItems: DELIVERY_LIMITS.followUps, description: 'complete 时仍需处理或用户确认的非验证事项，每项一行。失败及未执行检查写 verification，未满足当前必要验收时用 block。' })),
   verification: Type.Optional(Type.Array(Type.Object({
     check: Type.String({ minLength: 1, description: '可识别的实际检查项或完整验证命令' }),
     status: StringEnum(WORKFLOW_VERIFICATION_STATUSES),

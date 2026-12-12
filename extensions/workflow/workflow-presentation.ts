@@ -1,5 +1,6 @@
 import { isObject as isRecord } from '../../src/value-guards.ts'
 import { hydrateWorkflowState } from '../../src/workflow-hydration.ts'
+import { normalizeDeliveryRecord } from '../../src/workflow-delivery-record.ts'
 import { priorTaskAttention } from './workflow-attention.ts'
 import type { WorkflowCompletionView, WorkflowTaskCompletionView } from './workflow-completion-view.ts'
 import type { WorkflowStatusView } from './workflow-status-view.ts'
@@ -41,6 +42,17 @@ function isOptionalAttention(value: unknown) {
     isRecord(item) && typeof item.kind === 'string' && typeof item.text === 'string'))
 }
 
+function isOptionalDelivery(value: unknown) {
+  if (value === undefined)
+    return true
+  try {
+    return !!normalizeDeliveryRecord(value)
+  }
+  catch {
+    return false
+  }
+}
+
 function isOptionalIdentifier(value: unknown) {
   return value === undefined || (typeof value === 'string'
     && value.trim().length > 0
@@ -67,6 +79,7 @@ function isCompletionTaskView(value: unknown): value is NonNullable<WorkflowComp
     && isOptionalString(value.completionSummary)
     && isOptionalString(value.implementationRationale)
     && isOptionalAttention(value.attention)
+    && isOptionalDelivery(value.delivery)
     && Array.isArray(value.verificationFailures)
     && value.verificationFailures.every(failure => typeof failure === 'string')
 }
@@ -117,6 +130,8 @@ function isWorkflowStatusView(value: unknown): value is WorkflowStatusView {
       && (elapsed.kind === 'unavailable'
         || (elapsed.kind === 'available' && typeof elapsed.milliseconds === 'number' && Number.isFinite(elapsed.milliseconds)))
       && Array.isArray(value.tasks)
+      && value.tasks.every(item => isRecord(item) && isOptionalDelivery(item.delivery)
+        && (item.dependencyDetails === undefined || (Array.isArray(item.dependencyDetails) && item.dependencyDetails.every(line => typeof line === 'string'))))
       && isRecord(value.pause)
       && isOptionalAttention(value.pause.attention)
       && isOptionalString(value.pause.planSummary)

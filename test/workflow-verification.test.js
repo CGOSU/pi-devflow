@@ -51,6 +51,45 @@ test('verification is normalized, persisted and deeply isolated from caller and 
   assert.equal(state.tasks[0].verification[0].details, 'no errors')
 })
 
+test('交付记录在恢复、重规划时独立保留，拒绝未核验回执和超限数据', () => {
+  const state = running()
+  const input = {
+    taskId: 'check',
+    completionSummary: 'delivered',
+    implementationRationale: 'reason',
+    verification: [record('passed')],
+    delivery: {
+      changes: [{ path: 'src/main.ts', sourceId: 'write-id' }],
+      receipts: [{ summary: 'build 782', evidenceId: 'verified-id' }],
+      followUps: ['核对版本', '核对版本'],
+    },
+  }
+  assert.throws(() => completeWorkflowTask(state, input, 30), { code: 'WORKFLOW_DELIVERY_INVALID' })
+  const result = completeWorkflowTask(state, { ...input, verificationEvidenceIds: ['verified-id'] }, 30)
+  input.delivery.receipts[0].summary = 'changed by caller'
+  const task = result.tasks[0]
+  assert.deepEqual(task.delivery.followUps, ['核对版本'])
+  assert.equal(task.delivery.receipts[0].summary, 'build 782')
+  const restored = hydrateWorkflowState(result)
+  assert.equal(restored.ok, true)
+  assert.deepEqual(restored.value.tasks[0].delivery, task.delivery)
+  restored.value.tasks[0].delivery.changes[0].path = 'changed.ts'
+  const replanned = requestWorkflowReplan(result, { revisionId: 'review', direction: 'review' }, 40)
+  replanned.tasks[0].delivery.receipts[0].summary = 'changed by replan'
+  assert.equal(task.delivery.receipts[0].summary, 'build 782')
+  assert.equal(task.delivery.changes[0].path, 'src/main.ts')
+  for (const delivery of [
+    { changes: [{ path: '../outside', sourceId: 'id' }] },
+    { followUps: Array.from({ length: 9 }, (_, i) => String(i)) },
+    { followUps: ['a'.repeat(257)] },
+    { receipts: [{ summary: 'unbound' }] },
+  ]) {
+    const invalid = structuredClone(result)
+    invalid.tasks[0].delivery = delivery
+    assert.equal(hydrateWorkflowState(invalid).code, 'WORKFLOW_DELIVERY_INVALID')
+  }
+})
+
 test('statuses alone determine failure, pending and success even when descriptions say the opposite', () => {
   const verification = [record('passed', 'expected failure error case'), record('failed', 'no errors, 0 failures'), record('not-run', 'manual system acceptance deferred')]
   const params = validateToolArguments({ name: 'task_workflow', parameters: taskWorkflowParameters }, { name: 'task_workflow', arguments: { action: 'complete', verification } })

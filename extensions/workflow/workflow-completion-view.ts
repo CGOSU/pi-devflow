@@ -22,6 +22,7 @@ export type WorkflowCompletionTaskView = {
   outcomeUnknown?: boolean
   verification: string[]
   verificationEvidenceIds?: string[]
+  delivery?: WorkflowTask['delivery']
   verificationFailures: string[]
   verificationPending: string[]
   verificationUnclassified: string[]
@@ -58,6 +59,7 @@ function completionTaskView(task: WorkflowTask): WorkflowCompletionTaskView {
     outcomeUnknown: task.outcomeUnknown,
     verification: (task.verification ?? []).map(formatWorkflowVerification),
     ...(task.verificationEvidenceIds ? { verificationEvidenceIds: [...task.verificationEvidenceIds] } : {}),
+    ...(task.delivery ? { delivery: structuredClone(task.delivery) } : {}),
     verificationFailures: (task.verification ?? []).filter(item => typeof item !== 'string' && item.status === 'failed').map(formatWorkflowVerification),
     verificationPending: (task.verification ?? []).filter(item => typeof item !== 'string' && item.status === 'not-run').map(formatWorkflowVerification),
     verificationUnclassified: (task.verification ?? []).filter(item => typeof item === 'string').map(formatWorkflowVerification),

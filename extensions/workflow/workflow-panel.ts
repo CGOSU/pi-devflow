@@ -3,6 +3,7 @@ import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
 import { Box, Key, matchesKey, SelectList, Text, truncateToWidth, type SelectItem } from '@earendil-works/pi-tui'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { attentionColor, taskAttention } from './workflow-attention.ts'
+import { deliveryDetails } from './workflow-task-record.ts'
 import { pauseActionLine } from './workflow-pause-renderer.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import { hasStoppedTerminalWorkflow } from './workflow-action-policy.ts'
@@ -150,6 +151,7 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
           ...task.acceptanceCriteria.map(item => '- ' + item),
           task.completionSummary ? '完成结果：' + task.completionSummary : '',
           task.implementationRationale ? '实现原因：' + task.implementationRationale : '',
+          ...deliveryDetails(task.delivery, { includeFollowUps: false }),
           '实际验证：',
           ...(task.verification?.length ? task.verification.map(formatWorkflowVerification) : ['尚未记录实际验证']),
         ].filter(Boolean).join('\n')

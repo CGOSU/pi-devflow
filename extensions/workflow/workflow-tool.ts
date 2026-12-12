@@ -70,8 +70,11 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
     executionMode: 'sequential',
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       function finish(result: Awaited<ReturnType<typeof workflowActions.runTaskWorkflowAction>>) {
-        if (params.action === 'complete' && !result.terminate)
-          prepareDelivery(_toolCallId)
+        if (params.action === 'complete' && !result.terminate) {
+          const presentation = workflowPresentationFromDetails(result.details)
+          const final = presentation.ok && presentation.value.kind === 'workflow-completion' ? presentation.value.view.finalTask : undefined
+          prepareDelivery(_toolCallId, final?.id)
+        }
         if (params.action !== 'status' || signal?.aborted)
           return result
         const polling = observeStatusPolling(_toolCallId, ctx, params)

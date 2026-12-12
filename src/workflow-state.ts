@@ -28,6 +28,7 @@ export function cloneTask(task: WorkflowTask): WorkflowTask {
     dependsOn: [...task.dependsOn],
     ...(task.verification ? { verification: task.verification.map(check => typeof check === 'string' ? check : { ...check }) } : {}),
     ...(task.verificationEvidenceIds ? { verificationEvidenceIds: [...task.verificationEvidenceIds] } : {}),
+    ...(task.delivery ? { delivery: structuredClone(task.delivery) } : {}),
     ...(task.delegation ? { delegation: { ...task.delegation } } : {}),
   }
 }

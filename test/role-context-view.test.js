@@ -5,6 +5,8 @@ import { createRoleRecovery } from '../extensions/role/role-recovery.ts'
 import { createRoleContextPipeline } from '../extensions/role/role-context-pipeline.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createWorkflowMessages } from '../extensions/workflow/workflow-messages.ts'
+import { createWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
+import { formatWorkflowStatusText } from '../extensions/workflow/workflow-status-renderer.ts'
 import {
   completeWorkflowTask,
   createWorkflowState,
@@ -397,6 +399,15 @@ test('ordinary conversations and role-recovery requests keep their existing full
 
 test('task handoff packages retain only direct dependency results', () => {
   const { state } = makeWorkflowContextFixture()
+  const dependency = state.workflowState.tasks.find(item => item.id === 'dependency')
+  dependency.delivery = {
+    changes: [{ path: 'src/contract.ts', sourceId: 'not-shared' }],
+    receipts: [{ summary: 'build 782', evidenceId: 'check-782' }],
+    followUps: ['核对结算周期'],
+  }
+  dependency.verificationEvidenceIds = ['check-782']
+  dependency.verification = [{ check: 'tests', status: 'passed', details: 'long output '.repeat(3000) + 'final marker' }, { check: 'staging', status: 'not-run', details: '未获授权' }]
+  state.workflowState.tasks.find(item => item.id === 'unrelated-a').delivery = { followUps: ['unrelated note'] }
   const messages = createWorkflowMessages(state, {
     pi: { sendMessage() {} },
     setInternalContinuationPending() {},
@@ -407,6 +418,15 @@ test('task handoff packages retain only direct dependency results', () => {
   const prompt = messages.workflowTaskPrompt('current')
   assert.match(prompt, /Apply the confirmed input contract/)
   assert.match(prompt, /dependency completed result/)
+  assert.match(prompt, /src\/contract.ts/)
+  assert.match(prompt, /build 782.*check-782/)
+  assert.match(prompt, /未执行.*staging.*未获授权/)
+  assert.match(prompt, /待处理.*核对结算周期/)
+  assert.doesNotMatch(prompt, /not-shared|unrelated note/)
+  assert.ok(prompt.length < 4000)
+  assert.doesNotMatch(prompt, /final marker/)
+  const full = formatWorkflowStatusText(createWorkflowStatusView(state.workflowState, { workflowDispatchInFlight: false }))
+  assert.match(full, /final marker/)
   assert.doesNotMatch(prompt, /Unrelated completed work A/)
   assert.doesNotMatch(prompt, /Unrelated completed work B/)
 

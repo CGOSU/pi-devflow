@@ -8,6 +8,7 @@ import type {
 } from './workflow-completion-view.ts'
 import { formatWorkflowDuration, formatWorkflowTimestamp } from './workflow-view-format.ts'
 import { attentionLines, brief, completionAttention, numberedAttention, type Attention } from './workflow-attention.ts'
+import { deliveryDetails } from './workflow-task-record.ts'
 
 const TASK_DURATION_UNAVAILABLE = '不可用（历史任务未记录有效的开始时间）'
 
@@ -32,6 +33,7 @@ function taskReportLines(task: WorkflowCompletionTaskView) {
     `内容：${task.task}`,
     `摘要：${task.completionSummary ?? '无'}`,
     `实现原因：${task.implementationRationale ?? '无'}`,
+    ...deliveryDetails(task.delivery),
     `状态：${task.status}${task.blockReason ? `；阻塞：${task.blockReason}` : ''}`,
     ...(task.outcomeUnknown ? ['副作用结果未知，禁止重放'] : []),
     ...(task.verification.length ? task.verification.map(item => `验证记录：${item}`) : ['验证：未记录，不代表验证通过']),
@@ -63,6 +65,7 @@ export function formatWorkflowTaskCompletionText(view: WorkflowTaskCompletionVie
     '2. 完成情况',
     `   - 摘要：${view.task.completionSummary ?? '无'}`,
     `   - 实现原因：${view.task.implementationRationale ?? '无'}`,
+    ...deliveryDetails(view.task.delivery).map(line => '   - ' + line),
     '',
     '3. 执行结果',
     `   - 耗时：${durationText(view.duration, TASK_DURATION_UNAVAILABLE)}`,
@@ -85,6 +88,7 @@ export function workflowAttention(view: WorkflowCompletionView) {
 function attentionHeading(items: Attention[]) {
   const count = (kind: Attention['kind']) => items.filter(item => item.kind === kind).length
   const counts = [
+    ['项待处理', count('follow-up')],
     ['项验证失败', count('failed')],
     ['项验证未执行', count('pending')],
     ['项历史验证未判定', count('historical')],

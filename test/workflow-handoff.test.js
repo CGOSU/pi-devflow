@@ -122,6 +122,44 @@ test('queued handoff 可在匹配的结果调用中补记开始，重复或缺�
   })
 })
 
+test('完成时保留编辑索引、显式回执和待处理项，仅声明的成功来源可供查证', async () => {
+  await withTempDirectory(async (directory) => {
+    const harness = await taskHarness(directory)
+    const tool = harness.tools.find(tool => tool.name === 'task_workflow')
+    const params = completeParams(workflowMessageIdentity(harness))
+    for (const [id, name, args] of [['change', 'edit', { path: 'src/first.js' }], ['publish', 'bash', { command: 'verify' }]]) {
+      harness.branch.push({ type: 'message', id: id + '-call', message: {
+        role: 'assistant',
+        stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id, name, arguments: args }],
+      } }, { type: 'message', id: id + '-source', message: {
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: name,
+        isError: false,
+        content: [{ type: 'text', text: 'build 782, private output' }],
+      } })
+    }
+    await assert.rejects(tool.execute('invalid', { ...params, receipts: [{ summary: 'build 782', evidenceId: 'foreign' }] }, undefined, undefined, harness.context), { code: 'TASK_MEMORY_VERIFICATION_INVALID' })
+    assert.equal(latestWorkflowEntry(harness).data.tasks[0].status, 'in_progress')
+    const result = await tool.execute('complete', {
+      ...params,
+      receipts: [{ summary: 'build 782', evidenceId: 'publish-source' }],
+      followUps: ['请确认上线时间'],
+    }, undefined, undefined, harness.context)
+    const task = latestWorkflowEntry(harness).data.tasks[0]
+    assert.deepEqual(task.delivery.changes, [{ path: 'src/first.js', sourceId: 'change-source' }])
+    assert.deepEqual(task.verificationEvidenceIds, ['publish-source'])
+    assert.match(result.content[0].text, /build 782.*publish-source/)
+    assert.doesNotMatch(result.content[0].text, /private output/)
+    const render = expanded => tool.renderResult(result, { expanded }, harness.context.ui.theme, { isError: false }).render(120).join('\n')
+    assert.match(render(false), /待处理.*请确认上线时间/)
+    assert.doesNotMatch(render(false), /build 782|change-source|publish-source/)
+    assert.match(render(true), /src\/first.js.*change-source/)
+    assert.match(render(true), /build 782.*publish-source/)
+  })
+})
+
 test('中间任务使用显式任务完成展示类别并保留模型报告内容', async () => {
   await withTempDirectory(async (directory) => {
     const state = createWorkflowState({

@@ -18,6 +18,7 @@ import type {
   WorkflowTaskStatus,
 } from '../../src/workflow-types.ts'
 import type { WorkflowProgressObservation } from '../../src/workflow-progress.ts'
+import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { createWorkflowPauseView, type WorkflowPauseView } from './workflow-pause-view.ts'
 import { workflowGoalProgress } from '../../src/workflow-goals.ts'
@@ -45,6 +46,8 @@ export type WorkflowStatusTaskView = {
   goalId?: string
   priority?: number
   completionSummary?: string
+  delivery?: WorkflowTask['delivery']
+  dependencyDetails?: string[]
   duration: { kind: 'available', milliseconds: number } | { kind: 'unavailable' }
 }
 export type WorkflowStatusView
@@ -228,6 +231,13 @@ export function createWorkflowStatusView(
         task: task.task,
         status: task.status,
         ...(task.completionSummary ? { completionSummary: task.completionSummary } : {}),
+        ...(task.delivery ? { delivery: structuredClone(task.delivery) } : {}),
+        ...(task.status === 'completed' && active?.task.dependsOn.includes(task.id)
+          ? { dependencyDetails: [
+              ...(task.implementationRationale ? ['取舍：' + task.implementationRationale] : []),
+              ...(task.verification ?? []).map(formatWorkflowVerification),
+            ] }
+          : {}),
         duration: duration === undefined
           ? { kind: 'unavailable' }
           : { kind: 'available', milliseconds: duration },

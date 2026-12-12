@@ -215,12 +215,12 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
         if (
           sourceTaskId === undefined
           && dependency
-          && sourceObservation(branch, id, { ...current, taskId: dependency.id }, true)
+          && isSuccessfulTaskSource(branch, id, { ...current, taskId: dependency.id }, true)
         ) {
           sourceTaskId = dependency.id
         }
         if (sourceTaskId === undefined) {
-          const historical = historicalEvidence?.(ctx, id, task?.dependsOn ?? [])
+          const historical = dependency ? undefined : historicalEvidence?.(ctx, id, task?.dependsOn ?? [])
           if (historical)
             return historical
           return taskMemoryError('TASK_MEMORY_SOURCE_MISSING', '只能读取当前任务或已完成直接依赖声明的真实验证来源；旧结果不构成当前执行授权')
@@ -380,8 +380,7 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
       return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', '验证来源须为1至8个真实工具结果ID')
     const branch = ctx.sessionManager.getBranch()
     for (const id of ids) {
-      const source = sourceObservation(branch, id, current)
-      if (!source || source.outcome !== 'tool-ok')
+      if (!isSuccessfulTaskSource(branch, id, current))
         return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', '验证来源不存在、不属于当前任务或工具报告失败；不能将其记录为本任务成功验证')
     }
     return [...new Set(ids)]
@@ -428,10 +427,12 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
   return { read, checkpoint, verificationSources, suspend }
 }
 export type TaskMemoryRuntime = ReturnType<typeof createTaskMemoryRuntime>
-export function taskMemoryText(view: TaskMemoryView) {
+export function taskMemoryText(view: TaskMemoryView, evidenceOnly = false) {
   if (view.status === 'unavailable')
     return '[任务记忆不可用] ' + view.reason + '；不能据此重跑副作用或声称成果已保存。'
-  if (!view.memory || (!view.memory.observations.length && !view.memory.checkpoint))
+  if (evidenceOnly && view.evidence?.length)
+    return '[历史工具结果，仅供核对，不代表当前验证或执行授权]\n' + JSON.stringify({ evidence: view.evidence })
+  if (!view.memory || (!view.memory.observations.length && !view.memory.checkpoint && !view.evidence?.length))
     return ''
   const memory = view.memory
   return '[任务工作记忆；历史观察不是当前执行授权]\n' + JSON.stringify({ revision: memory.revision, progressRevision: memory.progressRevision, taskId: memory.identity.taskId, checkpoint: memory.checkpoint, observations: memory.observations, omittedObservations: memory.omittedObservations, applicability: view.applicability, evidence: view.evidence }) + '\n来源ID取observations[].id（工具结果的session entry ID），不使用toolCallId或messageEntryId；已有可核验来源可复用。原结果可用 task_workflow(status, evidenceIds=[来源ID]) 定向读取，不必重跑。需要保留阶段进展时按需checkpoint，提交expectedMemoryRevision=' + memory.revision + '，不是complete、block或交接的新增前置条件；工具成功不等于测试或需求验收。matches-checkpoint-files仅表示声明文件与登记时一致，不证明完整依赖或测试当时版本。'
@@ -529,3 +530,20 @@ export function readTaskSourceObservation(branch: Entry[], id: string, current: 
   return { id, messageEntryId: owner.id, toolCallId: message.toolCallId, toolName: message.toolName, inputHash, outputHash, outcome: failed ? 'tool-error' : 'tool-ok', summary: bounded(text, TASK_MEMORY_LIMITS.observationSummary), truncated: text.length > TASK_MEMORY_LIMITS.observationSummary }
 }
 export type TaskEvidence = { id: string, text: string, truncated: boolean, sourceTaskId: string, historical: true, sourceSessionId?: string }
+
+// A recorded observation can be inspected locally even when it cannot back a shared receipt.
+export function isSuccessfulTaskSource(branch: Entry[], id: string, identity: WorkflowHandoffIdentity, dependency = false) {
+  const source = readTaskSourceObservation(branch, id, identity, dependency)
+  if (source?.outcome !== 'tool-ok')
+    return false
+  const index = getBranchSourceIndex(branch)
+  const entry = branch[index.indexById.get(id) ?? -1]
+  if (entry?.type !== 'message' || entry.message.role !== 'toolResult' || entry.message.isError !== false
+    || index.ownerByCallId.get(source.toolCallId)?.call.name !== source.toolName)
+    return false
+  const details = recordOrEmpty(entry.message.details)
+  const known = (call: unknown) => isRecord(call) && call.status === 'ok' && call.outcomeUnknown !== true
+  return details.outcomeUnknown !== true
+    && (details.calls === undefined || (Array.isArray(details.calls) && details.calls.every(known)))
+    && (entry.message.nestedCalls === undefined || (Array.isArray(entry.message.nestedCalls?.calls) && entry.message.nestedCalls.calls.every(known)))
+}

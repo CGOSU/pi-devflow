@@ -39,7 +39,15 @@ async function fixture(cwd, { tokens = 90000, evidence = false, threeTasks = fal
     h.branch.splice(0, h.branch.length, ...manager.getBranch())
   }
   h.evidenceIds = evidenceIds
-  await h.tools.find(t => t.name === 'task_workflow').execute('complete-first', { action: 'complete', ...workflowMessageIdentity(h), completionSummary: '第一项完成', implementationRationale: '复用既有模块', verification: [{ check: 'fixture check', status: 'passed', details: '定向测试通过' }], evidenceIds }, undefined, undefined, h.context)
+  await h.tools.find(t => t.name === 'task_workflow').execute('complete-first', {
+    action: 'complete',
+    ...workflowMessageIdentity(h),
+    completionSummary: '第一项完成',
+    implementationRationale: '复用既有模块',
+    verification: [{ check: 'fixture check', status: 'passed', details: '定向测试通过' }],
+    evidenceIds,
+    ...(evidenceIds ? { receipts: [{ summary: '接口版本 v3', evidenceId: evidenceIds[0] }], followUps: ['核对上线窗口'] } : {}),
+  }, undefined, undefined, h.context)
   await emitExtensionEvent(h, 'agent_end')
   // Expose the actual completed-task boundary before the next scheduler tick.
   // Manual fresh tests act here; capacity must no longer pause the scheduler.
@@ -236,14 +244,41 @@ test('confirmed fresh session imports only remaining execution, preserves histor
     assert.equal(latest(target).tasks[0].verificationEvidenceIds, undefined)
     assert.equal(latest(target).currentTaskId, 'second', JSON.stringify(target.notifications))
     assert.equal(target.sentMessages.filter(e => e.message.customType === 'pi-init-workflow-task').length, 1)
+    const prompt = target.sentMessages.find(e => e.message.customType === 'pi-init-workflow-task').message.content
+    assert.ok(prompt.includes(h.evidenceIds[0]), 'the new task needs the declared ID to request its evidence')
+    assert.match(prompt, /关键回执.*接口版本 v3/)
+    assert.match(prompt, /待处理.*核对上线窗口/)
+    assert.ok(!prompt.includes(h.manager.getSessionFile()))
+    assert.doesNotMatch(prompt, /declared verification source/)
     assert.equal(latest(h).pauseReason, 'session-transfer-pending')
     const status = await target.tools.find(t => t.name === 'task_workflow').execute('history', { action: 'status', evidenceIds: h.evidenceIds }, undefined, undefined, target.context)
     const evidence = status.details.taskMemory.evidence[0]
     assert.equal(evidence.historical, true)
     assert.equal(evidence.sourceSessionId, h.manager.getSessionId())
     assert.match(evidence.text, /declared verification source/)
+    assert.deepEqual(status.details.taskMemory.memory.observations, [])
+    assert.match(status.content[0].text, /declared verification source/)
+    assert.match(status.content[0].text, /"historical":true/)
     const tools = target.tools.find(t => t.name === 'task_workflow')
     await assert.rejects(tools.execute('forged-verification', { action: 'complete', ...workflowMessageIdentity(target), completionSummary: '不能冒充本次验证', implementationRationale: '历史来源只读', verification: [{ check: 'fixture check', status: 'passed', details: '历史' }], evidenceIds: h.evidenceIds }, undefined, undefined, target.context))
+    await emitExtensionEvent(target, 'session_shutdown')
+  })
+})
+
+test('fresh keeps unrelated completed tasks out of the evidence list and lookup', async () => {
+  await withTempDirectory(async (cwd) => {
+    const h = await fixture(cwd, { evidence: true })
+    latest(h).tasks[1].dependsOn = []
+    h.manager.appendCustomEntry('pi-init-workflow', latest(h))
+    h.context.newSession = options => replaceSession(h, options)
+    await h.commands.get('devflow').handler('fresh', h.context)
+    const target = h.target
+    const prompt = target.sentMessages.find(e => e.message.customType === 'pi-init-workflow-task').message.content
+    assert.ok(!prompt.includes(h.evidenceIds[0]))
+    assert.doesNotMatch(prompt, /接口版本 v3|核对上线窗口/)
+    const status = await target.tools.find(t => t.name === 'task_workflow').execute('unrelated', { action: 'status', evidenceIds: h.evidenceIds }, undefined, undefined, target.context)
+    assert.equal(status.details.taskMemory.reason, 'TASK_MEMORY_SOURCE_MISSING')
+    assert.doesNotMatch(status.content[0].text, /declared verification source/)
     await emitExtensionEvent(target, 'session_shutdown')
   })
 })
@@ -261,6 +296,7 @@ test('cross-session historical evidence keeps the end of long tool output', asyn
     assert.ok(evidence.text.length <= 4096)
     assert.match(evidence.text, /^head /)
     assert.match(evidence.text, /TAIL-FAILURE-LINE$/)
+    assert.match(status.content[0].text, /head .*TAIL-FAILURE-LINE/)
     await emitExtensionEvent(target, 'session_shutdown')
   })
 })
@@ -916,6 +952,7 @@ test('successive handoffs keep the original declared evidence read-only without 
     await middle.commands.get('devflow').handler('workflow fresh', middle.context)
     const target = middle.target
     assert.equal(latest(target).currentTaskId, 'third')
+    assert.ok(target.sentMessages.find(e => e.message.customType === 'pi-init-workflow-task').message.content.includes(original.evidenceIds[0]))
     const status = await target.tools.find(t => t.name === 'task_workflow').execute('history', { action: 'status', evidenceIds: original.evidenceIds }, undefined, undefined, target.context)
     assert.equal(status.details.taskMemory.evidence[0].sourceSessionId, original.manager.getSessionId())
     assert.equal(status.details.taskMemory.evidence[0].historical, true)

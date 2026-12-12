@@ -3,7 +3,7 @@ import type { ReportTheme } from '../report-theme.ts'
 import type { WorkflowCompletionTaskView } from './workflow-completion-view.ts'
 
 export type Attention = {
-  kind: 'failed' | 'pending' | 'unknown' | 'missing' | 'historical' | 'blocked' | 'imported'
+  kind: 'failed' | 'pending' | 'unknown' | 'missing' | 'historical' | 'blocked' | 'imported' | 'follow-up'
   text: string
 }
 
@@ -12,7 +12,7 @@ export function brief(text: string, limit = 72) {
   return characters.length > limit ? characters.slice(0, limit).join('') + '…' : characters.join('')
 }
 
-export function taskAttention(task: Pick<WorkflowTask, 'outcomeUnknown' | 'blockReason' | 'task' | 'verification' | 'status'>): Attention[] {
+export function taskAttention(task: Pick<WorkflowTask, 'outcomeUnknown' | 'blockReason' | 'task' | 'verification' | 'status' | 'delivery'>): Attention[] {
   const items: Attention[] = []
   if (task.outcomeUnknown)
     items.push({ kind: 'unknown', text: `[结果未知] ${brief(task.task)}，请核对副作用，禁止重放` })
@@ -20,6 +20,8 @@ export function taskAttention(task: Pick<WorkflowTask, 'outcomeUnknown' | 'block
     items.push({ kind: 'blocked', text: '[阻塞] ' + brief(task.blockReason) })
   if (task.status !== 'completed')
     return items
+  for (const text of task.delivery?.followUps ?? [])
+    items.push({ kind: 'follow-up', text: '[待处理] ' + text })
   if (!task.verification?.length)
     items.push({ kind: 'missing', text: '[未记录验证] ' + brief(task.task) })
   else if (task.verification.every(check => typeof check !== 'string' && check.sourceSessionId && check.status === 'passed'))
