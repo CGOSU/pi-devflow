@@ -232,7 +232,7 @@ test('Pi 自动压缩仍要求职责恢复，普通角色切换不自动确认�
 test('扩展注册工作流工具、命令和生命周期处理器', async () => {
   const harness = createExtensionHarness()
   const toolNames = harness.tools.map(tool => tool.name).sort()
-  assert.deepEqual(toolNames, ['init_project', 'session_handoff', 'switch_role', 'task_workflow'])
+  assert.deepEqual(toolNames, ['architect_codemode', 'init_project', 'session_handoff', 'switch_role', 'task_workflow'])
   const command = harness.commands.get('devflow')
   assert.equal(harness.commands.has('pi-init'), false)
   assert.ok(command.getArgumentCompletions('in').some(item => item.value === 'init'))

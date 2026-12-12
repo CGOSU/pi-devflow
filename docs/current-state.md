@@ -58,7 +58,7 @@
 
 ## 职责连续性
 
-- 活动工作流显式角色和用户指定职责优先；同一实现交付由 `developer-test` 连续完成必要调查、实现、测试、直接说明和已授权的整项 Git 收尾，独立文档/版本或明确分配的统一收尾由 `docs-commit` 负责。`architect` 可按当前决策需要使用本地只读白名单（单一定义于 `src/tool-classification.ts`，运行时提示按 `pi.getAllTools()` 仅列出当前已注册工具），但不能 shell/codemode/MCP、写入或执行，也不得担任工作流执行角色。`edit-guard` 通过 `tool_call`/`tool_result` 钩子守护顶层与嵌套 `edit` 调用并放行扩展附加字段，不再注册竞争的 `edit` 工具定义；`pi-usage` 仅扫描两层会话目录中的直属 `.jsonl`，不再硬编码插件归档目录名。恢复、停止和未知结果保护继续生效；无工作流仅为提示指导，不新增硬绑定状态机。详见[连续任务与轻量角色交接](role-continuity.md#角色选择与连续性)与[分层解耦决策](decisions.md#2026-11-29扩展职责分层解耦钩子化-edit-门禁两层会话扫描与只读白名单收拢)。
+- 活动工作流显式角色和用户指定职责优先；同一实现交付由 `developer-test` 连续完成必要调查、实现、测试、直接说明和已授权的整项 Git 收尾，独立文档/版本或明确分配的统一收尾由 `docs-commit` 负责。`architect` 可按当前决策需要使用获准的[本地只读查询](role-continuity.md#本地只读查询)和 `architect_codemode` 批量筛选。权限由 `extensions/role/architect-permissions.ts` 核对来源，不开放原生 codemode、shell、MCP、写入或执行任务。`edit-guard` 通过 `tool_call`/`tool_result` 钩子守护顶层与嵌套 `edit` 调用并放行扩展附加字段，不再注册竞争的 `edit` 工具定义；`pi-usage` 仅扫描两层会话目录中的直属 `.jsonl`，不再硬编码插件归档目录名。恢复、停止和未知结果保护继续生效；无工作流仅为提示指导，不新增硬绑定状态机。详见[连续任务与轻量角色交接](role-continuity.md#角色选择与连续性)与[分层解耦决策](decisions.md#2026-11-29扩展职责分层解耦钩子化-edit-门禁两层会话扫描与只读白名单收拢)。
 
 ## 功能收敛
 

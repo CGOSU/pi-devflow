@@ -3,7 +3,8 @@ import type { DispatchOutcome } from './dispatch-outcome.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
-import { ARCHITECT_ALLOWED_ACTIONS_TEXT, ARCHITECT_CORE_READ_ONLY_TOOLS_TEXT, registeredArchitectReadOnlyToolsText } from '../role/architect-boundary.ts'
+import { ARCHITECT_ALLOWED_ACTIONS_TEXT } from '../role/architect-boundary.ts'
+import { ARCHITECT_CODEMODE, architectDirectQueries, hasArchitectCodemode } from '../role/architect-permissions.ts'
 import { replanForExtendedReads } from './workflow-action-policy.ts'
 import {
   getWorkflowTask,
@@ -26,7 +27,7 @@ import { handoffSnapshotPrompt } from '../handoff-snapshot.ts'
 const GENERIC_TASK_TOOL_GUIDANCE = '遵循职责与安全边界，只修改当前任务范围。普通可逆工程细节自主处理并记录必要假设。关键疑问阻塞执行时，按运行时下一步交 architect 判断。权限、凭据或必要授权缺失时直接 block 并说明。复用仍有效的调查和验证，如实报告结果，不重放未知副作用。'
 
 function architectRuntimeGuidance(allowedToolsText: string) {
-  return `architect 负责分析、决策、规划和安排；当前决策需要时仅可用 ${allowedToolsText} 本地只读补查，另可调用 switch_role 及 task_workflow 的 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。复用已有调查；独立调查可交 docs-commit。不执行代码、不连接 MCP、不写入、不提交执行任务结果；恢复、停止和未知结果保护仍优先。`
+  return `architect 负责分析、决策、规划和安排。当前决策需要时仅可用 ${allowedToolsText} 本地只读补查。顶层可调用 switch_role 及 task_workflow 的 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。复用已有调查，独立调查可交 docs-commit。不执行项目代码、不连接 MCP、不写入、不提交执行任务结果。恢复、停止和未知结果保护仍优先。`
 }
 
 function taskRoleGuidance(role: string, allowedToolsText: string) {
@@ -81,7 +82,7 @@ export function createWorkflowMessages(
       .filter(item => item.status === 'completed' && dependencyIds.has(item.id))
       .map(item => `- ${item.id}: ${item.completionSummary ?? '已完成'}${item.implementationRationale ? `；取舍：${item.implementationRationale}` : ''}${(item.verification ?? []).length ? `；验证：${(item.verification ?? []).map(formatWorkflowVerification).join('；')}` : ''}${item.verificationEvidenceIds?.length ? `；历史验证来源ID（status可读，不证明当前版本）：${item.verificationEvidenceIds.join(', ')}` : ''}`)
 
-    const allowedToolsText = registeredArchitectReadOnlyToolsText(deps.pi)
+    const allowedToolsText = task.role === 'architect' ? architectDirectQueries(deps.pi) : ''
     return [
       '[PI-INIT 自动任务工作流]',
       `工作流目标：${workflowState.plan.summary}`,
@@ -182,7 +183,7 @@ export function createWorkflowMessages(
     }
   }
 
-  function workflowReplanPrompt() {
+  function workflowReplanPrompt(ctx?: ExtensionContext) {
     const workflow = state.workflowState
     const request = workflow?.pendingRevision
     if (!workflow || !request)
@@ -201,12 +202,14 @@ export function createWorkflowMessages(
         blockReason: task.blockReason,
         ...(task.status === 'blocked' ? { role: task.role, files: task.files, acceptanceCriteria: task.acceptanceCriteria } : {}),
       }))
-    const allowedToolsText = replanForExtendedReads(state)
-      ? registeredArchitectReadOnlyToolsText(deps.pi)
-      : ARCHITECT_CORE_READ_ONLY_TOOLS_TEXT
+    const inspecting = replanForExtendedReads(state)
+    const allowedToolsText = architectDirectQueries(deps.pi, !inspecting)
     return [
       '[PI-INIT 工作流重规划]',
       architectRuntimeGuidance(allowedToolsText),
+      ...(inspecting && ctx?.isProjectTrusted() && hasArchitectCodemode(deps.pi)
+        ? [`批量读取和筛选请用 ${ARCHITECT_CODEMODE}，用 ALL_TOOLS 查看脚本可用的查询。禁止原生 codemode。工具被拒时改用获准的查询，已有足够依据就直接提交 replan。`]
+        : []),
       '本轮身份由运行时绑定，不将旧结果换成新身份。',
       '当前计划：' + JSON.stringify(workflow.plan),
       '待处理方向：' + request.direction,
@@ -237,7 +240,7 @@ export function createWorkflowMessages(
     let sending = false
     let sent = false
     try {
-      const content = [handoffSnapshotPrompt(state, 'architect'), workflowReplanPrompt()].join('\n\n')
+      const content = [handoffSnapshotPrompt(state, 'architect'), workflowReplanPrompt(ctx)].join('\n\n')
       deps.persistWorkflowState(transition.state, ctx)
       deps.setInternalContinuationPending(true)
       sending = true

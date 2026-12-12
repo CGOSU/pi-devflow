@@ -37,7 +37,21 @@ test('重规划交接携带完整身份，architect 可批量调用提示中的�
       trusted: true,
       model: architectModel,
       availableModels: [architectModel, developerModel],
-      allTools: EXTENSION_READ_ONLY_TOOLS.map(name => ({ name })),
+      activeTools: ['read', ...EXTENSION_READ_ONLY_TOOLS, 'architect_codemode', 'switch_role'],
+      allTools: [
+        ...EXTENSION_READ_ONLY_TOOLS.map(name => ({
+          name,
+          sourceInfo: {
+            scope: 'user',
+            path: '/user/' + name + '.ts',
+            source: name.startsWith('ff') ? 'npm:@ff-labs/pi-fff' : (name === 'obs_recall' ? 'git:github.com/NVlabs/SoL-Pi' : 'git:github.com/CGOSU/pi-graph.git'),
+          },
+        })),
+        { name: 'read', sourceInfo: { path: 'builtin:read' } },
+        { name: 'switch_role', sourceInfo: { path: '/devflow/index.ts' } },
+        { name: 'task_workflow', sourceInfo: { path: '/devflow/index.ts' } },
+        { name: 'architect_codemode', exposure: 'model-only', sourceInfo: { path: '/devflow/index.ts' } },
+      ],
     })
 
     await emitExtensionEvent(harness, 'session_start')
@@ -53,7 +67,9 @@ test('重规划交接携带完整身份，architect 可批量调用提示中的�
       revisionId: latest.pendingRevision.revisionId,
       handoffId: latest.continuation.handoffId,
     })
-    assert.match(message.message.content, /本地只读补查.*不执行代码、不连接 MCP、不写入、不提交执行任务结果/)
+    assert.match(message.message.content, /本地只读补查.*不执行项目代码、不连接 MCP、不写入、不提交执行任务结果/)
+    assert.match(message.message.content, /architect_codemode/)
+    assert.doesNotMatch(message.message.content, /read、grep/)
     assert.match(message.message.content, /独立调查可交 docs-commit/)
     await emitExtensionEvent(harness, 'agent_start')
     const rejected = []
@@ -66,6 +82,10 @@ test('重规划交接携带完整身份，architect 可批量调用提示中的�
     assert.equal(harness.aborts.length, 0)
     assert.equal(harness.branch.some(entry => entry.customType === 'pi-init-user-control'), false)
     assert.equal(await callToolCall(harness, 'task_workflow', { action: 'replan' }), undefined)
+    const batch = () => callToolCall(harness, 'architect_codemode', { code: 'return await tools.read({ path: "README.md" })' })
+    assert.equal(await batch(), undefined)
+    harness.branch.find(entry => entry.customType === 'pi-init-workflow-replan').details = { ...message.message.details, revisionId: 'stale' }
+    assert.equal((await batch())?.block, true)
     await emitExtensionEvent(harness, 'session_shutdown')
   })
 })

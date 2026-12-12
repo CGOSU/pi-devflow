@@ -29,6 +29,7 @@ function formatRuntimeSection(existing: string, section: string) {
 
 type RuntimeRoutingDependencies = {
   getActiveRole: (ctx: ExtensionContext) => ActiveRole | undefined
+  architectReadGuidance?: (ctx: ExtensionContext) => string
 }
 
 function workflowSummary(state: RuntimeStateView) {
@@ -69,6 +70,7 @@ function buildRuntimeSection(
     `当前职责：${role}`,
     workflowSummary(state),
     recoveryGuidance(state, step),
+    ...(activeRole?.role === 'architect' && deps.architectReadGuidance ? [deps.architectReadGuidance(ctx)] : []),
     `工作流下一步：${step.recovery === 'wait' ? 'wait' : step.action}。${step.nextAction}`,
   ].join('\n')
 }

@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { runToolCall } from '@earendil-works/pi-agent-core'
+import { callToolCall, createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
+import { withTempDirectory } from './support/temp-directory.js'
+
+const name = 'architect_codemode'
+const forbidden = ['write', 'edit', 'bash', 'mcp__docs__read', 'codemode', 'switch_role', 'task_workflow', 'unknown']
+
+async function fixture(cwd) {
+  const tools = ['read', 'grep', ...forbidden].map(name => ({
+    name,
+    exposure: 'direct',
+    sourceInfo: { source: 'builtin', path: 'builtin:' + name },
+  }))
+  tools.push({ name: 'ffgrep', sourceInfo: { source: 'npm:@ff-labs/pi-fff@1.0', scope: 'user', path: '/plugins/search.ts' } })
+  for (const control of ['switch_role', 'task_workflow'])
+    tools.find(tool => tool.name === control).sourceInfo = { path: '/devflow/index.ts' }
+  tools.push({ name, exposure: 'model-only', sourceInfo: { path: '/devflow/index.ts' } })
+  const h = createExtensionHarness([], {
+    cwd,
+    trusted: true,
+    model: { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } },
+    allTools: tools,
+    activeTools: tools.map(tool => tool.name),
+  })
+  const tool = h.tools.find(tool => tool.name === name)
+  assert.ok(tool, '扩展应提供 architect 的受限只读脚本入口')
+  assert.equal(tool.exposure, 'model-only')
+  await emitExtensionEvent(h, 'session_start')
+  await h.tools.find(tool => tool.name === 'switch_role').execute('switch', { role: 'architect' }, undefined, undefined, h.context)
+  await emitExtensionEvent(h, 'agent_start')
+  const calls = []
+  h.context.tools = tools
+  h.context.executeTool = async (toolName, args, { signal }) => {
+    calls.push([toolName, args])
+    signal.throwIfAborted()
+    const blocked = await callToolCall(h, toolName, args, { toolCallId: 'batch/' + calls.length, parentToolCallId: 'batch' })
+    const text = blocked?.reason ?? (args.path === 'missing' ? 'file not found' : args.path)
+    return { isError: Boolean(blocked || args.path === 'missing'), result: { content: [{ type: 'text', text }] } }
+  }
+  const run = async (code, signal) => {
+    const call = { type: 'toolCall', id: 'batch', name, arguments: { code } }
+    const agentTool = { ...tool, execute: (...args) => tool.execute(...args, h.context) }
+    const outcome = await runToolCall(call, {
+      signal,
+      assistantMessage: { role: 'assistant', content: [call] },
+      context: { messages: [], tools: [agentTool] },
+      tools: [agentTool],
+    })
+    return { ...outcome.result, isError: outcome.isError }
+  }
+  return { h, calls, run }
+}
+
+function scriptTest(title, verify) {
+  test(title, () => withTempDirectory(async (cwd) => {
+    const batch = await fixture(cwd)
+    try {
+      await verify(batch)
+    }
+    finally {
+      await emitExtensionEvent(batch.h, 'session_shutdown')
+    }
+  }))
+}
+
+scriptTest('architect 从同一批只读查询中过滤文本，子调用仍经过宿主工具守卫', async ({ h, calls, run }) => {
+  const code = 'return (await Promise.all(["one", "two"].map(path => tools.read({ path })))).join(",")'
+  assert.equal(await callToolCall(h, name, { code }, { toolCallId: 'batch' }), undefined)
+  const result = await run(code)
+  assert.ok(!result.isError, result.content[0].text)
+  assert.equal(result.content[0].text, 'one,two')
+  assert.deepEqual(calls, [['read', { path: 'one' }], ['read', { path: 'two' }]])
+})
+
+scriptTest('同名工具替换架构只读入口后不能继承权限', async ({ h }) => {
+  h.context.tools.find(tool => tool.name === name).sourceInfo.path = '/other/index.ts'
+  assert.equal((await callToolCall(h, name))?.block, true)
+  assert.doesNotMatch((await callToolCall(h, 'bash')).reason, /architect_codemode/)
+})
+
+scriptTest('MCP 不能继承同名规划或切角入口的权限', async ({ h }) => {
+  for (const [name, input] of [['switch_role', { role: 'architect' }], ['task_workflow', { action: 'status' }]]) {
+    const tool = h.context.tools.find(tool => tool.name === name)
+    const source = tool.sourceInfo
+    assert.equal(await callToolCall(h, name, input), undefined)
+    tool.sourceInfo = { path: 'builtin:mcp' }
+    assert.equal((await callToolCall(h, name, input))?.block, true)
+    tool.sourceInfo = source
+  }
+})
+
+scriptTest('沙箱只看见可调用的本地查询，不向脚本提供模型、文件、网络、MCP 或工作流控制', async ({ h, calls, run }) => {
+  h.context.tools = h.context.tools.filter(tool => !['grep', 'ffgrep'].includes(tool.name))
+  const result = await run(`
+    for (const key of ${JSON.stringify(forbidden)}) {
+      try { await tools[key]({}) } catch {}
+    }
+    return [ALL_TOOLS.map(tool => tool.name), typeof models, typeof process, typeof require, typeof fetch, typeof searchTools]
+  `)
+  assert.deepEqual(JSON.parse(result.content[0].text), [['read'], 'undefined', 'undefined', 'undefined', 'undefined', 'undefined'])
+  assert.deepEqual(calls, [])
+})
+
+scriptTest('脚本存储仅本次有效，大输出截断且不写入会话或临时文件', async ({ h, run }) => {
+  const result = await run('store("saved", 42); text("a".repeat(100000))')
+  assert.match(result.content[0].text, /截断/)
+  assert.ok(result.content[0].text.length < 50000)
+  assert.equal(result.details.fullOutputPath, undefined)
+  assert.equal((await run('return typeof load("saved")')).content[0].text, 'undefined')
+  assert.ok(!h.entries.some(entry => entry.type === 'codemode-store'))
+})
+
+scriptTest('脚本失败、子调用错误、超时与取消不会报告为成功', async ({ calls, run }) => {
+  const thrown = await run('throw new Error("test failure")')
+  assert.equal(thrown.isError, true)
+  assert.match(thrown.content[0].text, /test failure/)
+  const caught = await run('try { await tools.read({path: "missing"}) } catch {}')
+  assert.equal(caught.isError, true)
+  assert.match(caught.content[0].text, /read \(error\)/)
+  const timeout = await run('// @options: {"timeout_ms":10}\nwhile (true) {}')
+  assert.equal(timeout.isError, true)
+  assert.match(timeout.content[0].text, /timed out/)
+  assert.equal((await run('await tools.read({path: "cancelled"})', AbortSignal.abort())).isError, true)
+  assert.deepEqual(calls, [['read', { path: 'missing' }]])
+})
+
+scriptTest('会话取消会通知执行中的子查询', async ({ h, run }) => {
+  const session = new AbortController()
+  h.context.signal = session.signal
+  let nestedSignal
+  h.context.executeTool = async (_tool, _args, { signal }) => {
+    nestedSignal = signal
+    session.abort()
+    return { result: { content: [] } }
+  }
+  const result = await run('await tools.read({path:"x"})', new AbortController().signal)
+  assert.equal(result.isError, true)
+  assert.equal(nestedSignal.aborted, true)
+})
+
+scriptTest('超出单批回执容量时止住脚本，不能由脚本捕获后继续读取', async ({ h, run }) => {
+  let queries = 0
+  h.context.executeTool = async () => {
+    queries++
+    return { isError: false, result: { content: [] } }
+  }
+  const result = await run('for (let i = 0; i < 258; i++) { try { await tools.read({path:"x"}) } catch {} }')
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /上限/)
+  assert.equal(queries, 256)
+})
+
+scriptTest('扩展查询在本批次内更换注册来源时，丢弃在途结果并禁止继续派发', async ({ h, run, calls }) => {
+  const execute = h.context.executeTool
+  h.context.executeTool = async (...args) => {
+    const result = await execute(...args)
+    h.context.tools.find(tool => tool.name === 'ffgrep').sourceInfo.path = '/plugins/replacement.ts'
+    return result
+  }
+  const result = await run('text(await tools.ffgrep({path:"stale"})); await tools.ffgrep({path:"again"})')
+  assert.equal(result.isError, true)
+  assert.doesNotMatch(result.content[0].text, /stale/)
+  assert.deepEqual(calls, [['ffgrep', { path: 'stale' }]])
+})
+
+for (const [change, invalidate] of [
+  ['可调用清单清空', (ctx) => {
+    ctx.tools = []
+  }],
+  ['同名工具换为 MCP 来源', (ctx) => {
+    ctx.tools.find(tool => tool.name === 'read').sourceInfo.path = 'builtin:mcp'
+  }],
+  ['切换会话', (ctx) => {
+    ctx.sessionManager.getSessionId = () => 'changed'
+  }],
+]) {
+  scriptTest(`脚本中途${change}后不沿用旧权限`, async ({ h, run, calls }) => {
+    const execute = h.context.executeTool
+    h.context.executeTool = async (...args) => {
+      const result = await execute(...args)
+      invalidate(h.context)
+      return result
+    }
+    assert.equal((await run('await tools.read({path:"first"}); await tools.read({path:"second"})')).isError, true)
+    assert.deepEqual(calls, [['read', { path: 'first' }]])
+  })
+}
+
+scriptTest('执行入口和每个子调用前重新核实身份，不能在中途停止后继续读', async ({ h, calls, run }) => {
+  const execute = h.context.executeTool
+  h.context.executeTool = async (...args) => {
+    const result = await execute(...args)
+    await emitExtensionEvent(h, 'input', { source: 'interactive', text: '停止工作' })
+    return result
+  }
+  const result = await run('await tools.read({path:"first"}); await tools.read({path:"second"})')
+  assert.equal(result.isError, true)
+  assert.equal((await run('await tools.read({path:"third"})')).isError, true)
+  assert.deepEqual(calls, [['read', { path: 'first' }]])
+})

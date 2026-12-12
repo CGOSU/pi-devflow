@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
+import { callToolCall, createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { createWorkflowState, requestWorkflowReplan } from '../src/workflow.ts'
 import { buildHandoffSnapshot } from '../extensions/handoff-snapshot.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
@@ -19,6 +19,26 @@ async function startRun(harness, message) {
 function handoffs(harness) {
   return harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-role-handoff')
 }
+
+test('同批和嵌套工具不能通过切角获得下一职责的权限', async () => {
+  const h = createExtensionHarness()
+  await switchRole(h, 'architect')
+  await startRun(h)
+  const change = { type: 'toolCall', name: 'switch_role', id: 'change', arguments: { role: 'developer-test' } }
+  const lookup = { type: 'toolCall', name: 'mcp__read', id: 'external', arguments: {} }
+  const send = content => emitExtensionEvent(h, 'message_end', { message: { role: 'assistant', content, stopReason: 'toolUse' } })
+  await send([change, lookup])
+  const trySwitch = () => callToolCall(h, change.name, change.arguments, { toolCallId: change.id })
+  assert.match((await trySwitch())?.reason ?? '', /单独/)
+  assert.equal((await callToolCall(h, lookup.name, lookup.arguments, { toolCallId: lookup.id }))?.block, true)
+  assert.equal(h.aborts.length, 0)
+  await send([change])
+  assert.equal(await trySwitch(), undefined)
+  await switchRole(h, 'docs-commit')
+  const nested = await callToolCall(h, change.name, change.arguments, { toolCallId: 'script/1', parentToolCallId: 'script' })
+  assert.equal(nested?.block, true)
+  await emitExtensionEvent(h, 'session_shutdown')
+})
 
 test('轮内切角终止旧回合，settled 后启动新职责回合并刷新系统提示', async () => {
   const harness = createExtensionHarness()

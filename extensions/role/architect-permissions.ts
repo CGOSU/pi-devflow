@@ -1,0 +1,138 @@
+import { isAbsolute } from 'node:path'
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { type EXTENSION_READ_ONLY_TOOLS, isArchitectReadOnlyTool, isCoreReadOnlyTool, resolveArchitectReadOnlyTools } from '../../src/tool-classification.ts'
+import { isRecord } from '../../src/value-guards.ts'
+import { workflowReplanIdentity } from '../../src/workflow.ts'
+import { WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
+import { activeRoleMatches, isExecutionBlockedState, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
+import { replanForExtendedReads } from '../workflow/workflow-action-policy.ts'
+import { branchContainsExactlyOneAnchor } from './role-context-protocol.ts'
+
+export const ARCHITECT_CODEMODE = 'architect_codemode'
+
+type Tool = ReturnType<ExtensionAPI['getAllTools']>[number]
+type Registry = Partial<Pick<ExtensionAPI, 'getAllTools'>>
+const fff = /^npm:@ff-labs\/pi-fff(?:@[^/]+)?$/
+const graph = /^git:github\.com\/CGOSU\/pi-graph(?:\.git)?(?:@[^/]+)?$/
+const queryProviders: Record<typeof EXTENSION_READ_ONLY_TOOLS[number], RegExp> = {
+  ffgrep: fff,
+  fffind: fff,
+  graph_locate: graph,
+  graph_inspect: graph,
+  obs_recall: /^git:github\.com\/NVlabs\/SoL-Pi(?:\.git)?(?:@[^/]+)?$/,
+}
+const reserved = new Set([
+  ARCHITECT_CODEMODE,
+  'codemode',
+  'bash',
+  'powershell',
+  'shell',
+  'edit',
+  'write',
+  'browser',
+  'switch_role',
+  'task_workflow',
+  'session_handoff',
+  'init_project',
+  'tool_search',
+  'subtask',
+  'agent_message',
+])
+
+// A tool author's hints alone never grant access. Match the host's exact registration
+// path as well as the operator-approved tool name. Project files cannot opt in.
+function trustedQueries(): Record<string, unknown> {
+  const raw = process.env.PI_DEVFLOW_ARCHITECT_READ_TOOLS
+  if (raw) {
+    try {
+      const tools: unknown = JSON.parse(raw)
+      if (isRecord(tools))
+        return tools
+    }
+    catch { /* Invalid configuration grants no extra permissions. */ }
+  }
+  return {}
+}
+
+function localQuery(tool: Tool, trusted: Record<string, unknown>) {
+  const { name, annotations, sourceInfo } = tool
+  if (reserved.has(name) || /mcp/i.test(name) || tool.namespace || tool.reachesTools
+    || tool.exposure === 'hidden' || sourceInfo?.path === 'builtin:mcp' || /mcp/i.test(sourceInfo?.source ?? '')
+    || annotations?.readOnlyHint === false || annotations?.openWorldHint || annotations?.destructiveHint)
+    return false
+  if (isCoreReadOnlyTool(name))
+    return !sourceInfo || sourceInfo.path === `builtin:${name}`
+  if (sourceInfo?.scope !== 'user' || typeof sourceInfo.path !== 'string' || !isAbsolute(sourceInfo.path))
+    return false
+  if (Object.hasOwn(queryProviders, name) && queryProviders[name as keyof typeof queryProviders].test(sourceInfo.source))
+    return true
+  return annotations?.readOnlyHint === true && annotations.openWorldHint === false
+    && Object.hasOwn(trusted, name) && trusted[name] === sourceInfo.path
+}
+
+export function architectInspectionToolNames(pi?: Registry): string[] {
+  const tools = pi?.getAllTools?.() ?? []
+  const trusted = trustedQueries()
+  const allowed = tools.filter(tool => localQuery(tool, trusted)).map(tool => tool.name)
+  const names = resolveArchitectReadOnlyTools(allowed)
+  // An override under a core name must not inherit the built-in's authority.
+  return names.filter(name => !tools.some(tool => tool.name === name) || allowed.includes(name))
+    .concat(allowed.filter(name => !isArchitectReadOnlyTool(name)))
+}
+
+export function isArchitectInspectionTool(pi: Registry, name: string) {
+  if (!pi.getAllTools)
+    return isArchitectReadOnlyTool(name)
+  return architectInspectionToolNames(pi).includes(name)
+}
+
+// Only list direct calls in the role prompt. The sandbox has its own callable
+// inventory (ctx.tools), which may include deferred tools as well.
+export function architectDirectQueries(pi: ExtensionAPI, coreOnly = false) {
+  const active = pi.getActiveTools?.()
+  return architectInspectionToolNames(pi)
+    .filter(name => (!active || active.includes(name)) && (!coreOnly || isCoreReadOnlyTool(name)))
+    .join('、') || '无'
+}
+
+// A different extension may register an existing name. Devflow's privileged
+// entry points must share the registration source of its routing tools.
+export function isDevflowEntry(pi: ExtensionAPI, name: string) {
+  const tools = pi.getAllTools?.()
+  if (!tools)
+    return name === 'switch_role' || name === 'task_workflow'
+  const tool = tools.find(tool => tool.name === name)
+  if (!tool?.sourceInfo?.path || tool.namespace || tool.reachesTools)
+    return false
+  const anchor = name === 'switch_role' ? 'task_workflow' : 'switch_role'
+  return tool.sourceInfo.path !== 'builtin:mcp' && !/mcp/i.test(tool.sourceInfo.source ?? '')
+    && tool.sourceInfo.path === tools.find(item => item.name === anchor)?.sourceInfo?.path
+    && (name !== ARCHITECT_CODEMODE || tool.exposure === 'model-only')
+}
+
+export function hasArchitectCodemode(pi: ExtensionAPI) {
+  return pi.getActiveTools?.().includes(ARCHITECT_CODEMODE) && isDevflowEntry(pi, ARCHITECT_CODEMODE)
+}
+
+export function canUseArchitectCodemode(state: RuntimeStateView, pi: ExtensionAPI, ctx: ExtensionContext) {
+  if (!ctx.isProjectTrusted() || isExecutionBlockedState(state) || state.activeRole?.role !== 'architect'
+    || !activeRoleMatches(state, ctx, pi.getThinkingLevel()) || !hasArchitectCodemode(pi))
+    return false
+  const workflow = state.workflowState
+  if (!isWorkflowUnfinished(workflow))
+    return true
+  if (replanForExtendedReads(state)?.phase !== 'queued' || workflow.sessionId !== ctx.sessionManager.getSessionId())
+    return false
+  const identity = workflowReplanIdentity(workflow)
+  return Boolean(identity && branchContainsExactlyOneAnchor(ctx.sessionManager.getBranch(), WORKFLOW_REPLAN_MESSAGE_TYPE, identity))
+}
+
+export function architectReadGuidance(pi: ExtensionAPI, state: RuntimeStateView, ctx?: ExtensionContext) {
+  if (state.roleRecoveryPending || state.roleRecoveryPersistenceFailed)
+    return '职责恢复完成前不能查询。'
+  const workflow = state.workflowState
+  const coreOnly = isExecutionBlockedState(state) || workflow?.status === 'paused'
+    || (workflow?.status === 'replanning' && replanForExtendedReads(state)?.phase !== 'queued')
+  const batch = ctx && canUseArchitectCodemode(state, pi, ctx) ? `。批量查询用 ${ARCHITECT_CODEMODE}` : ''
+  return `当前可直接调用的本地只读查询为 ${architectDirectQueries(pi, coreOnly)}${batch}。`
+}

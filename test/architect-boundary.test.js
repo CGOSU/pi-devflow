@@ -74,6 +74,7 @@ test('architect 只允许明确的本地只读工具，对执行、MCP、协作�
   for (const toolName of [
     'browser',
     'codemode',
+    'architect_codemode',
     'file_review',
     'shell',
     'bash',
@@ -184,6 +185,65 @@ test('architect 允许动作单一定义同时驱动运行时边界与工具/契
   assert.equal(workflowTool.parameters.properties.tasks.items.properties.contract, undefined)
   assert.equal(workflowTool.parameters.properties.coordinationHandoffId, undefined)
 })
+
+test('架构师只能在顶层切角和规划，受限脚本不对执行角色开放', async () => {
+  const h = architectHarness()
+  await emitExtensionEvent(h, 'session_start')
+  const select = h.tools.find(tool => tool.name === 'switch_role')
+  await select.execute('select', { role: 'architect' }, undefined, undefined, h.context)
+  const nested = { parentToolCallId: 'batch' }
+  for (const [name, input] of [
+    ['switch_role', { role: 'developer-test' }],
+    ['task_workflow', { action: 'replan' }],
+    ['architect_codemode', { code: 'return 1' }],
+    ['mcp__docs__read', {}],
+  ]) {
+    assertArchitectBlocked(await callToolCall(h, name, input, nested), name)
+  }
+  await select.execute('dev', { role: 'developer-test' }, undefined, undefined, h.context)
+  assertArchitectBlocked(await callToolCall(h, 'architect_codemode'), 'developer-test')
+  assert.equal(await callToolCall(h, 'codemode'), undefined)
+})
+
+test('架构师动态发现已授权来源的本地查询，注册变更、MCP 或只读自报不能扩大权限', async (t) => {
+  const name = 'local_lookup'
+  const sourceInfo = { path: '/extensions/lookup.ts', source: 'local', scope: 'user' }
+  const tool = { name, sourceInfo, annotations: { readOnlyHint: true, openWorldHint: false } }
+  const allTools = [tool]
+  const h = architectHarness({ allTools, activeTools: ['read', name] })
+  await emitExtensionEvent(h, 'session_start')
+  await h.tools.find(tool => tool.name === 'switch_role').execute('arch', { role: 'architect' }, undefined, undefined, h.context)
+  assertArchitectBlocked(await callToolCall(h, name), name)
+  const old = process.env.PI_DEVFLOW_ARCHITECT_READ_TOOLS
+  t.after(() => {
+    if (old === undefined)
+      delete process.env.PI_DEVFLOW_ARCHITECT_READ_TOOLS
+    else process.env.PI_DEVFLOW_ARCHITECT_READ_TOOLS = old
+  })
+  process.env.PI_DEVFLOW_ARCHITECT_READ_TOOLS = JSON.stringify({ [name]: sourceInfo.path, mcp__read: sourceInfo.path, write: sourceInfo.path })
+  assert.equal(await callToolCall(h, name), undefined)
+  assert.match((await callToolCall(h, 'bash')).reason, /local_lookup/)
+  for (const change of [
+    { sourceInfo: { ...sourceInfo, path: '/changed.ts' } },
+    { annotations: { readOnlyHint: true, openWorldHint: true } },
+    { annotations: { ...tool.annotations, destructiveHint: true } },
+    { reachesTools: () => 'all' },
+    { namespace: { name: 'mcp__docs' } },
+    { name: 'mcp__read' },
+    { name: 'write' },
+    { name: 'read', sourceInfo: { path: 'builtin:mcp', source: 'builtin' } },
+    { name: 'ffgrep', sourceInfo: { ...sourceInfo, scope: 'project' } },
+    { name: 'ffgrep', sourceInfo: { ...sourceInfo, source: 'git:github.com/CGOSU/pi-mcp-adapter.git' } },
+    { name: 'ffgrep', sourceInfo: { ...sourceInfo, source: 'npm:other-search' } },
+    { name: 'graph_locate', sourceInfo: undefined },
+    { sourceInfo: { ...sourceInfo, source: 'git:github.com/CGOSU/pi-mcp-adapter.git' } },
+    { name: 'graph_locate', sourceInfo: { ...sourceInfo, path: 'builtin:mcp' } },
+    { sourceInfo: { scope: 'user' } },
+  ]) {
+    allTools[0] = { ...tool, ...change }
+    assertArchitectBlocked(await callToolCall(h, allTools[0].name), allTools[0].name)
+  }
+})
 test('非 architect 角色在工具调用入口阻断工作流规划', async () => {
   const harness = createExtensionHarness([], {
     model: developer,
@@ -198,8 +258,10 @@ test('非 architect 角色在工具调用入口阻断工作流规划', async () 
   assert.equal(await callToolCall(harness, 'task_workflow', { action: 'complete' }), undefined)
 })
 
-test('architect 阻断提示仅展示核心只读工具及当前已注册的只读扩展工具', async () => {
+test('architect 提示只列出当前启用且获准的直接查询，工具状态变化即时生效', async () => {
+  const activeTools = ['read', 'bash']
   const bareHarness = architectHarness({
+    activeTools,
     allTools: [{ name: 'read' }, { name: 'grep' }, { name: 'find' }, { name: 'ls' }, { name: 'bash' }],
   })
   await emitExtensionEvent(bareHarness, 'session_start')
@@ -211,11 +273,22 @@ test('architect 阻断提示仅展示核心只读工具及当前已注册的只�
     bareHarness.context,
   )
   const bareBlocked = await callToolCall(bareHarness, 'bash', { command: 'pwd' })
-  assert.match(bareBlocked.reason, /read、grep、find、ls/)
-  assert.doesNotMatch(bareBlocked.reason, /obs_recall|ffgrep|graph_locate/)
+  assert.match(bareBlocked.reason, /read/)
+  assert.doesNotMatch(bareBlocked.reason, /grep|find|obs_recall|graph_locate/)
+  const sections = {}
+  await emitExtensionEvent(bareHarness, 'before_agent_start', { systemPromptOptions: { sections } })
+  assert.match(sections.pi_init_runtime, /本地只读查询.*read/)
+  assert.doesNotMatch(sections.pi_init_runtime, /architect_codemode|grep/)
+  activeTools.push('grep', 'find', 'ls')
+  assert.match((await callToolCall(bareHarness, 'bash')).reason, /read、grep、find、ls/)
 
   const extendedHarness = architectHarness({
-    allTools: [{ name: 'read' }, { name: 'obs_recall' }, { name: 'graph_locate' }],
+    activeTools: ['read', 'grep', 'find', 'ls', 'obs_recall', 'graph_locate'],
+    allTools: [
+      { name: 'read' },
+      { name: 'obs_recall', sourceInfo: { path: '/user/obs.ts', scope: 'user', source: 'git:github.com/NVlabs/SoL-Pi' } },
+      { name: 'graph_locate', sourceInfo: { path: '/user/graph.ts', scope: 'user', source: 'git:github.com/CGOSU/pi-graph.git@dist' } },
+    ],
   })
   await emitExtensionEvent(extendedHarness, 'session_start')
   await extendedHarness.tools.find(tool => tool.name === 'switch_role').execute(

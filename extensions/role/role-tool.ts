@@ -22,12 +22,35 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
   let reusedScope: string | undefined
   let reusedCount = 0
   const reusedCalls = new Set<string>()
+  const batchedSwitches = new Set<string>()
   function resetReused() {
     reusedScope = undefined
     reusedCount = 0
     reusedCalls.clear()
   }
   onLifecycleReset(pi, resetReused, { agentStart: true, modelSelect: true, compact: true, externalInput: true })
+  // Pi executes the rest of a sequential batch even when switch_role returns terminate.
+  // Keep the old role for the whole batch. A change must get its own handoff.
+  pi.on('turn_start', () => batchedSwitches.clear())
+  pi.on('message_end', ({ message }) => {
+    if (message.role !== 'assistant')
+      return
+    batchedSwitches.clear()
+    const calls = message.content?.filter(item => item.type === 'toolCall') ?? []
+    if (calls.length > 1) {
+      for (const call of calls) {
+        if (call.name === 'switch_role')
+          batchedSwitches.add(call.id)
+      }
+    }
+  })
+  pi.on('tool_call', (event, ctx) => {
+    if (event.toolName !== 'switch_role' || (!event.parentToolCallId && !batchedSwitches.has(event.toolCallId)))
+      return
+    const current = roleRuntime.activeRoleFor?.(ctx)?.role
+    if (current && event.input?.role !== current)
+      return { block: true, reason: '跨职责切换请在顶层单独调用 switch_role。当前批次仍按原职责执行。' }
+  })
   // A terminated run cannot produce a final reply, so the user must hear about it from the host.
   function notifyTerminated(ctx: { ui?: { notify?: (message: string, level: 'warning') => void } }) {
     ctx.ui?.notify?.('pi-devflow：模型在本回合重复调用 switch_role，回合已被终止，任务可能未完成。请核对当前进度后发送新的指令。', 'warning')
@@ -41,9 +64,9 @@ export function registerRoleTool(pi: ExtensionAPI, runtimeState: ExtensionRuntim
     promptGuidelines: [
       'Call switch_role when entering a responsibility selected by the project\'s role-routing Skill or crossing a role boundary; do not repeat it within the same responsibility. Under Auto model strategy: architect automatically applies maxThinkingLevel and docs-commit automatically applies minThinkingLevel without extra assessment calls; when switching/confirming developer-test or custom roles you may include thinkingLevel and a bounded non-sensitive reason in the same call, or assess once at task entry / material phase change. Simple no-tool answers need no assessment-only call; failures or cancellation must not trigger automatic retries.',
       'Keep one execution responsibility throughout a structure review: reading, analysis, recommendations and recording findings are one deliverable. Batch only genuine architecture decisions for a separate handoff; do not switch roles for each file or repeat already established evidence.',
-      'A real role/model change during an active run ends that run; the runtime resumes unfinished work in a fresh run with the new role system prompt. Do not continue the old-role run after switching.',
+      'Call switch_role alone at the top level when changing roles. A real role/model change ends the current run. The runtime resumes unfinished work with the new role system prompt.',
       'After context compaction, reload, or session recovery, confirm the task boundary again instead of inheriting the previous role from the summary; call switch_role before resuming implementation, tests, docs, or shell work when the role is not already re-established.',
-      `Use the role required by the current task. Keep implementation, tests, directly necessary explanations and authorized whole-task Git wrap-up with one execution owner; independent docs/version deliverables remain docs-commit. Architect may inspect local facts for current decisions only through ${ARCHITECT_STATIC_READ_ONLY_GUIDANCE}; no shell, codemode, MCP, writes or execution-task completion. Recovery, stop and unknown-outcome guards still take precedence.`,
+      `Use the role required by the current task. Keep implementation, tests, directly necessary explanations and authorized whole-task Git wrap-up with one execution owner. Independent docs/version deliverables remain docs-commit. Architect may inspect local facts for current decisions only through ${ARCHITECT_STATIC_READ_ONLY_GUIDANCE}. No shell, native codemode, MCP, writes or execution-task completion. Recovery, stop and unknown-outcome guards still take precedence.`,
     ],
     parameters: switchRoleParameters,
     renderCall(args, theme) {

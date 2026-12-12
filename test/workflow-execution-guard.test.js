@@ -33,7 +33,7 @@ test('architect 本地只读权限不解除未知结果暂停或授予重试执�
   for (const toolName of ['read', 'grep', 'find', 'ls']) {
     assert.equal(recovery.guardToolCall({ toolName, input: {} }), undefined, toolName)
   }
-  for (const toolName of ['ffgrep', 'fffind', 'graph_locate', 'graph_inspect', 'obs_recall', 'edit', 'write', 'bash', 'codemode']) {
+  for (const toolName of ['ffgrep', 'fffind', 'graph_locate', 'graph_inspect', 'obs_recall', 'edit', 'write', 'bash', 'codemode', 'architect_codemode']) {
     assert.equal(recovery.guardToolCall({ toolName, input: {} })?.code, 'WORKFLOW_EXECUTION_NOT_AUTHORIZED', toolName)
   }
   assert.equal(state.workflowState.status, 'paused')
@@ -85,6 +85,7 @@ test('重规划中的停止与恢复保护仍优先于扩展只读权限', () =>
     const { state, guard } = replanFixture()
     state[key] = value
     assert.equal(guard(), code, key)
+    assert.equal(guard('architect_codemode'), code, key)
   }
 })
 
@@ -95,7 +96,7 @@ test('重规划仍有未知结果时，提示与守卫都只允许核心只读�
   assert.equal(guard('read'), undefined)
   const prompt = createWorkflowMessages(state, { pi: { getAllTools: () => [{ name: 'ffgrep' }] } }).workflowReplanPrompt()
   assert.match(prompt, /read、grep、find、ls/)
-  assert.doesNotMatch(prompt, /ffgrep/)
+  assert.doesNotMatch(prompt, /ffgrep|architect_codemode/)
 })
 
 test('模型自行填写确认布尔值不能授权结果未知的任务重放', () => {

@@ -1,4 +1,5 @@
-import { isArchitectReadOnlyTool, isCoreReadOnlyTool } from '../../src/tool-classification.ts'
+import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
+import { ARCHITECT_CODEMODE, architectReadGuidance, isArchitectInspectionTool } from './architect-permissions.ts'
 import { textOf } from '../../src/error-utils.ts'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import {
@@ -97,11 +98,12 @@ export function createRoleRecovery(
     }
   }
 
-  function guardToolCall(event: { toolName: string, input?: Record<string, unknown> }) {
+  function guardToolCall(event: { toolName: string, input?: Record<string, unknown> }, ctx?: ExtensionContext) {
     if (event.toolName === 'switch_role')
       return undefined
+    const inspecting = replanForExtendedReads(state)?.phase === 'queued'
     const readOnly = isCoreReadOnlyTool(event.toolName)
-      || (isArchitectReadOnlyTool(event.toolName) && replanForExtendedReads(state)?.phase === 'queued')
+      || (inspecting && (event.toolName === ARCHITECT_CODEMODE || isArchitectInspectionTool(pi, event.toolName)))
     const workflowAction = event.toolName === 'task_workflow' ? event.input?.action : undefined
     const workflow = state.workflowState
     const recoveryAllowed = workflowAction === 'status' || Boolean(state.activeRole?.role && state.activeRole.role !== 'architect' && readOnly)
@@ -115,14 +117,16 @@ export function createRoleRecovery(
       })],
       [() => executionBlocked, () => ({
         code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED',
-        message: '[pi-init-workflow-execution] 工作流暂停、重规划或恢复未完成；职责确认不授权继续执行。' + nextWorkflowAction(state).nextAction + 'codemode/bash 包装不属于暂停时允许的只读入口。',
+        message: inspecting
+          ? `[pi-init-workflow-execution] 本次调用未执行。${architectReadGuidance(pi, state, ctx)}禁止 MCP、命令和写入。已有足够依据时直接提交 replan。`
+          : '[pi-init-workflow-execution] 工作流暂停、重规划或恢复未完成；职责确认不授权继续执行。' + nextWorkflowAction(state).nextAction + 'codemode/bash 包装不属于暂停时允许的只读入口。',
       })],
     ])
   }
 
   pi.on('session_compact', (event, ctx) => afterCompact(event, ctx))
   pi.on('tool_call', (event, ctx) => {
-    const rejection = guardToolCall(event)
+    const rejection = guardToolCall(event, ctx)
     if (!rejection)
       return
     const { code, message } = rejection

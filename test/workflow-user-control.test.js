@@ -7,7 +7,7 @@ import { createWorkflowUserControl } from '../extensions/workflow/workflow-user-
 import { createRepeatedRejectionGuard } from '../extensions/workflow/workflow-status-polling.ts'
 import { registerWorkflowTool } from '../extensions/workflow/workflow-tool.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
-import { createWorkflowState } from '../src/workflow.ts'
+import { createWorkflowState, requestWorkflowReplan } from '../src/workflow.ts'
 import { SESSION_HANDOFF_ENTRY } from '../src/session-handoff.ts'
 import { withTempDirectory } from './support/temp-directory.js'
 import { createReadTool, SessionManager } from '@earendil-works/pi-coding-agent'
@@ -97,6 +97,122 @@ test('重复拒绝按真实身份与调用去重，穿插读取不清空，正�
     assert.equal(reject('d').stop, false)
   })
 })
+
+test('重规划同批拒绝只计一次，真实只读结果可解围，换工具名不能绕过三轮止损', async () => {
+  await withTempDirectory(async (cwd) => {
+    const initial = createWorkflowState({ sessionId: 'test-session', summary: '补查规则', tasks: [
+      { id: 'first', role: 'developer-test', task: '验证规则', files: ['src'], acceptanceCriteria: ['已核对'] },
+    ] })
+    const data = requestWorkflowReplan(initial, { direction: '核对规则再排期' })
+    const model = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+    const h = createExtensionHarness([{ type: 'custom', customType: 'pi-init-workflow', data }], {
+      cwd,
+      trusted: true,
+      model,
+      allTools: [
+        { name: 'ffgrep', sourceInfo: { scope: 'user', path: '/user/fff.ts', source: 'npm:@ff-labs/pi-fff' } },
+        { name: 'untrusted_query' },
+        { name: 'switch_role', sourceInfo: { path: '/devflow/index.ts' } },
+        { name: 'task_workflow', sourceInfo: { path: '/devflow/index.ts' } },
+      ],
+    })
+    async function turn(turnIndex, denied, read) {
+      await emitExtensionEvent(h, 'turn_start', { turnIndex })
+      const content = [...denied, ...(read ? [read.name] : [])].map((name, i) => ({
+        type: 'toolCall',
+        name,
+        id: `call-${turnIndex}-${i}`,
+        arguments: { path: 'src/' + i },
+      }))
+      const message = { role: 'assistant', stopReason: 'toolUse', content }
+      await emitExtensionEvent(h, 'message_end', { message })
+      const toolResults = []
+      for (const [index, call] of content.entries()) {
+        const result = await emitExtensionEvent(h, 'tool_call', { toolName: call.name, toolCallId: call.id, input: call.arguments })
+        assert.equal(Boolean(result?.block), index < denied.length, call.name)
+        toolResults.push({
+          role: 'toolResult',
+          toolName: call.name,
+          toolCallId: call.id,
+          isError: Boolean(result?.block || read?.failed),
+          content: [{ type: 'text', text: result?.reason ?? 'rule' }],
+        })
+      }
+      assert.equal(h.aborts.length, 0, '必须等整批工具返回再判断')
+      await emitExtensionEvent(h, 'turn_end', { turnIndex, outcome: 'completed', message, toolResults, toolResultEntryIds: content.map(call => call.id) })
+    }
+    try {
+      await emitExtensionEvent(h, 'session_start')
+      await emitExtensionEvent(h, 'agent_start')
+      assert.equal(lastWorkflow(h).continuation.phase, 'queued')
+      await turn(0, Array.from({ length: 5 }, () => 'untrusted_query'))
+      await turn(1, ['write'])
+      await turn(2, ['untrusted_query'], { name: 'ffgrep' })
+      await turn(3, ['edit'])
+      await turn(4, ['untrusted_query'], { name: 'read', failed: true })
+      assert.equal(h.branch.some(entry => entry.customType === 'pi-init-user-control'), false)
+      assert.equal(await emitExtensionEvent(h, 'tool_call', { toolName: 'task_workflow', toolCallId: 'plan', input: { action: 'replan' } }), undefined)
+      await turn(5, ['bash'])
+      assert.equal(h.aborts.length, 1)
+      assert.equal(lastStop(h).reason, 'repeated-guard-rejection')
+      assert.equal(lastWorkflow(h).status, 'replanning')
+    }
+    finally {
+      await emitExtensionEvent(h, 'session_shutdown')
+    }
+  })
+})
+
+test('重规划不采信旧交接、失败或没有子查询的脚本，成功子查询重新计数', () => {
+  const { state, ctx } = fixture('.')
+  state.activeRole = { role: 'architect' }
+  state.workflowState = requestWorkflowReplan(createWorkflowState({
+    sessionId: 's',
+    summary: '验证重规划观察',
+    tasks: [{ id: 'first', task: '查询', files: ['src'], acceptanceCriteria: ['已核对'] }],
+  }), { direction: '查阅规范' })
+  const continuation = state.workflowState.continuation
+  Object.assign(continuation, { phase: 'queued', handoffId: 'first' })
+  let stops = 0
+  const handlers = new Map()
+  const guard = createRepeatedRejectionGuard({ on(name, handler) {
+    handlers.set(name, handler)
+  } }, state, () => stops++)
+  const reject = (toolCallId, toolName = 'unknown') => guard.observe({ toolCallId, toolName, code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED' }, ctx)
+  function turn(turnIndex, calls = [], beforeEnd) {
+    const id = 'call-' + turnIndex
+    handlers.get('turn_start')?.({ turnIndex }, ctx)
+    assert.equal(reject(id).stop, false)
+    const toolResults = [
+      { role: 'toolResult', toolName: 'unknown', toolCallId: id, isError: true, content: [] },
+      { role: 'toolResult', toolName: 'architect_codemode', toolCallId: 'script', isError: false, nestedCalls: { complete: true, calls }, content: [{ type: 'text', text: 'ok' }] },
+    ]
+    const message = { role: 'assistant', content: toolResults.map(item => ({ type: 'toolCall', name: item.toolName, id: item.toolCallId })) }
+    const event = { turnIndex, outcome: 'completed', message, toolResults, toolResultEntryIds: [id, 'script'] }
+    beforeEnd?.()
+    handlers.get('turn_end')?.(event, ctx)
+    handlers.get('turn_end')?.(event, ctx)
+  }
+  turn(0)
+  turn(1)
+  turn(2, [], () => {
+    continuation.handoffId = 'second'
+    for (let i = 0; i < 3; i++)
+      assert.equal(reject('late-' + i).stop, false, '旧批次迟到的拒绝不能停止新交接')
+  })
+  turn(3)
+  turn(4)
+  turn(5, [{ name: 'read', status: 'ok', id: 'script/1' }])
+  turn(6, [{ name: 'read', status: 'error', id: 'script/1' }])
+  turn(7)
+  assert.equal(stops, 0)
+  turn(8)
+  assert.equal(stops, 1)
+  handlers.get('turn_start')?.({ turnIndex: 9 }, ctx)
+  for (const tool of ['task_workflow', 'switch_role', 'session_handoff'])
+    assert.deepEqual([0, 1, 2].map(n => reject(tool + n, tool).stop), [false, false, true])
+})
+
 test('无法生成指纹的拒绝仍可触发有界停止，不污染普通拒绝的计数', () => {
   const f = fixture('.')
   const guard = createRepeatedRejectionGuard({ on() {} }, f.state)
