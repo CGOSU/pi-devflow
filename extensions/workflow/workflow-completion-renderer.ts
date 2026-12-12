@@ -7,6 +7,7 @@ import type {
   WorkflowTaskCompletionView,
 } from './workflow-completion-view.ts'
 import { formatWorkflowDuration, formatWorkflowTimestamp } from './workflow-view-format.ts'
+import { attentionLines, brief, completionAttention, numberedAttention, type Attention } from './workflow-attention.ts'
 
 const TASK_DURATION_UNAVAILABLE = '不可用（历史任务未记录有效的开始时间）'
 
@@ -38,13 +39,16 @@ function taskReportLines(task: WorkflowCompletionTaskView) {
 }
 
 /** Concise user-facing text; the full tool result remains available through the detailed renderer. */
-export function formatWorkflowTaskCompletionSummaryText(view: WorkflowTaskCompletionView) {
+function taskSummary(view: WorkflowTaskCompletionView, theme?: ReportTheme) {
   return [
-    '任务完成报告',
-    `已完成：${view.task.task}`,
-    ...(view.task.completionSummary ? [`结果：${view.task.completionSummary}`] : []),
-    ...verificationWarnings(view.task),
-  ].join('\n')
+    `已完成：${brief(view.task.task, 48)}`,
+    ...attentionLines(completionAttention(view.task), theme),
+    ...(view.task.completionSummary ? [`结果：${brief(view.task.completionSummary, 72)}`] : []),
+  ]
+}
+
+export function formatWorkflowTaskCompletionSummaryText(view: WorkflowTaskCompletionView) {
+  return ['任务完成报告', ...taskSummary(view)].join('\n')
 }
 
 /** Full tool text preserves completion data for the model and for expanded inspection. */
@@ -74,34 +78,41 @@ export function formatWorkflowCompletionTimingLines(view: WorkflowCompletionView
   ]
 }
 
-function summaryText(text: string, limit: number) {
-  const characters = Array.from(text.replace(/\s+/gu, ' ').trim())
-  return characters.length > limit ? characters.slice(0, limit).join('') + '…' : characters.join('')
+export function workflowAttention(view: WorkflowCompletionView) {
+  return view.tasks.flatMap((task, index) => numberedAttention(completionAttention(task), index))
 }
 
-function completionAttention(view: WorkflowCompletionView) {
+function attentionHeading(items: Attention[]) {
+  const count = (kind: Attention['kind']) => items.filter(item => item.kind === kind).length
   const counts = [
-    ['项验证失败', view.tasks.reduce((total, task) => total + task.verificationFailures.length, 0)],
-    ['项验证未执行', view.tasks.reduce((total, task) => total + task.verificationPending.length, 0)],
-    ['项历史验证未判定', view.tasks.reduce((total, task) => total + task.verificationUnclassified.length, 0)],
-    ['项任务未记录验证', view.tasks.filter(task => !task.verification.length).length],
-    ['项阻塞记录待核对', view.tasks.filter(task => task.blockReason).length],
-    ['项任务结果未知，禁止重放', view.tasks.filter(task => task.outcomeUnknown).length],
+    ['项验证失败', count('failed')],
+    ['项验证未执行', count('pending')],
+    ['项历史验证未判定', count('historical')],
+    ['项任务仅有历史验证', count('imported')],
+    ['项任务未记录验证', count('missing')],
+    ['项阻塞记录待核对', count('blocked')],
+    ['项任务结果未知，禁止重放', count('unknown')],
   ] as const
   const warnings = counts.filter(([, count]) => count > 0).map(([label, count]) => `${count}${label}`)
-  return warnings.length ? `需注意：${warnings.join('；')}（详见展开详情）` : undefined
+  return `需注意：${warnings.join('；')}`
 }
 
-/** Default completion is bounded; detailed evidence remains available in the expanded report. */
-export function formatWorkflowCompletionSummaryText(view: WorkflowCompletionView) {
+function completionSummary(view: WorkflowCompletionView, theme?: ReportTheme) {
   const finalResult = view.finalTask?.completionSummary ?? view.finalTask?.task
-  const attention = completionAttention(view)
+  const items = workflowAttention(view)
+  const heading = `工作流完成 · ${view.progress.completed}/${view.progress.total} · ${brief(view.summary, theme ? 25 : 48)}`
+  const timing = formatWorkflowCompletionTimingLines(view)
   return [
-    `工作流完成：${summaryText(view.summary, 80)}`,
-    `结果：${finalResult ? summaryText(finalResult, 160) : '未记录最终结果'} · 任务 ${view.progress.completed}/${view.progress.total}`,
-    ...formatWorkflowCompletionTimingLines(view),
-    ...(attention ? [attention] : []),
-  ].join('\n')
+    theme ? section(theme, '◆ ' + heading) : heading,
+    ...(items.length ? [theme ? theme.fg('warning', theme.bold(attentionHeading(items))) : attentionHeading(items)] : []),
+    ...attentionLines(items, theme),
+    `结果：${finalResult ? brief(finalResult, theme ? 40 : 80) : '未记录最终结果'}`,
+    ...(theme ? [theme.fg('muted', timing[2])] : timing),
+  ]
+}
+
+export function formatWorkflowCompletionSummaryText(view: WorkflowCompletionView) {
+  return completionSummary(view).join('\n')
 }
 
 /** Shared recorded basis for model reports, expanded inspection, and deterministic delivery. */
@@ -150,14 +161,10 @@ export function renderWorkflowTaskCompletion(
       continuationLine,
     ].join('\n'), 0, 0)
   }
-  const summaryLines = formatWorkflowTaskCompletionSummaryText(view).split('\n').slice(1)
+  const [heading, ...summaryLines] = taskSummary(view, theme)
   return new Text([
-    section(theme, '◆ 任务完成报告'),
-    ...summaryLines.map(line => line.startsWith('验证未通过：')
-      ? theme.fg('error', line)
-      : line.startsWith('结果：')
-        ? theme.fg('success', line)
-        : theme.fg('text', line)),
+    section(theme, '◆ ' + heading),
+    ...summaryLines,
     continuationLine,
   ].join('\n'), 0, 0)
 }
@@ -169,13 +176,5 @@ export function renderWorkflowCompletion(view: WorkflowCompletionView, theme: Re
       theme.fg('text', formatWorkflowCompletionDetailsText(view)),
     ].join('\n'), 0, 0)
   }
-  const [heading, ...summaryLines] = formatWorkflowCompletionSummaryText(view).split('\n')
-  return new Text([
-    section(theme, '◆ ' + heading),
-    ...summaryLines.map(line => line.startsWith('需注意：')
-      ? theme.fg('warning', line)
-      : /^(?:开始时间|结束时间|总耗时)：/u.test(line)
-        ? theme.fg('muted', line)
-        : theme.fg('text', line)),
-  ].join('\n'), 0, 0)
+  return new Text(completionSummary(view, theme).join('\n'), 0, 0)
 }

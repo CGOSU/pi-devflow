@@ -1,4 +1,6 @@
 import { isObject as isRecord } from '../../src/value-guards.ts'
+import { hydrateWorkflowState } from '../../src/workflow-hydration.ts'
+import { priorTaskAttention } from './workflow-attention.ts'
 import type { WorkflowCompletionView, WorkflowTaskCompletionView } from './workflow-completion-view.ts'
 import type { WorkflowStatusView } from './workflow-status-view.ts'
 
@@ -34,6 +36,11 @@ function isOptionalString(value: unknown) {
   return value === undefined || typeof value === 'string'
 }
 
+function isOptionalAttention(value: unknown) {
+  return value === undefined || (Array.isArray(value) && value.every(item =>
+    isRecord(item) && typeof item.kind === 'string' && typeof item.text === 'string'))
+}
+
 function isOptionalIdentifier(value: unknown) {
   return value === undefined || (typeof value === 'string'
     && value.trim().length > 0
@@ -59,6 +66,7 @@ function isCompletionTaskView(value: unknown): value is NonNullable<WorkflowComp
     && typeof value.task === 'string'
     && isOptionalString(value.completionSummary)
     && isOptionalString(value.implementationRationale)
+    && isOptionalAttention(value.attention)
     && Array.isArray(value.verificationFailures)
     && value.verificationFailures.every(failure => typeof failure === 'string')
 }
@@ -110,6 +118,8 @@ function isWorkflowStatusView(value: unknown): value is WorkflowStatusView {
         || (elapsed.kind === 'available' && typeof elapsed.milliseconds === 'number' && Number.isFinite(elapsed.milliseconds)))
       && Array.isArray(value.tasks)
       && isRecord(value.pause)
+      && isOptionalAttention(value.pause.attention)
+      && isOptionalString(value.pause.planSummary)
       && Array.isArray(value.pause.blockedTasks)
 }
 
@@ -171,7 +181,17 @@ export function workflowPresentationFromDetails(details: unknown): PresentationR
     }
   }
   if (presentation.kind === 'workflow-status' && isWorkflowStatusView(presentation.view)) {
-    return { ok: true, value: { kind: 'workflow-status', view: presentation.view } }
+    const view = presentation.view
+    // Older presentations kept verification only in the accompanying workflow snapshot.
+    if (view.kind === 'workflow' && !view.pause.attention && details.workflowId === view.identity.action.workflowId) {
+      const snapshot = hydrateWorkflowState(details)
+      if (snapshot.ok) {
+        const attention = priorTaskAttention(snapshot.value.tasks, view.pause.reason.kind === 'session-handoff')
+        const pause = { ...view.pause, attention, planSummary: view.planSummary }
+        return { ok: true, value: { kind: 'workflow-status', view: { ...view, pause } } }
+      }
+    }
+    return { ok: true, value: { kind: 'workflow-status', view } }
   }
   if (presentation.kind === 'task-completion'
     && isWorkflowTaskCompletionView(presentation.view)

@@ -1,9 +1,12 @@
 import type { ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent'
+import { isDeepStrictEqual } from 'node:util'
 import { parseTaskMemoryIdentity } from '../../src/task-memory-parsing.ts'
+import { isArchitectReadOnlyTool } from '../../src/tool-classification.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import { hydrateWorkflowState } from '../../src/workflow.ts'
 import type { RuntimeStateView, WorkflowActionIdentity, WorkflowHandoffIdentity } from '../runtime-state.ts'
 import { toolResultFailed } from '../workflow/task-memory-runtime.ts'
+import { ARCHITECT_CODEMODE } from './architect-permissions.ts'
 import { type ContextGroup, type ContextMessage, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, verifyPersistedWorkflowSnapshot } from './role-context-protocol.ts'
 
 type Completion = { source: number, identity: WorkflowActionIdentity & { status: 'completed', updatedAt?: number } }
@@ -101,8 +104,64 @@ function matchesCompletion(group: ContextGroup, messages: ContextMessage[], call
     })
 }
 
+function planningRead(message: ContextMessage) {
+  if (message.role !== 'toolResult')
+    return false
+  if (isRecord(message.details) && message.details.calls !== undefined)
+    return false
+  if (message.toolName === ARCHITECT_CODEMODE)
+    return message.nestedCalls?.complete === true && message.nestedCalls.calls.length > 0 && message.nestedCalls.calls.every(call => isArchitectReadOnlyTool(call.name))
+  return isArchitectReadOnlyTool(message.toolName) && message.nestedCalls === undefined
+}
+
+// Walk both histories backwards from a verified plan. Stop at the first turn
+// boundary, changed message, explanation, failed lookup or non-query tool.
+function omitPlanningReads(start: Start, groups: ContextGroup[], messages: ContextMessage[], branch: readonly SessionEntry[], results: RecordedResults, omitted: Set<ContextMessage>) {
+  const plan = groups[start.position - 1]
+  if (plan?.calls.length !== 1 || plan.lastIndex >= groups[start.position].indices[0])
+    return
+  const [call] = plan.calls
+  const head = messages[plan.indices[0]]
+  const receipt = messages[plan.lastIndex]
+  if (call.name !== 'task_workflow' || !isRecord(call.arguments) || call.arguments.action !== 'plan'
+    || head.role !== 'assistant' || head.stopReason !== 'toolUse' || head.errorMessage
+    || receipt.role !== 'toolResult' || receipt.toolName !== call.name || !succeeded(receipt))
+    return
+  const saved = results.get(call.id)
+  if (!saved || saved.index >= start.branchIndex || !isDeepStrictEqual(saved.result, receipt))
+    return
+  const snapshot = branch[saved.index - 1]
+  if (snapshot?.type !== 'custom' || snapshot.customType !== 'pi-init-workflow')
+    return
+  const parsed = hydrateWorkflowState(snapshot.data)
+  if (!parsed.ok || parsed.value.continuation?.kind !== 'schedule' || parsed.value.continuation.reason !== 'plan-created')
+    return
+  const { workflowId, sessionId } = start.last
+  const identity = { workflowId, sessionId, status: 'running', planVersion: 0, recoveryGeneration: 0, updatedAt: parsed.value.updatedAt }
+  if (!identityMatches(parsed.value, identity) || !identityMatches(receipt.details, identity))
+    return
+
+  let cursor = saved.index - 2
+  function matchesPrevious(message: ContextMessage) {
+    while (branch[cursor]?.type === 'custom')
+      cursor--
+    const entry = branch[cursor--]
+    return entry?.type === 'message' && isDeepStrictEqual(entry.message, message)
+  }
+  if (!matchesPrevious(head))
+    return
+  for (let position = start.position - 2; position >= 0; position--) {
+    const group = groups[position]
+    if (!successfulTools(group, messages, results, -1, saved.index)
+      || !group.indices.slice(1).every(index => planningRead(messages[index]))
+      || !group.indices.toReversed().every(index => matchesPrevious(messages[index])))
+      break
+    group.indices.forEach(index => omitted.add(messages[index]))
+  }
+}
+
 /** Retire only tool traffic inside verified workflow intervals. Ordinary turns between them stay intact. */
-export function completedWorkflowOmissions(state: RuntimeStateView, messages: ContextMessage[], ctx: ExtensionContext) {
+export function completedWorkflowBoundary(state: RuntimeStateView, messages: ContextMessage[], ctx: ExtensionContext) {
   const workflow = state.workflowState
   if (workflow?.status !== 'completed' || state.runtimeDisposed || state.workflowRestoreError || state.pendingWorkflowRecovery || state.roleRecoveryPersistenceFailed)
     return
@@ -149,6 +208,7 @@ export function completedWorkflowOmissions(state: RuntimeStateView, messages: Co
       const closing = records.calls.get(call.id)
       if (!closing || closing.source <= lastAnchor || !matchesCompletion(group, messages, call, closing, start.last))
         return
+      omitPlanningReads(start, groups, messages, branch, records.results, omitted)
       for (const prior of groups.slice(start.position, position)) {
         if (prior.lastIndex >= group.indices[0])
           return
@@ -160,7 +220,7 @@ export function completedWorkflowOmissions(state: RuntimeStateView, messages: Co
       if (closing.source === source.index) {
         if (!omitted.size || messages.slice(group.lastIndex + 1).some(isManagedHandoffMessage))
           return
-        return omitted
+        return { omitted, toolCallId: call.id }
       }
       start = undefined
     }

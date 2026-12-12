@@ -1,6 +1,7 @@
 import { workflowProgress } from '../../src/workflow.ts'
 import type { WorkflowState } from '../runtime-state.ts'
 import { displayTaskPauseReason, workflowPauseReasonLabel } from './workflow-pause-labels.ts'
+import { priorTaskAttention, type Attention } from './workflow-attention.ts'
 
 export type WorkflowPauseAction
   = | { kind: 'verify-external-effects' }
@@ -23,6 +24,8 @@ export type WorkflowPauseReason = {
 }
 
 export type WorkflowPauseView = {
+  planSummary?: string
+  attention?: Attention[]
   progress: { completed: number, total: number, currentTaskId?: string }
   reason: WorkflowPauseReason
   blockedTasks: WorkflowPauseBlock[]
@@ -79,7 +82,7 @@ export function createWorkflowPauseView(state: WorkflowState): WorkflowPauseView
       recoverySteps: recoveryStepsForTask(task),
     }))
   const reason = describePauseReason(state)
-  const recoverySteps: WorkflowPauseAction[] = blockedTasks.length > 0
+  const recoverySteps: WorkflowPauseAction[] = blockedTasks.length > 0 && reason.kind !== 'session-handoff'
     ? []
     : reason.code === 'session-handoff-review'
       ? [{ kind: 'fresh-session' }, { kind: 'resume' }]
@@ -92,6 +95,8 @@ export function createWorkflowPauseView(state: WorkflowState): WorkflowPauseView
             : []
   const progress = workflowProgress(state)
   return {
+    ...(reason.kind === 'architecture-review' ? { planSummary: state.plan.summary } : {}),
+    attention: priorTaskAttention(state.tasks, reason.kind === 'session-handoff'),
     progress: {
       completed: progress.completed,
       total: progress.total,

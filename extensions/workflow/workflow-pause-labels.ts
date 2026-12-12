@@ -25,7 +25,7 @@ export function workflowPauseReasonLabel(reason: string | undefined): string {
     case 'session-handoff-imported':
       return '新session导入待核对；在此执行workflow fresh完成激活'
     case 'architecture-review':
-      return '等待架构师审阅；审阅后执行 /devflow workflow resume'
+      return '等待你审阅计划，确认后执行 /devflow workflow resume'
     case 'handoff-outcome-unknown':
       return '任务执行结果未知；先核对可能的外部副作用'
     case 'legacy-execution-outcome-unknown':

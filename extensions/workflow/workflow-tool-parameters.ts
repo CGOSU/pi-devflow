@@ -61,5 +61,5 @@ export const taskWorkflowParameters = Type.Object({
     details: Type.String({ minLength: 1, description: '真实结果、失败原因或未执行原因；不得用说明文字覆盖 status' }),
   }, { additionalProperties: false }), { minItems: 1, description: 'complete 必填。后置人工或系统验收可标为未执行，允许如实记录未通过项。' })),
   outcomeUnknown: Type.Optional(Type.Boolean({ description: 'block时报告已执行操作或副作用结果未知；尚未验证或等待人工验收不属于此状态。仅增加保护，不授权清除未知状态或自动重试' })),
-  reason: Type.Optional(Type.String()),
+  reason: Type.Optional(Type.String({ description: 'block 时首行写需要用户回答的具体问题或解除阻塞的动作。无需用户决策时直说阻塞原因。补充证据另起一行以“依据：”开头，仅在详情中展示。省去进度流水和恢复命令。' })),
 })
