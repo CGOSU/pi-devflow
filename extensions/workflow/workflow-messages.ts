@@ -1,3 +1,5 @@
+import { assessWorkflowTasks } from '../../src/workflow-assessment.ts'
+import { formatIssue, issueReference } from './workflow-attention.ts'
 import { notifyWorkflow } from './workflow-store.ts'
 import type { DispatchOutcome } from './dispatch-outcome.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
@@ -67,12 +69,13 @@ export function createWorkflowMessages(
     const identity = workflowHandoffIdentity(workflowState)
     if (!identity || identity.taskId !== taskId)
       throw new Error(`任务 ${taskId} 缺少活动交接身份`)
+    const assessments = assessWorkflowTasks(workflowState.tasks)
     const dependencyIds = new Set(task.dependsOn)
     const completed = workflowState.tasks
       .filter(item => item.status === 'completed' && dependencyIds.has(item.id))
       .map((item) => {
         const sources = item.verificationEvidenceIds ?? (ctx && deps.dependencyEvidenceIds?.(ctx, item.id))
-        return dependencyRecord(item, sources ?? [])
+        return dependencyRecord(item, sources ?? [], assessments[item.id])
       })
 
     return [
@@ -80,6 +83,9 @@ export function createWorkflowMessages(
       `工作流目标：${workflowState.plan.summary}`,
       workflowState.plan.constraints.length > 0 ? `架构约束：\n${workflowState.plan.constraints.map(item => `- ${item}`).join('\n')}` : '',
       completed.length > 0 ? `当前任务直接依赖成果：\n${completed.join('\n')}` : '',
+      task.dependsOn.some(id => assessments[id]?.issues.some(issue => issue.id))
+        ? '仅在本任务范围内实际解决遗留事项后，用 complete.resolutions 关联 issueId、本次通过项和成功来源。未解决项自动保留，不要重复登记。'
+        : '',
       task.goalId ? `目标归属与约束（同一执行队列）：${JSON.stringify(workflowState.goals?.find(goal => goal.id === task.goalId))}` : '',
       `队列优先级：${task.priority ?? 0}；先满足依赖，再比较优先级。`,
       `当前任务（${task.id}，角色 ${task.role}）：${task.task}`,
@@ -178,6 +184,7 @@ export function createWorkflowMessages(
     const request = workflow?.pendingRevision
     if (!workflow || !request)
       throw new Error('当前没有待处理重规划')
+    const assessments = assessWorkflowTasks(workflow.tasks)
     const dependencies = new Set(workflow.tasks.filter(task => task.status === 'pending').flatMap(task => task.dependsOn))
     const tasks = workflow.tasks
       .filter(task => (task.status !== 'completed' && task.status !== 'superseded') || dependencies.has(task.id))
@@ -189,18 +196,21 @@ export function createWorkflowMessages(
         completionSummary: task.completionSummary,
         implementationRationale: task.implementationRationale,
         verification: task.verification,
+        ...(assessments[task.id].resolved.length ? { resolvedIssueIds: assessments[task.id].resolved.map(item => item.issue.id) } : {}),
         ...(task.delivery
           ? {
               changes: task.delivery.changes?.map(item => item.path),
               omittedChanges: task.delivery.omittedChanges,
               receipts: task.delivery.receipts?.map(item => item.summary),
-              followUps: task.delivery.followUps,
             }
           : {}),
         outcomeUnknown: task.outcomeUnknown,
         blockReason: task.blockReason,
         ...(task.status === 'blocked' ? { role: task.role, files: task.files, acceptanceCriteria: task.acceptanceCriteria } : {}),
       }))
+    const outstanding = workflow.tasks.flatMap(task => task.status === 'completed'
+      ? assessments[task.id].issues.map(item => dependencies.has(task.id) ? issueReference(formatIssue(item)) : item.id ?? task.id + ' · ' + item.kind)
+      : [])
     return [
       '[PI-INIT 工作流重规划]',
       architectRuntimeGuidance(deps.pi, state, ctx),
@@ -209,6 +219,7 @@ export function createWorkflowMessages(
       '待处理方向：' + request.direction,
       ...(request.reviewRequired ? ['只按用户方向修订。提交后仍待用户审阅，不执行任务。'] : []),
       '已有任务与真实成果：' + JSON.stringify(tasks),
+      ...(outstanding.length ? ['当前遗留事项（只列编号的条目可用 status(detail=full) 核对，需处理时让新任务直接依赖来源任务）：' + JSON.stringify(outstanding)] : []),
       request.kind === 'goal' ? '新目标插入同一队列，不建子工作流。用 retainTaskIds 显式保留所有有效的 pending 任务。' : '只调整后续计划，用 retainTaskIds 保留有效的 pending 任务，已完成成果自动保留。澄清受阻任务的疑问后，用新任务 ID 把结论和剩余工作交回原执行角色，保留既定验收并更新受影响的依赖。',
       request.kind === 'goal' ? '顶层 constraints 仅约束新目标，原计划约束继续有效。' : '共同约束不变就省略顶层 constraints。需要变更时传完整的新列表，仅明确撤销全部时传 []。',
       '关键疑问只补查缺失的事实。仍无法判断时向用户说明缺口及影响，等待答复，不猜测或派回同一疑问。方向明确后调用 task_workflow(action="replan", summary=..., tasks=[...], retainTaskIds=[...])。未知结果须先核对副作用，由用户明确确认，不自动重试。',

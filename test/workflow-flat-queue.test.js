@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createWorkflowState, getNextWorkflowTask, hydrateWorkflowState, startWorkflowTask, completeWorkflowTask, blockWorkflowTask, setWorkflowHandoffPhase, markWorkflowTaskStarted, cloneState, requestWorkflowReplan, markWorkflowTaskOutcomeUnknown, applyWorkflowReplan } from '../src/workflow.ts'
 import { requestWorkflowGoal, createWorkflowGoalState, workflowGoalProgress } from '../src/workflow-goals.ts'
 import { createWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
-import { formatWorkflowGoalTreeText, formatWorkflowStatusText } from '../extensions/workflow/workflow-status-renderer.ts'
+import { formatWorkflowStatusText } from '../extensions/workflow/workflow-status-renderer.ts'
 
 function task(id, priority = 0, dependsOn = []) {
   return { id, task: id, files: ['src'], acceptanceCriteria: ['已验证'], priority, dependsOn }
@@ -141,11 +141,9 @@ test('目标分组按验收汇总展示，不把分组结束当作父目标成�
   const queued = insert()
   const next = complete(queued, 'inserted')
   const view = createWorkflowStatusView(next, { workflowDispatchInFlight: false }, 120)
-  const text = formatWorkflowGoalTreeText(view)
-  assert.match(text, /共享队列，不挂起父目标/)
-  assert.match(text, /新目标 · 已验收 · 1\/1/)
+  const text = formatWorkflowStatusText(view)
+  assert.match(text, /目标归属 JSON.*共享队列.*新目标.*"completed":1,"total":1,"status":"completed"/)
   assert.doesNotMatch(text, /等待子目标/)
-  assert.match(formatWorkflowStatusText(view), /目标归属 JSON/)
   assert.equal(next.status, 'running')
   next.tasks[1].delivery = { followUps: ['核对迁移窗口'] }
   assert.equal(workflowGoalProgress(next)[0].status, 'review-required')

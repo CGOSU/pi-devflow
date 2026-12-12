@@ -3,7 +3,7 @@ import type { ContextEventResult, ExtensionContext } from '@earendil-works/pi-co
 import { workflowActionIdentity } from '../../src/workflow.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
-import { type ContextMessage, branchContainsExactlyOneAnchor, carriesUserConstraints, failOpen, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, messageRecord, verifyPersistedWorkflowSnapshot } from './role-context-protocol.ts'
+import { type ContextMessage, branchContainsExactlyOneAnchor, protectedHistoryGroup, failOpen, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, messageRecord, verifyPersistedWorkflowSnapshot } from './role-context-protocol.ts'
 
 // Internal runtime state only: persisted message labels never establish this boundary.
 export function isWaitingWorkflowBoundary(state: ExtensionRuntimeState) {
@@ -44,12 +44,7 @@ export function waitingContextView(state: ExtensionRuntimeState, messages: Conte
     const groups = groupToolMessages(messages)
     if (!groups)
       return fail('历史工具调用/结果配对不完整，保留完整输入')
-    const kept = new Set(groups.filter(group => group.failed || group.indices.some(index => index > indices[0])
-      || group.indices.some((index) => {
-        const message = messageRecord(messages[index])
-        return carriesUserConstraints(message?.role) || (message?.role === 'custom' && !isManagedHandoffMessage(message))
-          || (message?.role === 'assistant' && typeof message.errorMessage === 'string' && message.errorMessage.length > 0)
-      })).flatMap(group => group.indices))
+    const kept = new Set(groups.filter(group => group.lastIndex > indices[0] || protectedHistoryGroup(group, messages)).flatMap(group => group.indices))
     const selected = messages.filter((message, index) => kept.has(index) && !isManagedHandoffMessage(message)
       && messageRecord(message)?.customType !== 'pi-init-workflow-waiting-context')
     const snapshot = { ...workflowActionIdentity(workflow), sourceEntryId: source.entryId, plan: workflow.plan, status: workflow.status, continuation: workflow.continuation, tasks: workflow.tasks.map(task => ({ taskId: task.id, role: task.role, status: task.status, blockReason: task.blockReason, outcomeUnknown: task.outcomeUnknown, resultRef: task.completionSummary || task.verification?.length ? task.id : undefined })) }

@@ -1,6 +1,6 @@
-import { Text, type SelectItem } from '@earendil-works/pi-tui'
+import { Text } from '@earendil-works/pi-tui'
 import type { ReportTheme } from '../report-theme.ts'
-import { attentionLines } from './workflow-attention.ts'
+import { attentionHeading, attentionLines, issueReference } from './workflow-attention.ts'
 import { deliveryDetails } from './workflow-task-record.ts'
 import { formatWorkflowPauseBlockLines, pauseActionLines, pauseSummaryLines } from './workflow-pause-renderer.ts'
 import type { WorkflowStatusActivity, WorkflowStatusView } from './workflow-status-view.ts'
@@ -111,7 +111,7 @@ export function formatWorkflowStatusText(view: WorkflowStatusView) {
   }
   if (view.status === 'paused' && (!view.pause.blockedTasks.length || view.pause.reason.kind === 'session-handoff'))
     lines.push(...pauseActionLines(view.pause))
-  lines.push(...formatWorkflowPauseBlockLines(view.pause), ...attentionLines(view.pause.attention ?? []))
+  lines.push(...formatWorkflowPauseBlockLines(view.pause), ...(view.pause.attention ?? []).map(issueReference))
   if (view.pendingRevision) {
     lines.push(`待处理 revision：${view.pendingRevision.revisionId}`)
     lines.push(`用户方向：${view.pendingRevision.direction}`)
@@ -123,20 +123,17 @@ export function formatWorkflowStatusText(view: WorkflowStatusView) {
         : TASK_DURATION_UNAVAILABLE}`
       : ''
     const heading = `- [${task.status}] ${task.id} · ${task.role} · ${task.task}${task.goalId ? ` · 归属：${task.goalId}` : ''}${task.priority !== undefined ? ` · 优先级：${task.priority}` : ''}${duration}${task.completionSummary ? ` · ${task.completionSummary}` : ''}`
-    return [heading, ...task.dependencyDetails ?? [], ...deliveryDetails(task.delivery, { includeFollowUps: false })].join('\n  ')
+    return [heading, ...task.dependencyDetails ?? [], ...task.resolved ?? [], ...deliveryDetails(task.delivery)].join('\n  ')
   }))
   return lines.join('\n')
-}
-
-export function formatWorkflowStatusDetailsText(view: WorkflowStatusView) {
-  return formatWorkflowStatusText(view)
 }
 
 /** Concise user-facing status; technical identities remain available in expanded details. */
 export function formatWorkflowStatusSummaryText(view: WorkflowStatusView, theme?: ReportTheme) {
   if (view.kind !== 'workflow')
     return formatWorkflowStatusText(view)
-  const headline = `${workflowStatusActivityLabel(view.activity)} · 已完成 ${view.progress.completed}/${view.progress.total}`
+  const progress = `已完成 ${view.progress.completed}/${view.progress.total}`
+  const headline = view.activity === 'completed' ? progress : workflowStatusActivityLabel(view.activity) + ' · ' + progress
   if (view.activity === 'paused') {
     return [
       '工作流' + headline,
@@ -147,7 +144,9 @@ export function formatWorkflowStatusSummaryText(view: WorkflowStatusView, theme?
   }
   const lines = [
     headline,
-    ...(view.activity === 'completed' ? attentionLines(view.pause.attention ?? [], theme) : []),
+    ...(view.activity === 'completed'
+      ? attentionLines(view.pause.attention ?? [], theme)
+      : view.pause.attention?.length ? [attentionHeading(view.pause.attention)] : []),
     `目标：${view.planSummary}`,
     ...(view.recovery ? [`执行阻断：${view.recovery.message}`, `下一步：${view.recovery.nextAction}`] : []),
     ...(view.progressDiagnosis?.status === 'suspected-loop'
@@ -166,70 +165,12 @@ export function formatWorkflowStatusSummaryText(view: WorkflowStatusView, theme?
   return lines.join('\n')
 }
 
-/** Current workflow plus goal groups sharing its execution queue. */
-export function formatWorkflowGoalTreeText(view: WorkflowStatusView) {
-  if (view.kind !== 'workflow')
-    return ''
-  const lines = [
-    '目标树：',
-    `└── ● ${view.planSummary} · 当前 · ${workflowStatusActivityLabel(view.activity)} · 已完成 ${view.progress.completed}/${view.progress.total}`,
-  ]
-  if (view.goals?.length) {
-    lines.push('目标归属（共享队列，不挂起父目标）：')
-    const appendGroup = (parentId: string, depth: number) => {
-      for (const goal of view.goals ?? []) if (goal.parentId === parentId) {
-        const status = goal.status === 'completed' ? '已验收' : goal.status === 'blocked' ? '受阻' : goal.status === 'in_progress' ? '执行中' : goal.status === 'review-required' ? '待验收' : goal.status === 'inactive' ? '无活动任务' : '待执行'
-        lines.push('  '.repeat(depth) + '└─ ' + goal.summary + ' · ' + status + ' · ' + goal.completed + '/' + goal.total)
-        appendGroup(goal.id, depth + 1)
-      }
-    }
-    appendGroup(view.identity.action.workflowId, 0)
-  }
-  return lines.join('\n')
-}
-
-export function formatWorkflowStatusPanelSummary(view: WorkflowStatusView) {
-  const summary = formatWorkflowStatusSummaryText(view)
-  if (view.kind !== 'workflow')
-    return summary
-  const conciseLines = summary.split('\n').filter(line =>
-    !line.startsWith('目标：')
-    && !line.startsWith('正在处理子目标；')
-    && !line.startsWith('已返回子目标：'),
-  )
-  return [...conciseLines, formatWorkflowGoalTreeText(view)].join('\n')
-}
-
 export function formatWorkflowControlCenterLabel(view: WorkflowStatusView) {
   if (view.kind === 'no-workflow')
     return '无活动工作流'
   if (view.kind === 'restore-error')
     return `工作流恢复失败（${view.code}）`
   return `${workflowStatusActivityLabel(view.activity)} · 已完成 ${view.progress.completed}/${view.progress.total}`
-}
-
-export function workflowStatusTaskItems(view: WorkflowStatusView): SelectItem[] {
-  if (view.kind === 'workflow' && view.tasks.length > 0) {
-    return view.tasks.map((task) => {
-      const taskStatus = task.status === 'completed'
-        ? '✓ 已完成'
-        : task.status === 'in_progress'
-          ? '● 进行中'
-          : task.status === 'blocked'
-            ? '! 已阻塞'
-            : '○ 待处理'
-      return {
-        value: task.id,
-        label: `${taskStatus} · ${task.id}`,
-        description: task.task,
-      }
-    })
-  }
-  return [{
-    value: 'close',
-    label: view.kind === 'restore-error' ? '工作流恢复失败' : '当前没有活动工作流',
-    description: formatWorkflowStatusText(view),
-  }]
 }
 
 export function workflowStatusBar(view: WorkflowStatusView): { text: string, color: 'accent' | 'warning' | 'error' } | undefined {
@@ -274,7 +215,7 @@ export function renderWorkflowStatusResult(view: WorkflowStatusView, expanded: b
   }
   if (expanded) {
     return new Text(
-      `${theme.fg('accent', theme.bold('工作流详情'))}\n${formatWorkflowStatusDetailsText(view)}`,
+      `${theme.fg('accent', theme.bold('工作流详情'))}\n${formatWorkflowStatusText(view)}`,
       0,
       0,
     )

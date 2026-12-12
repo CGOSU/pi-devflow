@@ -47,7 +47,7 @@ function classify(event: string, data: Data) {
     [event === 'context.budget_checked' && ['failed', 'error'].includes(String(data.decision)), { category: 'context-budget', code: 'BUDGET_DECISION' }],
     [event === 'runtime.failure' || (event.startsWith('pi-init.') && isGlobalDiagnosticEvent(event)), { category: 'runtime-failure', code }],
     [event === 'role.handoff_dispatch_unknown', { category: 'outcome-unknown', code: 'HANDOFF_DISPATCH_UNKNOWN' }],
-    [event === 'workflow.delivery.fallback_failed', { category: 'delivery-failure', code: 'FALLBACK_FAILED' }],
+    [event === 'workflow.delivery.report_failed', { category: 'delivery-failure', code: 'REPORT_FAILED' }],
     [event === 'compaction.long_wait', { category: 'suspected-stall', code: 'COMPACTION_LONG_WAIT' }],
   ])
 }

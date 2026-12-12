@@ -6,7 +6,7 @@ import { taskWorkflowParameters } from '../extensions/workflow/workflow-tool-par
 import { parseWorkflowVerification, restoreWorkflowVerification, formatWorkflowVerification, hasCurrentWorkflowVerification } from '../src/workflow-verification.ts'
 import { createWorkflowState, startWorkflowTask, completeWorkflowTask, hydrateWorkflowState, requestWorkflowReplan } from '../src/workflow.ts'
 import { createWorkflowTaskCompletionView, createWorkflowCompletionView } from '../extensions/workflow/workflow-completion-view.ts'
-import { formatWorkflowTaskCompletionSummaryText, formatWorkflowCompletionSummaryText, formatWorkflowCompletionText } from '../extensions/workflow/workflow-completion-renderer.ts'
+import { renderWorkflowTaskCompletion, formatWorkflowCompletionSummaryText, formatWorkflowCompletionText } from '../extensions/workflow/workflow-completion-renderer.ts'
 import { workflowPresentationFromDetails } from '../extensions/workflow/workflow-presentation.ts'
 
 function running() {
@@ -99,7 +99,7 @@ test('statuses alone determine failure, pending and success even when descriptio
   assert.ok(view.task.verificationFailures[0].includes('no errors, 0 failures'))
   assert.equal(view.task.verificationPending.length, 1)
   assert.deepEqual(view.task.verificationUnclassified, [])
-  assert.ok(formatWorkflowTaskCompletionSummaryText(view).includes('未执行'))
+  assert.ok(renderWorkflowTaskCompletion(view, 'next-task', { fg: (_, text) => text, bold: text => text }).render(160).join('\n').includes('未执行'))
   const completionView = createWorkflowCompletionView(state, state.tasks[0])
   assert.ok(formatWorkflowCompletionSummaryText(completionView).includes('1项验证失败'))
   assert.ok(formatWorkflowCompletionText(completionView).includes('no errors, 0 failures'))
@@ -128,7 +128,7 @@ test('historical strings remain byte-for-byte unclassified facts and cannot beco
   assert.deepEqual(view.task.verificationFailures, [])
   assert.deepEqual(view.task.verificationPending, [])
   assert.equal(view.task.verificationUnclassified.length, 4)
-  assert.ok(formatWorkflowTaskCompletionSummaryText(view).includes('未判定'))
+  assert.ok(renderWorkflowTaskCompletion(view, 'next-task', { fg: (_, text) => text, bold: text => text }).render(160).join('\n').includes('未判定'))
   assert.equal(hasCurrentWorkflowVerification(original), false)
   assert.equal(parseWorkflowVerification(original).ok, false)
 })

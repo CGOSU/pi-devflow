@@ -86,11 +86,15 @@ node scripts/handoff-report.js /path/to/project/.pi/logs/handoff.jsonl
 
 ## 根工作流最终报告
 
-根终态 complete 不再 terminate 当前回合；中间任务、重规划和子流程交接仍维持原语义。运行时为本次根完成建立短生命周期交付收据，向模型提供全体已记录任务摘要、取舍、验证（含失败/未执行）及历史取消/未知副作用作为数据；报告阶段不重新调查、轮询或执行 Git。receipt 只绑定当前 session/workflow/plan/recovery/role/context 身份，不改历史或持久化 schema。
+根任务 `complete` 成功后，运行时绑定本次会话、工作流、计划、恢复代次和角色，为已记录的交付事实生成报告。模型只简述影响或需要用户决定的原因。该阶段禁止工具调用和 Git 操作。中间任务和重规划交接沿用原有调度。
 
-正常 assistant stop 且有文本时，按原文核对每条未决事项与计时行。若有遗漏，settled 时只补发缺少的行。改写的行可能再次显示。若没有正常回复，settled 时改发完整摘要。报告阶段的工具提案仍被阻止。补发最多一次，使用 `triggerTurn=false`。它不触发新的模型回合，不恢复/重试任务，不自动 commit/push；派发失败仅本地展示并明确未确认，不自动重发。真实用户输入、新回合和 session/实际 branch 切换清除旧收据，reload 不自动补发历史完成报告。
+回合结算时，无论模型是否写出解释，运行时都用 `triggerTurn=false` 派发一次报告，逐条显示当前未决事项。报告使用纯文本逐行着色，避免 Markdown 吞掉检查内容。只有当前分支的 TUI 已展示对应报告，完成工具结果才折叠为计数。报告发送被打断时，工具摘要仍逐项显示未决事项。展开可见原始结果和解决依据。用户输入、新回合、会话切换和实际分支切换会清除旧收据。重新加载不会补发历史报告。
 
-日志 `workflow.delivery.*` 区分 prepared、context_projected/context_preserved、assistant_delivered、tool_aborted、fallback_delivered/fallback_failed，只记元数据，不写报告正文。未记录的 Git 状态或验证不能被推断为成功，也不应为填写报告执行新 Git 检查。工作流默认统一收尾；初始归属基线、必要的局部差异/冲突检查及真实提交前刷新仍须保留。
+日志 `workflow.delivery.*` 只记事件元数据。可按以下顺序排查。
+
+- `prepared` 表示本次完成结果已准备。历史选择依次考虑 `completed_view_shared`、`task_prefix_retained`、`context_projected`。无法安全投影时记录 `context_preserved`。
+- `context_over_budget` 表示保留必要内容并预留输出空间后仍预计超窗。宿主可中止且无排队消息时跳过模型解释。中止报告阶段的工具调用会记录 `tool_aborted`。
+- `report_dispatched` 表示已调用宿主派发接口，不能证明异步落盘。`report_failed` 表示捕获到派发失败，此时尝试本地提示且不重发。旧版的模型逐行复述、漏项补发和对应事件已退役。
 
 ## 工具与文件观察
 

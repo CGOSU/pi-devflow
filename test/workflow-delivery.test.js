@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWorkflowDelivery } from '../extensions/workflow/workflow-delivery.ts'
+import { renderWorkflowPresentation } from '../extensions/workflow/workflow-result-renderer.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createWorkflowCompletionView } from '../extensions/workflow/workflow-completion-view.ts'
 import { formatWorkflowCompletionSummaryText, formatWorkflowCompletionText, formatWorkflowCompletionTimingLines } from '../extensions/workflow/workflow-completion-renderer.ts'
@@ -40,19 +41,20 @@ const result = id => ({ role: 'toolResult', toolCallId: id, content: [] })
 const final = text => ({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } })
 
 test('root-only prepare and immutable whole-workflow evidence', () => {
-  for (const condition of ['root', 'running', 'cancelled']) {
+  for (const condition of ['root', 'running', 'paused', 'cancelled']) {
     const f = fixture()
-    if (condition === 'running')
-      f.state.workflowState.status = 'running'
-    if (condition === 'cancelled')
-      f.state.workflowState.status = 'cancelled'
+    if (condition !== 'root')
+      f.state.workflowState.status = condition
     const before = structuredClone(f.state.workflowState)
-    f.controller.prepare('complete')
+    const reportId = f.controller.prepare('complete')
+    assert.equal(Boolean(reportId), condition === 'root')
+    assert.equal(f.controller.prepare('complete'), undefined)
     f.emit('agent_settled')
     assert.equal(f.sent.length, condition === 'root' ? 1 : 0)
     if (condition === 'root') {
       const [message, options] = f.sent[0]
       assert.equal(message.display, true)
+      assert.equal(message.details.reportId, reportId)
       assert.deepEqual(options, { triggerTurn: false })
       assert.equal(message.content, formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)))
       assert.match(message.content, /2项验证失败/)
@@ -82,17 +84,82 @@ test('默认工作流摘要有界，展开详情保留完整目标和逐项记�
   assert.ok(details.includes(longResult))
 })
 
-test('a timed answer that leaves out warnings receives only the missing items once', async () => {
+test('模型仅解释影响，引用任一提醒或计时都不改变程序交付的完整报告', async () => {
   const f = fixture()
+  const events = []
+  f.state.traceHandoff = (_ctx, event, data) => events.push({ event, data })
   f.controller.prepare('complete')
-  const lines = formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)).split('\n')
-  f.emit('message_end', final(lines.filter(line => !line.includes('skipped 2')).join('\n')))
+  const summary = formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState))
+  const warning = summary.split('\n').find(line => line.includes('skipped 2'))
+  assert.ok(warning)
+  f.emit('message_end', final('部署还需要验证。\n' + warning + '\n' + summary.split('\n').at(-1)))
+  assert.equal(f.sent.length, 0)
   await f.emit('agent_settled')
   await f.emit('agent_settled')
   assert.equal(f.sent.length, 1)
-  assert.match(f.sent[0][0].content, /未执行.*fixture check.*skipped 2/)
-  assert.doesNotMatch(f.sent[0][0].content, /开始时间|总耗时|Result 2|failure 1|skipped 1/)
+  assert.equal(f.sent[0][0].content, summary)
   assert.deepEqual(f.sent[0][1], { triggerTurn: false })
+  assert.deepEqual(events, [{ event: 'workflow.delivery.prepared', data: {} }, { event: 'workflow.delivery.report_dispatched', data: {} }])
+  assert.equal(f.emit('tool_call', { toolName: 'bash' }), undefined)
+  assert.equal(f.emit('context_with_system', { messages: [] }), undefined)
+})
+
+test('报告逐行按结构化颜色显示并保留 Markdown 字面量，旧文本不推断语义', async () => {
+  let renderer
+  const f = fixture({ registerMessageRenderer(type, render) {
+    assert.equal(type, 'pi-init-workflow-delivery-report')
+    renderer = render
+  } })
+  f.state.workflowState.tasks[0].delivery = { followUps: ['**部署** <!--仅预览-->'] }
+  f.controller.prepare('complete')
+  await f.emit('agent_settled')
+  const [message] = f.sent[0]
+  const theme = { fg: (color, text) => '<' + color + '>' + text }
+  const render = value => renderer(value, { outputPad: 0 }, theme).render(160).map(line => line.trimEnd())
+  const lines = render(message)
+  assert.equal(lines.length, message.content.split('\n').length)
+  assert.ok(lines.some(line => line.startsWith('<accent>工作流完成')))
+  assert.ok(lines.some(line => line.startsWith('<warning>') && line.includes('**部署** <!--仅预览-->')))
+  assert.ok(lines.some(line => line.startsWith('<warning>') && line.includes('[未执行]')))
+  assert.ok(lines.some(line => line.startsWith('<error>') && line.includes('[失败]')))
+  assert.doesNotMatch(JSON.stringify(message.details), /部署|fixture check/)
+  assert.deepEqual(render({ content: '[失败] 原样保留\n<!--备注-->' }), ['[失败] 原样保留', '<!--备注-->'])
+})
+
+test('只有同一报告在当前分支的 TUI 出现后，已创建的工具组件才折叠摘要', async () => {
+  let renderer
+  const f = fixture({ registerMessageRenderer(_type, render) {
+    renderer = render
+  } })
+  const reportId = f.controller.prepare('complete')
+  const view = { ...createWorkflowCompletionView(f.state.workflowState), reportId }
+  const theme = { fg: (_color, text) => text, bold: text => text }
+  const component = expanded => renderWorkflowPresentation({ kind: 'workflow-completion', view }, expanded, theme, f.controller.isReportDisplayed)
+  const tool = component(false)
+  const summary = () => tool.render(160).join('\n')
+  assert.match(summary(), /skipped 2/)
+  await f.emit('agent_settled')
+  const [message] = f.sent[0]
+  const render = value => renderer(value, { outputPad: 0 }, theme).render(160).join('\n')
+  assert.match(summary(), /skipped 2/)
+  render({ ...message, details: { reportId: 'x'.repeat(36) } })
+  render({ ...message, display: false })
+  render({ ...message, content: '' })
+  assert.match(summary(), /skipped 2/)
+  assert.match(render(message), /skipped 2/)
+  assert.match(summary(), /需注意.*展开查看详情/)
+  assert.doesNotMatch(summary(), /skipped 2/)
+  assert.match(component(true).render(160).join('\n'), /skipped 2/)
+  f.emit('input', { source: 'interactive' })
+  f.emit('agent_start')
+  f.emit('session_tree', { oldLeafId: 'same', newLeafId: 'same' })
+  assert.doesNotMatch(summary(), /skipped 2/)
+  for (const reset of ['session_tree', 'session_start', 'session_compact', 'session_shutdown']) {
+    f.emit(reset, { oldLeafId: 'old', newLeafId: 'new' })
+    assert.match(summary(), /skipped 2/, reset)
+    render(structuredClone(message))
+    assert.doesNotMatch(summary(), /skipped 2/)
+  }
 })
 
 test('context preserves all users/system and whole completing call group plus suffix', () => {
@@ -105,11 +172,15 @@ test('context preserves all users/system and whole completing call group plus su
   assert.deepEqual(out.slice(0, -1), [...messages.slice(0, 3), ...messages.slice(5)])
   assert.ok(hasCompleteToolPairs(out.filter(m => m.role !== 'system')))
   assert.match(out.at(-1).content, /Do not re-investigate/)
+  assert.match(out.at(-1).content, /one or two sentences/)
+  assert.doesNotMatch(out.at(-1).content, /verbatim|Copy the following/)
+  assert.equal(out.at(-1).content.match(/skipped 2/g)?.length, 1)
   assert.deepEqual(messages, before)
 })
 
-function runningReport(unreadableLeaf = false) {
+function runningReport(unreadableLeaf = false, observation = 'Retained observation') {
   const f = fixture()
+  f.ctx.model = { contextWindow: 128000 }
   const goal = { role: 'user', content: 'Goal' }
   const host = { role: 'system', content: 'Host with tools' }
   const callGroup = call('sibling', 'complete')
@@ -128,7 +199,7 @@ function runningReport(unreadableLeaf = false) {
   const handoff = { workflowId: 'w', planVersion: 1, sessionId: 's', recoveryGeneration: 0, taskId: task.id, attemptId: 'attempt', handoffId: 'handoff', phase: 'executing' }
   Object.assign(task, { role: 'developer-test', status: 'in_progress' })
   Object.assign(workflow, { status: 'running', currentTaskId: task.id, handoff })
-  const prefix = [host, goal, { role: 'custom', content: 'Retained observation' }, call('recent'), result('recent'), { role: 'system', content: 'Running task' }]
+  const prefix = [host, goal, { role: 'custom', content: observation }, call('recent'), result('recent'), { role: 'system', content: 'Running task' }]
   f.emit('context_with_system', { messages: structuredClone(prefix) })
   f.emit('before_provider_request')
   const end = () => {
@@ -145,6 +216,62 @@ function runningReport(unreadableLeaf = false) {
   const messages = [host, goal, call('archived'), result('archived'), call('recent'), result('recent'), ...suffix]
   return { ...f, branch, handoff, end, prefix, suffix, messages }
 }
+
+test('the final task prefix also needs room for the report and its answer', () => {
+  for (const model of [{ contextWindow: 32000, maxTokens: 30000 }, { api: 'pi-virtual', contextWindow: 128000 }]) {
+    const f = runningReport(false, 'retained '.repeat(4000))
+    f.ctx.model = model
+    f.end()
+    const { messages } = f.emit('context_with_system', { messages: f.messages })
+    assert.equal(messages.some(message => message.role === 'custom' && message.content.startsWith('retained ')), false)
+    assert.deepEqual(messages.slice(0, -1), [...f.messages.slice(0, 2), ...f.suffix])
+    assert.equal(f.aborted(), 0)
+  }
+})
+
+test('a fallback report preserves earlier failures as complete groups even if the sampled prefix lacks them', () => {
+  const f = runningReport()
+  const failed = [call('succeeded', 'failed'), result('succeeded'), { ...result('failed'), isError: false, details: { exit_code: 7 } }]
+  f.messages.splice(2, 0, ...failed)
+  f.end()
+  const { messages } = f.emit('context_with_system', { messages: f.messages })
+  assert.deepEqual(messages.slice(0, -1), [...f.messages.slice(0, 2), ...failed, ...f.suffix])
+  assert.ok(hasCompleteToolPairs(messages.filter(message => message.role !== 'system')))
+})
+
+test('a report too large even with only protected history settles once without dropping a constraint', async () => {
+  const f = fixture()
+  f.ctx.model = { contextWindow: 32000, maxTokens: 30000 }
+  f.controller.prepare('complete')
+  const constraint = { role: 'user', content: 'Do not edit '.repeat(2000) }
+  const input = [constraint, call('complete'), result('complete')]
+  const { messages } = f.emit('context_with_system', { messages: input })
+  assert.deepEqual(messages.slice(0, -1), input)
+  assert.equal(f.aborted(), 1)
+  await f.emit('agent_settled', { aborted: true })
+  await f.emit('agent_settled', { aborted: true })
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.sent[0][0].content, formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)))
+  assert.equal(f.state.workflowState.status, 'completed')
+  assert.equal(f.state.userStopRequested, false)
+})
+
+test('an unavailable abort or queued input preserves the minimal report request and leaves the queue alone', () => {
+  for (const reason of ['pending', 'abort-unavailable', 'unknown-route']) {
+    const f = fixture()
+    f.ctx.model = { contextWindow: 32000, maxTokens: 30000, api: reason === 'unknown-route' ? 'pi-virtual' : 'faux' }
+    f.ctx.hasPendingMessages = () => reason === 'pending'
+    if (reason === 'abort-unavailable')
+      f.ctx.abort = () => {
+        throw new Error('Host unavailable')
+      }
+    f.controller.prepare('complete')
+    const input = [{ role: 'user', content: 'Keep '.repeat(4000) }, call('complete'), result('complete')]
+    const { messages } = f.emit('context_with_system', { messages: input })
+    assert.deepEqual(messages.slice(0, -1), input)
+    assert.equal(f.aborted(), 0)
+  }
+})
 
 test('report keeps the completing request projection in order and appends the whole completion group with new directives', () => {
   const f = runningReport()
@@ -194,34 +321,26 @@ test('unsafe or missing call boundary keeps original context intact', () => {
   }
 })
 
-test('completion preserves assistant reports and supplements omitted timing exactly once', () => {
-  for (const kind of ['normal', 'timed', 'empty', 'error', 'tool']) {
+test('程序交付不依赖模型文本、空回复、错误或额外工具提案', async () => {
+  for (const kind of ['normal', 'empty', 'error', 'tool']) {
     const f = fixture()
     f.controller.prepare('complete')
-    const event = final(kind === 'empty'
-      ? '  '
-      : kind === 'timed'
-        ? formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState))
-        : 'Whole report')
+    const event = final(kind === 'empty' ? '  ' : 'The result needs review.')
     if (kind === 'error')
       event.message.stopReason = 'error'
     if (kind === 'tool')
       event.message.content.push({ type: 'toolCall', id: 'x' })
     f.emit('message_end', event)
-    f.emit('agent_settled')
-    f.emit('agent_settled')
-    f.controller.prepare('complete')
-    f.emit('agent_settled')
-    assert.equal(f.sent.length, kind === 'timed' ? 0 : 1)
-    if (kind === 'normal') {
-      const timing = formatWorkflowCompletionTimingLines(createWorkflowCompletionView(f.state.workflowState))
-      for (const line of timing) assert.ok(f.sent[0][0].content.includes(line))
-      assert.deepEqual(f.sent[0][1], { triggerTurn: false })
-    }
+    await Promise.all([f.emit('agent_settled'), f.emit('agent_settled')])
+    assert.equal(f.controller.prepare('complete'), undefined)
+    await f.emit('agent_settled')
+    assert.equal(f.sent.length, 1, kind)
+    assert.equal(f.sent[0][0].content, formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)), kind)
+    assert.deepEqual(f.sent[0][1], { triggerTurn: false })
   }
 })
 
-test('timing supplement uses recorded timestamps and active duration, not model claims', async () => {
+test('completion report uses recorded timestamps and active duration regardless of model claims', async () => {
   const f = fixture()
   Object.assign(f.state.workflowState, { startedAt: 1000, completedAt: 31000, pausedMilliseconds: 10000 })
   const timing = formatWorkflowCompletionTimingLines(createWorkflowCompletionView(f.state.workflowState))
@@ -255,19 +374,21 @@ test('receipt invalidates across identity and role/recovery generations', () => 
   }
 })
 
-test('extra report-phase tools are blocked and aborted then fallback once without a turn', () => {
+test('extra report-phase tools are blocked and aborted then the one report needs no new turn', async () => {
   const f = fixture()
   f.controller.prepare('complete')
+  f.emit('message_end', final('An explanation does not close the report phase.'))
   assert.equal(f.emit('tool_call', { toolName: 'bash' }).block, true)
   assert.equal(f.aborted(), 1)
   f.emit('message_end', final('not accepted after abort'))
-  f.emit('agent_settled')
-  f.emit('agent_settled')
+  await f.emit('agent_settled')
+  await f.emit('agent_settled')
   assert.equal(f.sent.length, 1)
+  assert.equal(f.sent[0][0].content, formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)))
   assert.deepEqual(f.sent[0][1], { triggerTurn: false })
 })
 
-test('fallback dispatch rejection is observed once without false success or automatic retries', async () => {
+test('report dispatch rejection is observed once without false success or automatic retries', async () => {
   let attempts = 0
   const f = fixture({ async sendMessage() {
     attempts++
@@ -279,9 +400,21 @@ test('fallback dispatch rejection is observed once without false success or auto
   await f.emit('agent_settled')
   await f.emit('agent_settled')
   assert.equal(attempts, 1)
-  assert.ok(events.includes('workflow.delivery.fallback_failed'))
-  assert.equal(events.includes('workflow.delivery.fallback_delivered'), false)
+  assert.ok(events.includes('workflow.delivery.report_failed'))
+  assert.equal(events.includes('workflow.delivery.report_dispatched'), false)
   assert.match(f.notifications[0], /Result 2/)
+  assert.equal(f.emit('tool_call', { toolName: 'bash' }), undefined)
+})
+
+test('跨回合后收到旧派发失败，不向新回合显示旧工作流正文', async () => {
+  const { promise, reject } = Promise.withResolvers()
+  const f = fixture({ sendMessage: () => promise })
+  f.controller.prepare('complete')
+  const sent = f.emit('agent_settled')
+  f.emit('input', { source: 'interactive' })
+  reject(new Error('Transport failed'))
+  await sent
+  assert.deepEqual(f.notifications, [])
 })
 
 test('flat cancelled work and unknown effects remain visible without replay', async () => {
@@ -297,7 +430,7 @@ test('flat cancelled work and unknown effects remain visible without replay', as
   assert.match(details, /副作用结果未知/)
 })
 
-test('只复用本次完整交付回执，末任务按实际调度顺序取，待办仍逐行补齐', async () => {
+test('只复用本次完整交付回执，末任务按实际调度顺序取，程序直接交付待办', async () => {
   const f = fixture()
   const task = f.state.workflowState.tasks[0]
   task.delivery = { followUps: ['核对迁移窗口'], receipts: [{ summary: 'build 782', evidenceId: 'source' }] }
@@ -308,7 +441,7 @@ test('只复用本次完整交付回执，末任务按实际调度顺序取，�
     const out = f.emit('context_with_system', { messages: [call(id), receipt] }).messages
     const prompt = out.at(-1).content
     if (id === 'complete' && text === report) {
-      assert.doesNotMatch(prompt, /build 782/)
+      assert.doesNotMatch(prompt, /build 782|核对迁移窗口|skipped 1|总耗时/)
       assert.ok(out.includes(receipt))
     }
     else {
@@ -322,7 +455,7 @@ test('只复用本次完整交付回执，末任务按实际调度顺序取，�
   assert.doesNotMatch(f.sent[0][0].content, /build 782/)
 })
 
-test('model basis preserves full immutable evidence while fallback uses its concise projection', async () => {
+test('model basis preserves full immutable evidence while the program delivers its concise projection', async () => {
   const f = fixture()
   const view = createWorkflowCompletionView(f.state.workflowState)
   const report = formatWorkflowCompletionText(view)

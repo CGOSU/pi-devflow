@@ -25,6 +25,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
   observeStatusPolling: ReturnType<typeof createWorkflowStatusPollingGuard>['observe']
   observeRejection: ReturnType<typeof createRepeatedRejectionGuard>['observe']
   prepareDelivery: ReturnType<typeof createWorkflowDelivery>['prepare']
+  isReportDisplayed: ReturnType<typeof createWorkflowDelivery>['isReportDisplayed']
 }) {
   const { workflowActions, roleRecovery, workflowBinding, userControl, observeStatusPolling, observeRejection, prepareDelivery } = dependencies
   pi.registerTool<typeof taskWorkflowParameters>({
@@ -53,7 +54,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
         return renderWorkflowOperationFailure(contentText, theme)
       const presentation = workflowPresentationFromDetails(result.details)
       if (presentation.ok)
-        return renderWorkflowPresentation(presentation.value, expanded, theme)
+        return renderWorkflowPresentation(presentation.value, expanded, theme, dependencies.isReportDisplayed)
       if (!expanded && (result.details as { checkpointSaved?: boolean } | undefined)?.checkpointSaved === true) {
         return new Text('任务记忆已保存；任务未暂停', 0, 0)
       }
@@ -72,8 +73,10 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
       function finish(result: Awaited<ReturnType<typeof workflowActions.runTaskWorkflowAction>>) {
         if (params.action === 'complete' && !result.terminate) {
           const presentation = workflowPresentationFromDetails(result.details)
-          const final = presentation.ok && presentation.value.kind === 'workflow-completion' ? presentation.value.view.finalTask : undefined
-          prepareDelivery(_toolCallId, final?.id)
+          const view = presentation.ok && presentation.value.kind === 'workflow-completion' ? presentation.value.view : undefined
+          const reportId = prepareDelivery(_toolCallId, view?.finalTask?.id)
+          if (reportId && view)
+            view.reportId = reportId
         }
         if (params.action !== 'status' || signal?.aborted)
           return result

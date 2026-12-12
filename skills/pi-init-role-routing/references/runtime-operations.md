@@ -9,6 +9,7 @@
 - 来源 ID 取工具结果的 session entry ID，不使用 toolCallId、messageEntryId 或外部归档 ID。observations 数量有限，仍能核验的本任务历史来源可复用。按 outcome 如实记录失败观察。accomplished 没有成果时可传 []，每项实际成果的 evidenceIds 须非空，不为凑来源执行额外工具。
 - `complete` 用 `completionSummary` 说明实际变化，用 `implementationRationale` 保留决定和原因。关键回执可在 `receipts` 中写入最多 4 项 `{summary, evidenceId}`，例如已创建的提交号及其真实来源。只选择可向直接依赖分享原文的成功结果，摘要需脱敏，不能含密钥、签名链接或日志正文。与 `evidenceIds` 合计最多 8 个不同来源。无可分享来源时保留必要的脱敏事实，不编造 ID。
 - 用 `followUps` 逐项记录仍需处理的非验证事项，最多 8 项。每条回执摘要和待办限单行 256 字符。未执行和失败检查放在 `verification`，当前必要验收受阻时仍用 `block`。编辑索引仅供追溯，不提供原文读取授权。
+- 实际解决直接依赖中的失败、未执行检查或待办后，可在 `complete` 提交 `resolutions`（最多 16 项）。每项包含派单给出的 `issueId`、本次 `verification` 通过项的一基序号 `verificationIndex`、本次执行尝试已通过 `evidenceIds` 或 `receipts` 声明的成功来源 `evidenceId`。重试前的来源可作历史参考，不能用于本次补验。例如 `{"issueId":"export:check:2","verificationIndex":1,"evidenceId":"sample-result"}` 将导出任务的第 2 个检查与本次第 1 个通过项关联。按实际覆盖范围逐项引用，不能用无关的成功来源、历史验证或猜测替代人工确认。缺少有效依据时保留提醒，禁止为关闭提醒额外执行副作用。
 - 缺revision时使用运行时错误已给出的当前值，不为补字段循环查status；revision陈旧时按需一次full status核对最新checkpoint/remaining/nextStep，合并有效进展后再决定提交，不只替换revision覆盖新进展。查询不解除身份、恢复或防轮询守卫。
 - 直接依赖的交付记录随任务派发。查看长取舍和完整检查用 `status(detail="full")`。按需用 `status(evidenceIds)` 取本任务或直接依赖已声明的工具原文，每条最多 4096 字符，长结果保留首尾。memoryFiles 最多 16 个项目相对文件，只记内容 hash。历史引用、指纹和工具成功不代表当前验收通过。
 - `/devflow fresh` 是普通会话与托管工作流共用的用户命令，预览并确认后才进入安全换session流程；活动工作流仍走原有受保护交接路径。`/devflow workflow fresh` 保留为兼容入口，`resume` 留在原会话。这些命令不是新的task_workflow工具动作。

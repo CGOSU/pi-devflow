@@ -3,7 +3,7 @@ import test from 'node:test'
 import { validateToolArguments } from '@earendil-works/pi-ai'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { createWorkflowState, workflowMessageIdentity, markWorkflowTaskStarted, latestWorkflowEntry } from './support/workflow-fixtures.js'
-import { startWorkflowTask, requestWorkflowReplan } from '../src/workflow.ts'
+import { completeWorkflowTask, startWorkflowTask, requestWorkflowReplan } from '../src/workflow.ts'
 import { withTempDirectory } from './support/temp-directory.js'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -112,6 +112,12 @@ test('queued handoff 可在匹配的结果调用中补记开始，重复或缺�
       { isError: false },
     ).render(300).join('\n')
     assert.match(completionTui, /第一项完成/)
+    assert.ok(completed.details.workflowPresentation.view.reportId)
+    const historical = structuredClone(completed)
+    delete historical.details.workflowPresentation.view.reportId
+    historical.details.workflowPresentation.view.reportScheduled = true
+    const previous = workflow.renderResult(historical, { expanded: false }, harness.context.ui.theme, { isError: false })
+    assert.match(previous.render(120).join('\n'), /第一项完成/)
     assert.equal(completed.details.tasks[0].executionStartedAt !== undefined, true)
     assert.equal(completed.details.recoveryGeneration, identity.recoveryGeneration + 1)
     assert.equal(latestWorkflowEntry(harness).data.workflowPresentation, undefined)
@@ -119,6 +125,21 @@ test('queued handoff 可在匹配的结果调用中补记开始，重复或缺�
       workflow.execute('duplicate-complete', completeParams(identity), undefined, undefined, harness.context),
       { code: 'WORKFLOW_ACTION_IDENTITY_STALE' },
     )
+  })
+})
+
+test('完成后用户输入取消报告派发，工具仍逐项展示未处理事项', async () => {
+  await withTempDirectory(async (directory) => {
+    const harness = await taskHarness(directory)
+    const tool = harness.tools.find(tool => tool.name === 'task_workflow')
+    const params = { ...completeParams(workflowMessageIdentity(harness)), followUps: ['确认上线时间'] }
+    const result = await tool.execute('complete', params, undefined, undefined, harness.context)
+    const component = tool.renderResult(result, { expanded: false }, harness.context.ui.theme, { isError: false, toolCallId: 'complete' })
+    await emitExtensionEvent(harness, 'input', { source: 'interactive', text: '先等一下' })
+    await emitExtensionEvent(harness, 'agent_settled')
+    assert.equal(harness.sentMessages.some(({ message }) => message.customType === 'pi-init-workflow-delivery-report'), false)
+    assert.match(component.render(120).join('\n'), /待处理.*确认上线时间/)
+    assert.equal(latestWorkflowEntry(harness).data.status, 'completed')
   })
 })
 
@@ -153,10 +174,80 @@ test('完成时保留编辑索引、显式回执和待处理项，仅声明的�
     assert.match(result.content[0].text, /build 782.*publish-source/)
     assert.doesNotMatch(result.content[0].text, /private output/)
     const render = expanded => tool.renderResult(result, { expanded }, harness.context.ui.theme, { isError: false }).render(120).join('\n')
+    assert.match(render(false), /需注意：1项待处理/)
     assert.match(render(false), /待处理.*请确认上线时间/)
     assert.doesNotMatch(render(false), /build 782|change-source|publish-source/)
+    assert.match(render(true), /待处理.*请确认上线时间/)
     assert.match(render(true), /src\/first.js.*change-source/)
     assert.match(render(true), /build 782.*publish-source/)
+    await emitExtensionEvent(harness, 'message_end', { message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '上线安排取决于维护窗口。' }] } })
+    await emitExtensionEvent(harness, 'agent_settled')
+    await emitExtensionEvent(harness, 'agent_settled')
+    const reports = harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-delivery-report')
+    assert.equal(reports.length, 1)
+    assert.equal(reports[0].options.triggerTurn, false)
+    assert.equal(reports[0].message.details.reportId, result.details.workflowPresentation.view.reportId)
+    assert.match(render(false), /待处理.*请确认上线时间/, 'Without a renderer, dispatch alone cannot hide the summary.')
+    assert.match(reports[0].message.content, /待处理.*请确认上线时间/)
+    assert.match(reports[0].message.content, /第一项完成/)
+    assert.doesNotMatch(reports[0].message.content, /private output|change-source|publish-source/)
+  })
+})
+
+test('只从直接依赖派单提取遗留编号，本任务成功来源验证后结算一次，保留其他未执行项', async () => {
+  await withTempDirectory(async (directory) => {
+    const planned = createWorkflowState({ summary: '补验', tasks: [
+      ...tasks(),
+      { id: 'follow', task: '补充核验', files: ['src'], acceptanceCriteria: ['核验样本'], dependsOn: ['first'] },
+    ] }, 100)
+    const state = completeWorkflowTask(startWorkflowTask(planned, 'first', 101), {
+      ...completeParams({}),
+      verification: [
+        { check: '导出', status: 'failed', details: '缺少样本' },
+        { check: '正式环境', status: 'not-run', details: '缺少授权' },
+      ],
+      delivery: { followUps: ['核对样本'] },
+    }, 102)
+    const harness = await taskHarness(directory, { state })
+    const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
+    const prompt = harness.sentMessages.findLast(({ message }) => message.customType === 'pi-init-workflow-task').message.content
+    const ids = [...prompt.matchAll(/issueId=([a-z0-9-]+:[a-z-]+:\d+)/gu)].map(match => match[1])
+    assert.deepEqual(ids.sort(), ['first:check:1', 'first:check:2', 'first:follow-up:1'])
+    harness.branch.push({ type: 'message', id: 'sample-call', message: {
+      role: 'assistant',
+      stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'sample', name: 'bash', arguments: { command: 'check' } }],
+    } }, { type: 'message', id: 'sample-result', message: {
+      role: 'toolResult',
+      toolCallId: 'sample',
+      toolName: 'bash',
+      isError: false,
+      content: [{ type: 'text', text: 'private sample' }],
+    } })
+    const complete = (source) => {
+      const params = validateToolArguments(workflow, { name: 'task_workflow', arguments: {
+        ...completeParams(workflowMessageIdentity(harness)),
+        taskId: 'follow',
+        completionSummary: '已核验导出样本',
+        verification: [{ check: '样本核验', status: 'passed', details: '导出内容匹配' }],
+        evidenceIds: [source],
+        resolutions: [ids[0], ids[2]].map(issueId => ({ issueId, verificationIndex: 1, evidenceId: source })),
+      } })
+      return workflow.execute('complete-follow', params, undefined, undefined, harness.context)
+    }
+    await assert.rejects(complete('foreign-source'), { code: 'TASK_MEMORY_VERIFICATION_INVALID' })
+    assert.equal(latestWorkflowEntry(harness).data.tasks[1].status, 'in_progress')
+    const result = await complete('sample-result')
+    assert.match(result.content[0].text, /已解决：核对样本/)
+    assert.match(result.content[0].text, /验证记录：\[失败\] 导出/)
+    await emitExtensionEvent(harness, 'agent_settled')
+    const status = await workflow.execute('after', { action: 'status' }, undefined, undefined, harness.context)
+    const reports = harness.sentMessages.filter(({ message }) => message.customType === 'pi-init-workflow-delivery-report')
+    assert.equal(reports.length, 1)
+    for (const text of [reports[0].message.content, status.content[0].text]) {
+      assert.match(text, /未执行.*正式环境.*缺少授权/)
+      assert.doesNotMatch(text, /缺少样本|待处理|private sample|验证失败/)
+    }
   })
 })
 

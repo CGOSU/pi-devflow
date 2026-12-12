@@ -1,4 +1,4 @@
-import { hasCurrentWorkflowVerification } from './workflow-verification.ts'
+import { assessWorkflowTasks } from './workflow-assessment.ts'
 import { isRecord } from './value-guards.ts'
 import { randomUUID } from 'node:crypto'
 import {
@@ -129,7 +129,7 @@ export function createWorkflowGoalState(state: WorkflowState, input: unknown, no
   return next
 }
 
-export function workflowGoalProgress(state: WorkflowState) {
+export function workflowGoalProgress(state: WorkflowState, assessments = assessWorkflowTasks(state.tasks)) {
   return (state.goals ?? []).map((goal) => {
     const ids = new Set([goal.id])
     let size = 0
@@ -140,8 +140,7 @@ export function workflowGoalProgress(state: WorkflowState) {
     }
     const tasks = state.tasks.filter(task => task.goalId && ids.has(task.goalId) && task.status !== 'superseded')
     const completed = tasks.filter(task => task.status === 'completed').length
-    const verified = tasks.every(task => !task.outcomeUnknown && !task.blockReason && !task.delivery?.followUps?.length && hasCurrentWorkflowVerification(task.verification)
-      && task.verification?.every(check => typeof check !== 'string' && check.status === 'passed'))
+    const verified = tasks.every(task => assessments[task.id].accepted)
     const status = !tasks.length ? 'inactive' : completed === tasks.length ? (verified ? 'completed' : 'review-required') : tasks.some(task => task.status === 'blocked') ? 'blocked' : tasks.some(task => task.status === 'in_progress') ? 'in_progress' : 'pending'
     return { ...goal, completed, total: tasks.length, status }
   })

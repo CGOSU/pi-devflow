@@ -1,3 +1,4 @@
+import { assessWorkflowTasks } from './workflow-assessment.ts'
 import { randomUUID } from 'node:crypto'
 import { parseWorkflowVerification } from './workflow-verification.ts'
 import { normalizeDeliveryRecord, type WorkflowDeliveryRecord } from './workflow-delivery-record.ts'
@@ -140,6 +141,8 @@ export function completeWorkflowTask(
     throw workflowError('WORKFLOW_DELIVERY_INVALID', '关键回执必须引用本任务已核对的来源')
   if (record)
     task.delivery = record
+  if (record?.resolutions)
+    assessWorkflowTasks(result.tasks)
   task.completedAt = now
   result.currentTaskId = undefined
   delete result.handoff

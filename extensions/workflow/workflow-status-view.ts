@@ -1,3 +1,6 @@
+import { assessWorkflowTasks } from '../../src/workflow-assessment.ts'
+import { formatIssue, type Attention } from './workflow-attention.ts'
+import { resolutionHistory } from './workflow-task-record.ts'
 import {
   getWorkflowExecutionBounds,
   getWorkflowExecutionDuration,
@@ -48,6 +51,8 @@ export type WorkflowStatusTaskView = {
   completionSummary?: string
   delivery?: WorkflowTask['delivery']
   dependencyDetails?: string[]
+  attention?: Attention[]
+  resolved?: string[]
   duration: { kind: 'available', milliseconds: number } | { kind: 'unavailable' }
 }
 export type WorkflowStatusView
@@ -186,7 +191,8 @@ export function createWorkflowStatusView(
   const handoff = currentTaskHandoff ? workflowHandoffIdentity(workflowState) : undefined
   const handoffPhase = handoff ? currentTaskHandoff?.phase : undefined
   const replan = workflowReplanIdentity(workflowState)
-  const pause = createWorkflowPauseView(workflowState)
+  const assessments = assessWorkflowTasks(workflowState.tasks)
+  const pause = createWorkflowPauseView(workflowState, assessments)
   const recovery = recoveryFor(workflowState, runtime)
   return {
     kind: 'workflow',
@@ -200,7 +206,7 @@ export function createWorkflowStatusView(
     startedAt: getWorkflowExecutionBounds(workflowState).startedAt,
     elapsed: elapsedFor(workflowState, now),
     planSummary: workflowState.plan.summary,
-    goals: workflowGoalProgress(workflowState),
+    goals: workflowGoalProgress(workflowState, assessments),
     identity: {
       action: workflowActionIdentity(workflowState),
       ...(handoff ? { handoff } : {}),
@@ -222,17 +228,21 @@ export function createWorkflowStatusView(
       : {}),
     ...(runtime.workflowProgressObservation ? { progressDiagnosis: runtime.workflowProgressObservation } : {}),
     tasks: workflowState.tasks.map((task) => {
+      const assessment = assessments[task.id]
+      const dependency = task.status === 'completed' && active?.task.dependsOn.includes(task.id)
       const duration = task.status === 'completed' ? getWorkflowTaskDuration(task) : undefined
       return {
         id: task.id,
         role: task.role,
         goalId: task.goalId,
         priority: task.priority,
+        ...(assessment.issues.length ? { attention: assessment.issues.map(formatIssue) } : {}),
+        ...(assessment.resolved.length ? { resolved: resolutionHistory(assessment, workflowState.status === 'completed' || Boolean(dependency)) } : {}),
         task: task.task,
         status: task.status,
         ...(task.completionSummary ? { completionSummary: task.completionSummary } : {}),
         ...(task.delivery ? { delivery: structuredClone(task.delivery) } : {}),
-        ...(task.status === 'completed' && active?.task.dependsOn.includes(task.id)
+        ...(dependency
           ? { dependencyDetails: [
               ...(task.implementationRationale ? ['取舍：' + task.implementationRationale] : []),
               ...(task.verification ?? []).map(formatWorkflowVerification),

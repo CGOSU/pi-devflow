@@ -3,42 +3,23 @@ import {
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent'
 import {
-  getWorkflowTask,
   workflowActionIdentity,
   workflowHandoffIdentity,
   workflowReplanIdentity,
 } from '../../src/workflow.ts'
 import { createWorkflowPauseView } from './workflow-pause-view.ts'
-import { formatWorkflowPauseBlockLines, formatWorkflowPauseSummary as renderWorkflowPauseSummary } from './workflow-pause-renderer.ts'
+import { formatWorkflowPauseSummary as renderWorkflowPauseSummary } from './workflow-pause-renderer.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import {
   formatWorkflowStatusSummaryText,
   formatWorkflowStatusText,
   workflowStatusBar,
 } from './workflow-status-renderer.ts'
-import type { RunTimingEntryData } from '../run-timing-view.ts'
-import {
-  createWorkflowCompletionView,
-  createWorkflowTaskCompletionView,
-} from './workflow-completion-view.ts'
-import {
-  formatWorkflowCompletionText,
-  formatWorkflowTaskCompletionText,
-} from './workflow-completion-renderer.ts'
-import { createRunTimingView } from '../run-timing-view.ts'
-import { formatRunTimingText } from '../run-timing-renderer.ts'
-import {
-  formatWorkflowDuration as formatDisplayDuration,
-  formatWorkflowTimestamp as formatDisplayTimestamp,
-} from './workflow-view-format.ts'
 import { textOf, type RuntimeStateAccess, type WorkflowState } from '../runtime-state.ts'
 import type { RoleRuntime } from '../role/role-runtime.ts'
 import type { ActivityStatusReporter, ActivityStatusWorkflowNoticeSource } from '../activity-status.ts'
 import { showWorkflowPanel } from './workflow-panel.ts'
 
-function formatWorkflowBlockLines(workflowState: WorkflowState) {
-  return formatWorkflowPauseBlockLines(createWorkflowPauseView(workflowState))
-}
 function formatWorkflowPauseSummary(workflowState: WorkflowState) {
   return renderWorkflowPauseSummary(createWorkflowPauseView(workflowState))
 }
@@ -267,45 +248,13 @@ export function createWorkflowReport(
     return showWorkflowPanel(ctx, state)
   }
 
-  function formatWorkflowTimestamp(value: unknown, unavailableText: string) {
-    return formatDisplayTimestamp(value, unavailableText)
-  }
-
-  function formatWorkflowDuration(milliseconds: number | undefined) {
-    return formatDisplayDuration(milliseconds, '不可用（历史任务未记录有效的开始时间）')
-  }
-
-  function formatRunTimingReport(data: RunTimingEntryData = {}) {
-    return formatRunTimingText(createRunTimingView(data))
-  }
-
-  function formatWorkflowTaskCompletion(task: ReturnType<typeof getWorkflowTask>) {
-    return formatWorkflowTaskCompletionText(createWorkflowTaskCompletionView(task))
-  }
-
-  function formatWorkflowCompletion(
-    workflowState: WorkflowState,
-    finalTask?: ReturnType<typeof getWorkflowTask>,
-  ) {
-    return formatWorkflowCompletionText(createWorkflowCompletionView(workflowState, finalTask))
-  }
-
   return {
     updateWorkflowStatus,
     acknowledgeWorkflowNotice,
     dispose,
     formatWorkflowState,
     formatWorkflowPauseSummary,
-    formatWorkflowBlockNotice: (workflowState: WorkflowState) => {
-      const lines = formatWorkflowBlockLines(workflowState)
-      return lines.length > 0 ? lines.join('\n') : undefined
-    },
     showWorkflowProgress,
-    formatWorkflowTimestamp,
-    formatWorkflowDuration,
-    formatRunTimingReport,
-    formatWorkflowTaskCompletion,
-    formatWorkflowCompletion,
   }
 }
 

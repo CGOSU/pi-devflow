@@ -1,3 +1,4 @@
+import { attentionHeading, issueReference } from './workflow-attention.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import type { TaskMemoryView } from './task-memory-runtime.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
@@ -11,9 +12,8 @@ function excerpt(text: string | undefined, limit = 400) {
 }
 
 /** Model-facing observation: full histories stay in the explicit detail response and UI. */
-export function workflowStatusToolSummary(state: ExtensionRuntimeState, memory?: TaskMemoryView) {
+export function workflowStatusToolSummary(state: ExtensionRuntimeState, memory?: TaskMemoryView, view = createCurrentWorkflowStatusView(state)) {
   const workflow = state.workflowState
-  const view = createCurrentWorkflowStatusView(state, workflow)
   const fullHint = '完整规划、任务历史与身份：task_workflow(action="status", detail="full")；真实来源可用 evidenceIds 定向读取。'
   if (!workflow || view.kind !== 'workflow')
     return formatWorkflowStatusText(view)
@@ -21,8 +21,13 @@ export function workflowStatusToolSummary(state: ExtensionRuntimeState, memory?:
   const current = workflow.tasks.find(task => task.id === workflow.currentTaskId)
   const blocked = workflow.tasks.filter(task => task.status === 'blocked')
   const unknown = workflow.tasks.filter(task => task.outcomeUnknown)
+  const outstanding = view.pause.attention ?? []
+  const visible = view.activity === 'completed' || view.activity === 'paused' ? outstanding.slice(0, 8) : []
   const lines = [
     `状态：${workflow.status} · 阶段：${workflowStatusActivityLabel(view.activity)} · 已完成 ${view.progress.completed}/${view.progress.total}`,
+    ...(outstanding.length ? [attentionHeading(outstanding)] : []),
+    ...visible.map(issueReference),
+    ...(visible.length && visible.length < outstanding.length ? [`另有 ${outstanding.length - visible.length} 项待核对，完整清单见 detail=full。`] : []),
     `目标：${excerpt(workflow.plan.summary)}`,
     ...workflowIdentityLines(view),
     ...(current ? [`当前任务：${current.id} · ${current.role} · ${excerpt(current.task)}`] : []),

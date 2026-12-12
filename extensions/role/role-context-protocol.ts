@@ -3,6 +3,7 @@ import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../
 import { hydrateWorkflowState } from '../../src/workflow.ts'
 import type { WorkflowState } from '../../src/workflow-types.ts'
 import { isRecord } from '../../src/value-guards.ts'
+import { toolResultFacts } from '../../src/tool-result.ts'
 import { latestWorkflowRecoverySource } from '../workflow/workflow-recovery-source.ts'
 export { isRecord } from '../../src/value-guards.ts'
 import type { ContextEvent, ContextEventResult, SessionEntry } from '@earendil-works/pi-coding-agent'
@@ -127,7 +128,15 @@ export type ContextGroup = {
   lastIndex: number
   calls: { id: string, name: string, arguments: unknown }[]
   failed: boolean
+  uncertain?: boolean
 }
+
+export function protectedHistoryGroup(group: ContextGroup, messages: readonly ContextMessage[]) {
+  const owner = messages[group.indices[0]]
+  return group.failed || group.uncertain || carriesUserConstraints(owner.role)
+    || (owner.role === 'custom' && !isManagedHandoffMessage(owner))
+}
+
 export function groupToolMessages(messages: readonly ContextMessage[], start = 0, end = messages.length): ContextGroup[] | undefined {
   const groups: ContextGroup[] = []
   const owners = new Map<string, ContextGroup>()
@@ -144,7 +153,10 @@ export function groupToolMessages(messages: readonly ContextMessage[], start = 0
         return undefined
       group.indices.push(index)
       group.lastIndex = index
-      group.failed ||= record.isError === true
+      const facts = toolResultFacts(record)
+      group.failed ||= facts.failed
+      if (facts.uncertain)
+        group.uncertain = true
       completed.add(id)
       continue
     }
@@ -163,7 +175,9 @@ export function groupToolMessages(messages: readonly ContextMessage[], start = 0
         calls.push(item as { id: string, name: string, arguments: unknown })
       }
     }
-    const group: ContextGroup = { indices: [index], lastIndex: index, calls, failed: record.role === 'assistant' && (record.stopReason === 'error' || record.stopReason === 'aborted') }
+    const failed = record.role === 'assistant' && (record.stopReason === 'error' || record.stopReason === 'aborted'
+      || (typeof record.errorMessage === 'string' && record.errorMessage.length > 0))
+    const group: ContextGroup = { indices: [index], lastIndex: index, calls, failed }
     for (const call of calls)
       owners.set(call.id, group)
     groups.push(group)

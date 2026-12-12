@@ -4,7 +4,7 @@ import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } fr
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { reusableToolContext } from './role-context-reuse.ts'
 import { waitingContextView } from './role-context-waiting.ts'
-import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, carriesUserConstraints, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
+import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, protectedHistoryGroup, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
 type ContextAnchor = {
   customType: string
@@ -180,12 +180,7 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     state.traceHandoff?.(ctx, 'context.planning_prefix_retained', { prefixMessages: anchorIndex })
     return undefined
   }
-  const protectedIndices = groups.filter((group) => {
-    const head = event.messages[group.indices[0]]
-    return group.failed || carriesUserConstraints(head.role)
-      || (head.role === 'custom' && !isManagedHandoffMessage(head))
-      || (head.role === 'assistant' && typeof head.errorMessage === 'string' && head.errorMessage.length > 0)
-  }).flatMap(group => group.indices)
+  const protectedIndices = groups.filter(group => protectedHistoryGroup(group, event.messages)).flatMap(group => group.indices)
   const latestUser = groups.findLast(group => event.messages[group.indices[0]].role === 'user')
   const reuseStart = previousIndex >= 0 ? previousIndex + 1 : (latestUser?.indices[0] ?? anchorIndex)
   const adjacentGroups = groups.filter(group => group.indices[0] >= reuseStart)

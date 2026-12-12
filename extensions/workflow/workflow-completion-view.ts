@@ -1,3 +1,5 @@
+import { assessWorkflowTasks, recordedIssues, type TaskAssessment } from '../../src/workflow-assessment.ts'
+import { resolutionHistory } from './workflow-task-record.ts'
 import {
   getWorkflowExecutionBounds,
   getWorkflowExecutionDuration,
@@ -6,7 +8,7 @@ import {
 } from '../../src/workflow.ts'
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
 import type { WorkflowState, WorkflowTask } from '../../src/workflow-types.ts'
-import { taskAttention, type Attention } from './workflow-attention.ts'
+import { formatIssue, type Attention } from './workflow-attention.ts'
 
 export type CompletionDuration
   = | { kind: 'available', milliseconds: number }
@@ -21,7 +23,7 @@ export type WorkflowCompletionTaskView = {
   blockReason?: string
   outcomeUnknown?: boolean
   verification: string[]
-  verificationEvidenceIds?: string[]
+  resolved?: string[]
   delivery?: WorkflowTask['delivery']
   verificationFailures: string[]
   verificationPending: string[]
@@ -37,6 +39,7 @@ export type WorkflowTaskCompletionView = {
 
 export type WorkflowCompletionView = {
   kind: 'workflow-completion'
+  reportId?: string
   summary: string
   progress: { completed: number, total: number }
   status: WorkflowState['status']
@@ -48,7 +51,8 @@ export type WorkflowCompletionView = {
   duration: CompletionDuration
 }
 
-function completionTaskView(task: WorkflowTask): WorkflowCompletionTaskView {
+function completionTaskView(task: WorkflowTask, assessment?: TaskAssessment): WorkflowCompletionTaskView {
+  const issues = assessment?.issues ?? recordedIssues(task)
   return {
     id: task.id,
     task: task.task,
@@ -58,12 +62,12 @@ function completionTaskView(task: WorkflowTask): WorkflowCompletionTaskView {
     blockReason: task.blockReason,
     outcomeUnknown: task.outcomeUnknown,
     verification: (task.verification ?? []).map(formatWorkflowVerification),
-    ...(task.verificationEvidenceIds ? { verificationEvidenceIds: [...task.verificationEvidenceIds] } : {}),
+    ...(assessment?.resolved.length ? { resolved: resolutionHistory(assessment) } : {}),
     ...(task.delivery ? { delivery: structuredClone(task.delivery) } : {}),
-    verificationFailures: (task.verification ?? []).filter(item => typeof item !== 'string' && item.status === 'failed').map(formatWorkflowVerification),
-    verificationPending: (task.verification ?? []).filter(item => typeof item !== 'string' && item.status === 'not-run').map(formatWorkflowVerification),
-    verificationUnclassified: (task.verification ?? []).filter(item => typeof item === 'string').map(formatWorkflowVerification),
-    attention: taskAttention(task),
+    verificationFailures: issues.flatMap(item => item.kind === 'failed' ? [formatWorkflowVerification(item.check)] : []),
+    verificationPending: issues.flatMap(item => item.kind === 'pending' ? [formatWorkflowVerification(item.check)] : []),
+    verificationUnclassified: issues.flatMap(item => item.kind === 'historical' ? [formatWorkflowVerification(item.text)] : []),
+    attention: issues.map(formatIssue),
   }
 }
 
@@ -90,14 +94,16 @@ export function createWorkflowCompletionView(
   const bounds = getWorkflowExecutionBounds(workflowState)
   const completedTask = finalTask ?? [...workflowState.tasks].reverse().find(task => task.status === 'completed')
   const progress = workflowProgress(workflowState)
+  const assessments = assessWorkflowTasks(workflowState.tasks)
+  const tasks = workflowState.tasks.map(task => completionTaskView(task, assessments[task.id]))
   return {
     kind: 'workflow-completion',
     summary: workflowState.plan.summary,
     progress: { completed: progress.completed, total: progress.total },
     status: workflowState.status,
     constraints: workflowState.plan.constraints,
-    tasks: workflowState.tasks.map(completionTaskView),
-    finalTask: completedTask ? completionTaskView(completedTask) : undefined,
+    tasks,
+    finalTask: tasks.find(task => task.id === completedTask?.id),
     startedAt: bounds.startedAt,
     completedAt: bounds.completedAt,
     duration: completionDuration(getWorkflowExecutionDuration(workflowState)),

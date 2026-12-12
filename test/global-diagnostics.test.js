@@ -56,6 +56,18 @@ test('全局白名单仅存自身故障元数据，跨项目隔离并与项目�
   for (const forbidden of [secret, 'secret-token', 'private-project', 'private-session', 'input', 'stack']) assert.equal(raw.includes(forbidden), false)
 }))
 
+test('程序交付失败沿用工作流诊断分类，项目和全局日志均不含报告正文', async () => fixture(async ({ ctx, agentDir, rows }) => {
+  const box = createRuntimeDiagnostics(() => ({}), { global: { agentDir } })
+  box.observe(ctx, 'workflow.delivery.report_failed', { report: 'private report' })
+  await box.flush()
+  const global = await rows()
+  const issue = JSON.parse((await fs.readFile(diagnosticPath('project', ctx, agentDir()), 'utf8')).trim())
+  assert.deepEqual(global.map(row => row.category), ['delivery'])
+  assert.equal(issue.category, 'delivery-failure')
+  assert.equal(issue.code, 'REPORT_FAILED')
+  assert.doesNotMatch(JSON.stringify({ global, issue }), /private report/)
+}))
+
 test('多进程共享全局目录的并发写入保持完整且不丢记录', async () => fixture(async ({ agentDir, rows }) => {
   const moduleUrl = new URL('../extensions/diagnostics/global-diagnostics.ts', import.meta.url).href
   const source = `import {createGlobalDiagnostics} from ${JSON.stringify(moduleUrl)};

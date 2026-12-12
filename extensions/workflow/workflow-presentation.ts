@@ -39,7 +39,11 @@ function isOptionalString(value: unknown) {
 
 function isOptionalAttention(value: unknown) {
   return value === undefined || (Array.isArray(value) && value.every(item =>
-    isRecord(item) && typeof item.kind === 'string' && typeof item.text === 'string'))
+    isRecord(item) && typeof item.kind === 'string' && typeof item.text === 'string' && isOptionalString(item.id)))
+}
+
+function isOptionalLines(value: unknown) {
+  return value === undefined || (Array.isArray(value) && value.every(line => typeof line === 'string'))
 }
 
 function isOptionalDelivery(value: unknown) {
@@ -79,6 +83,7 @@ function isCompletionTaskView(value: unknown): value is NonNullable<WorkflowComp
     && isOptionalString(value.completionSummary)
     && isOptionalString(value.implementationRationale)
     && isOptionalAttention(value.attention)
+    && isOptionalLines(value.resolved)
     && isOptionalDelivery(value.delivery)
     && Array.isArray(value.verificationFailures)
     && value.verificationFailures.every(failure => typeof failure === 'string')
@@ -131,7 +136,7 @@ function isWorkflowStatusView(value: unknown): value is WorkflowStatusView {
         || (elapsed.kind === 'available' && typeof elapsed.milliseconds === 'number' && Number.isFinite(elapsed.milliseconds)))
       && Array.isArray(value.tasks)
       && value.tasks.every(item => isRecord(item) && isOptionalDelivery(item.delivery)
-        && (item.dependencyDetails === undefined || (Array.isArray(item.dependencyDetails) && item.dependencyDetails.every(line => typeof line === 'string'))))
+        && isOptionalLines(item.dependencyDetails) && isOptionalLines(item.resolved) && isOptionalAttention(item.attention))
       && isRecord(value.pause)
       && isOptionalAttention(value.pause.attention)
       && isOptionalString(value.pause.planSummary)
@@ -148,6 +153,7 @@ function isWorkflowTaskCompletionView(value: unknown): value is WorkflowTaskComp
 function isWorkflowCompletionView(value: unknown): value is WorkflowCompletionView {
   return isRecord(value)
     && value.kind === 'workflow-completion'
+    && isOptionalIdentifier(value.reportId)
     && typeof value.summary === 'string'
     && isRecord(value.progress)
     && typeof value.progress.completed === 'number'

@@ -303,6 +303,9 @@ test('暂停首屏先给需要核对的动作，单列之前的验证缺口，�
 test('暂停工具结果突出原因和恢复操作，完整技术状态仅在展开时显示', () => {
   const workflowState = createBlockedHistory()
   workflowState.tasks[1].blockReason += '\n依据：长篇配置对比\n还需确认可用环境'
+  const summary = createWorkflowReport({ workflowState }, { roleRuntime: {} }).formatWorkflowPauseSummary(workflowState)
+  assert.match(summary, /还需确认可用环境/)
+  assert.doesNotMatch(summary, /长篇配置对比/)
   const harness = createExtensionHarness()
   const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
   const result = {

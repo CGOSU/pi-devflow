@@ -8,7 +8,8 @@ import { withTempDirectory } from './support/temp-directory.js'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { filterRoleModels, findMatchingRole } from '../src/roles.ts'
 import { advancedInit, runScaffold } from '../extensions/scaffold-runtime.ts'
-import { createWorkflowReport } from '../extensions/workflow/workflow-report.ts'
+import { createWorkflowCompletionView, createWorkflowTaskCompletionView } from '../extensions/workflow/workflow-completion-view.ts'
+import { formatWorkflowCompletionText, formatWorkflowTaskCompletionText } from '../extensions/workflow/workflow-completion-renderer.ts'
 import { collectRoleModels, input, MENU_BACK, showMenu } from '../extensions/ui.ts'
 
 test('TUI 菜单按 Esc 返回上一级而不是取消', async () => {
@@ -295,21 +296,20 @@ test('task_workflow 报告区分任务级别并筛选验证结果', () => {
     175,
   )
 
-  const report = createWorkflowReport({}, { pi: {}, roleRuntime: {} })
-  const taskReport = report.formatWorkflowTaskCompletion(intermediate.tasks[0])
+  const taskReport = formatWorkflowTaskCompletionText(createWorkflowTaskCompletionView(intermediate.tasks[0]))
   assert.match(taskReport, /node --check：失败：类型错误/)
   assert.doesNotMatch(taskReport, /npm test：通过/)
   assert.doesNotMatch(taskReport, /工作流完成报告|整体总耗时/)
 
-  const workflowReport = report.formatWorkflowCompletion(completed, completed.tasks[1])
+  const workflowReport = formatWorkflowCompletionText(createWorkflowCompletionView(completed, completed.tasks[1]))
   assert.match(workflowReport, /npm test：失败：1 个测试失败/)
   assert.match(workflowReport, /验证记录：\[失败\].*node --check：失败：类型错误/)
   assert.match(workflowReport, /验证记录：\[通过\].*git diff --check：通过/)
   assert.match(workflowReport, /总耗时：60 毫秒/)
 
-  const passedOnlyReport = report.formatWorkflowTaskCompletion({
+  const passedOnlyReport = formatWorkflowTaskCompletionText(createWorkflowTaskCompletionView({
     ...intermediate.tasks[0],
     verification: [{ check: 'fixture check', status: 'passed', details: 'npm test：通过' }],
-  })
-  assert.doesNotMatch(passedOnlyReport, /^验证：/m)
+  }))
+  assert.doesNotMatch(passedOnlyReport, /npm test：通过|验证未通过|验证未执行|历史验证未判定/)
 })

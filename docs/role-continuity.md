@@ -41,7 +41,7 @@ export PI_DEVFLOW_ARCHITECT_READ_TOOLS='{"local_lookup":"/opt/pi/extensions/loca
 
 - plan/replan由architect负责，且其不得作为工作流执行角色；developer-test在同一实现交付内连续调查、实现、测试并完成直接必要说明及已授权整项Git收尾。独立文档/版本或明确指定的统一收尾由docs-commit负责，活动任务显式分工优先。正式证据、结构任务契约/clarify和旧嵌套执行已退役，缺少关键事实或权限用block。
 - request-goal只插入同一队列的目标分组；依赖先于priority，不创建parentStack、子执行器或父层返回协议。完成一个分组不等于全部任务验收。
-- 正常最终回复与单次确定性兜底共用完成视图；报告阶段不执行Git/工具，不补称未观察到的验证、提交或推送成功，不创建自动模型回合。
+- 模型简述交付影响，程序按完成视图派发一次结果、未决事项与计时。报告阶段禁止调用工具或执行 Git，禁止补称未观察到的结果。报告消息不会触发新回合。
 
 ## 暂停、旧记录与恢复
 

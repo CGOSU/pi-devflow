@@ -441,6 +441,8 @@ test('task handoff packages retain only direct dependency results', () => {
   state.workflowState = replanState
   const replanPrompt = messages.workflowReplanPrompt(workflowReplanIdentity(replanState))
   assert.match(replanPrompt, /current completed result/)
+  assert.match(replanPrompt, /unrelated-a:follow-up:1/)
+  assert.doesNotMatch(replanPrompt, /unrelated note/)
   assert.doesNotMatch(replanPrompt, /Unrelated completed work A/)
   assert.doesNotMatch(replanPrompt, /Unrelated completed work B/)
 })
@@ -465,6 +467,26 @@ test('first verified handoff retains successful investigation and validation as 
   const result = callContextHandler(state, harness, messages)
   for (const message of [call, ...results]) assert.ok(result.messages.includes(message))
   assert.equal(result.messages.some(message => message.customType === ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE), false)
+})
+
+test('the active handoff protects structured failures and uncertain side effects beyond the observation budget', () => {
+  for (const metadata of [
+    { details: { exitCode: 7 } },
+    { details: { outcomeUnknown: true } },
+    { nestedCalls: { complete: true, calls: [{ status: 'error' }] } },
+    { nestedCalls: { complete: true, calls: [{ status: 'ok', outcomeUnknown: true }] } },
+  ]) {
+    const { state, harness, handoffMessage } = makeWorkflowContextFixture()
+    const group = [
+      { role: 'assistant', content: ['parallel', 'batch'].map(id => ({ type: 'toolCall', name: 'codemode', id, arguments: {} })) },
+      { role: 'toolResult', toolCallId: 'parallel', toolName: 'codemode', content: [], isError: false },
+      { role: 'toolResult', toolCallId: 'batch', toolName: 'codemode', content: [{ type: 'text', text: 'x'.repeat(40000) }], isError: false, ...metadata },
+    ]
+    const input = [{ role: 'user', content: 'goal' }, ...group, handoffMessage]
+    const projected = callContextHandler(state, harness, input)?.messages ?? input
+    assert.deepEqual(projected.filter(message => message.role === 'toolResult').map(item => item.toolCallId), ['parallel', 'batch'])
+    assert.ok(hasCompleteToolPairs(projected))
+  }
 })
 
 test('reuse keeps newest complete groups within count/size budgets and excludes old routing identities', () => {

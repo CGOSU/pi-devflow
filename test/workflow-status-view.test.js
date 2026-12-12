@@ -4,13 +4,10 @@ import { createWorkflowStatusView } from '../extensions/workflow/workflow-status
 import { workflowStatusToolSummary } from '../extensions/workflow/workflow-status-tool-text.ts'
 import {
   formatWorkflowControlCenterLabel,
-  formatWorkflowStatusDetailsText,
-  formatWorkflowStatusPanelSummary,
   formatWorkflowStatusSummaryText,
   formatWorkflowStatusText,
   renderWorkflowStatusResult,
   workflowStatusBar,
-  workflowStatusTaskItems,
 } from '../extensions/workflow/workflow-status-renderer.ts'
 import { createWorkflowPauseView } from '../extensions/workflow/workflow-pause-view.ts'
 import { createWorkflowCompletionView, createWorkflowTaskCompletionView } from '../extensions/workflow/workflow-completion-view.ts'
@@ -28,10 +25,9 @@ import {
   workflowHandoffIdentity,
 } from '../src/workflow.ts'
 import {
-  formatWorkflowCompletionDetailsText,
+  formatWorkflowCompletionText,
   formatWorkflowCompletionSummaryText,
-  formatWorkflowTaskCompletionDetailsText,
-  formatWorkflowTaskCompletionSummaryText,
+  formatWorkflowTaskCompletionText,
   renderWorkflowCompletion,
   renderWorkflowTaskCompletion,
 } from '../extensions/workflow/workflow-completion-renderer.ts'
@@ -117,19 +113,13 @@ test('状态视图复用活动身份、当前阶段和单一时间快照而不�
   assert.match(summary, /目标：状态视图测试/)
   assert.match(summary, /当前任务：检查状态/)
   assert.doesNotMatch(summary, /workflowId|sessionId|handoff|JSON/)
-  const details = formatWorkflowStatusDetailsText(view)
+  const details = formatWorkflowStatusText(view)
   assert.match(details, /当前任务结果身份 JSON（complete\/block）/)
   assert.match(details, /handoff 正在执行/)
   assert.match(details, /已完成任务（completed\/total）：0\/2/)
   assert.match(details, /当前任务位置：第 1\/2 项/)
-  const panel = formatWorkflowStatusPanelSummary(view)
-  assert.match(panel, /└── ● 状态视图测试 · 当前 · 任务执行中/)
-  assert.doesNotMatch(panel, /handoff|attempt|workflowId/)
   assert.match(workflowStatusBar(view)?.text ?? '', /当前项 1\/2/)
   assert.match(formatWorkflowControlCenterLabel(view), /任务执行中 · 已完成 0\/2/)
-  const items = workflowStatusTaskItems(view)
-  assert.equal(items[0].description, '检查状态')
-  assert.doesNotMatch(items[0].description, /developer-test|耗时|completionSummary/)
   const collapsed = renderWorkflowStatusResult(view, false, theme).render(200).join('\n')
   const expanded = renderWorkflowStatusResult(view, true, theme).render(500).join('\n')
   assert.doesNotMatch(collapsed, /status-session|handoffId|workflowId/)
@@ -168,7 +158,7 @@ test('状态视图区分无活动工作流和恢复错误', () => {
     code: 'WORKFLOW_STATE_INVALID',
     message: '保存记录损坏',
   })
-  assert.match(formatWorkflowStatusPanelSummary(restoreError), /无法恢复已保存的工作流/)
+  assert.match(formatWorkflowStatusSummaryText(restoreError), /无法恢复已保存的工作流/)
 })
 
 test('启动展示要求当前任务与handoff身份及真实启动时间一致', () => {
@@ -225,7 +215,7 @@ test('状态视图对暂停、历史压缩等待、dispatch 和缺失时间保�
   const summary = formatWorkflowStatusSummaryText(missingView)
   assert.match(summary, /目标：无时间状态/)
   assert.doesNotMatch(summary, /开始时间|已运行时间/)
-  const details = formatWorkflowStatusDetailsText(missingView)
+  const details = formatWorkflowStatusText(missingView)
   assert.match(details, /总任务已运行时间：不可用（工作流缺少有效的开始时间或暂停计时记录）/)
   assert.doesNotMatch(details, /总任务已运行时间：0 毫秒/)
 })
@@ -286,7 +276,7 @@ test('状态视图保留暂停原因、revision 与任务历史', () => {
   assert.match(summary, /等待权限确认/)
   assert.match(summary, /等待重规划：缩小改动范围/)
   assert.doesNotMatch(summary, /task-blocked|rev-2/)
-  const details = formatWorkflowStatusDetailsText(view)
+  const details = formatWorkflowStatusText(view)
   assert.match(details, /暂停类别：task-blocked/)
   assert.match(details, /待处理 revision：rev-2/)
   assert.match(details, /用户方向：缩小改动范围/)
@@ -374,19 +364,16 @@ test('任务完成视图保留真实失败、零耗时和未声明通过的语�
   const view = createWorkflowTaskCompletionView(task)
   assert.deepEqual(view.duration, { kind: 'available', milliseconds: 0 })
   assert.deepEqual(view.task.verificationFailures, ['[失败] fixture check：npm test：失败：1 个测试失败'])
-  const text = formatWorkflowTaskCompletionSummaryText(view)
+  const text = renderWorkflowTaskCompletion(view, 'next-task', theme).render(200).join('\n')
   assert.match(text, /已完成：完成最终任务/)
   assert.match(text, /结果：已完成/)
   assert.match(text, /npm test：失败：1 个测试失败/)
   assert.doesNotMatch(text, /task-final|耗时|实现原因/)
-  const details = formatWorkflowTaskCompletionDetailsText(view)
+  const details = formatWorkflowTaskCompletionText(view)
   assert.match(details, /耗时：0 毫秒/)
   assert.match(details, /npm test：失败：1 个测试失败/)
   assert.doesNotMatch(details, /node --test：通过|验证全部通过|0 errors/)
-  const collapsed = renderWorkflowTaskCompletion(view, 'next-task', theme, false).render(200).join('\n')
   const expanded = renderWorkflowTaskCompletion(view, 'next-task', theme, true).render(200).join('\n')
-  assert.match(collapsed, /npm test：失败：1 个测试失败/)
-  assert.doesNotMatch(collapsed, /task-final|耗时|实现原因/)
   assert.match(expanded, /task-final/)
   assert.match(expanded, /实现原因：遵循现有模式/)
   assert.deepEqual(task, before)
@@ -412,7 +399,7 @@ test('缺失任务时间不伪装成零耗时，失败验证缺失时省略验�
     verification: [{ check: 'fixture check', status: 'passed', details: 'node --test：通过' }],
   }))
   assert.deepEqual(view.duration, { kind: 'unavailable', reason: 'missing-or-invalid-time' })
-  const text = formatWorkflowTaskCompletionDetailsText(view)
+  const text = formatWorkflowTaskCompletionText(view)
   assert.match(text, /耗时：不可用（历史任务未记录有效的开始时间）/)
   assert.doesNotMatch(text, /验证：/)
 })
@@ -442,7 +429,7 @@ test('最终报告使用本次明确验收任务而不从 currentTaskId 选择�
   const text = formatWorkflowCompletionSummaryText(view)
   assert.doesNotMatch(text, /task-final|task-later/)
   assert.match(text, /开始时间：[\s\S]*结束时间：[\s\S]*总耗时：60 毫秒（不含暂停）/)
-  const details = formatWorkflowCompletionDetailsText(view)
+  const details = formatWorkflowCompletionText(view)
   assert.match(details, /任务结果[\s\S]*ID：task-final/)
   assert.match(details, /ID：task-later[\s\S]*状态：pending/)
   assert.match(details, /总耗时：60 毫秒/)
@@ -463,7 +450,7 @@ test('工作流已结束但有未执行项时，状态摘要仍提示具体检�
   const collapsed = renderWorkflowStatusResult(view, false, theme).render(100).join('\n')
   assert.match(collapsed, /! 已完成.*1\/1/)
   assert.match(collapsed, /未执行.*真机验收.*需要设备/)
-  assert.match(formatWorkflowStatusDetailsText(view), /未执行.*真机验收.*需要设备/)
+  assert.match(formatWorkflowStatusText(view), /未执行.*真机验收.*需要设备/)
 })
 
 test('缺失整体时间保留不可用原因且没有完成任务时不捏造任务摘要', () => {
@@ -476,7 +463,7 @@ test('缺失整体时间保留不可用原因且没有完成任务时不捏造�
   const text = formatWorkflowCompletionSummaryText(view)
   assert.equal(view.finalTask, undefined)
   assert.match(text, /开始时间：不可用[\s\S]*结束时间：不可用[\s\S]*总耗时：不可用/)
-  const details = formatWorkflowCompletionDetailsText(view)
+  const details = formatWorkflowCompletionText(view)
   assert.match(details, /内容：待执行/)
   assert.match(details, /开始时间：不可用（工作流未记录有效的开始时间）/)
   assert.match(details, /结束时间：不可用（工作流未记录有效的结束时间）/)

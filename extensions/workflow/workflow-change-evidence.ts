@@ -8,7 +8,7 @@ import { sameWorkflowHandoffIdentity } from '../../src/workflow-handoff.ts'
 import { WORKFLOW_REPLAN_MESSAGE_TYPE, WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import type { WorkflowHandoffIdentity } from '../../src/workflow-types.ts'
 import { nestedToolSettlement } from '../session/general-tool-settlement.ts'
-import { toolResultFailed } from './task-memory-runtime.ts'
+import { toolResultFacts } from '../../src/tool-result.ts'
 
 function safeText(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= DELIVERY_LIMITS.text
@@ -52,25 +52,23 @@ function taskStart(branch: SessionEntry[], identity: WorkflowHandoffIdentity) {
 }
 
 function changedPaths(call: ToolCall, result: ToolResultMessage) {
-  if (call.name !== result.toolName || result.isError !== false || toolResultFailed(result))
+  const facts = toolResultFacts(result)
+  if (call.name !== result.toolName || !facts.confirmed || !facts.complete)
     return []
   const { details, nestedCalls } = result
-  if (isRecord(details) && (details.outcomeUnknown === true || (details.status !== undefined && details.status !== 'ok')))
+  if (isRecord(details) && details.status !== undefined && details.status !== 'ok')
     return []
   if (call.name === 'edit' || call.name === 'write')
     return nestedCalls === undefined && !(isRecord(details) && details.calls !== undefined) ? [call.arguments?.path] : []
-  if (call.name !== 'codemode' || nestedCalls?.complete !== true || !nestedToolSettlement(nestedCalls, call.id).ok)
+  if (call.name !== 'codemode' || !nestedCalls || !nestedToolSettlement(nestedCalls, call.id).ok)
     return []
   const children = nestedCalls.calls
-  if (children.some(child => child.status !== 'ok' || (isRecord(child) && child.outcomeUnknown === true)))
-    return []
   if (isRecord(details) && details.calls !== undefined) {
     const receipts = new Map(children.map(child => [child.id, child.name]))
     if (!Array.isArray(details.calls) || details.calls.length !== children.length)
       return []
     for (const item of details.calls) {
-      if (!isRecord(item) || item.status !== 'ok' || item.outcomeUnknown === true
-        || typeof item.id !== 'string' || receipts.get(item.id) !== item.name || !receipts.delete(item.id))
+      if (!isRecord(item) || typeof item.id !== 'string' || receipts.get(item.id) !== item.name || !receipts.delete(item.id))
         return []
     }
   }

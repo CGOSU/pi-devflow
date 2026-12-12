@@ -50,7 +50,7 @@ function fixture() {
   async function commit(text = 'Tests 91 passed', isError = false, command = 'verify', metadata = {}) {
     const n = ++serial
     const toolName = metadata.toolName ?? 'bash'
-    const message = { role: 'assistant', timestamp: n, provider: 'test', model: 'model', content: [{ type: 'toolCall', id: 'call-' + n, name: toolName, arguments: { command } }] }
+    const message = { role: 'assistant', stopReason: 'toolUse', timestamp: n, provider: 'test', model: 'model', content: [{ type: 'toolCall', id: 'call-' + n, name: toolName, arguments: { command } }] }
     await emit('before_provider_request')
     await emit('message_start', { message })
     branch.push({ type: 'message', id: 'message-' + n, message })
@@ -344,7 +344,7 @@ test('structured nested failures cannot renew progress or change historical obse
 
 test('successful nested argument omission is not classified as failed progress', async () => {
   const f = fixture()
-  const id = (await f.commit('batch succeeded', false, 'batch', { toolName: 'codemode', nestedCalls: { complete: false, calls: [{ id: 'root/1', name: 'read', status: 'ok', durationMs: 1, argumentsBytes: 9000 }] } })).toolResultEntryIds[0]
+  const id = (await f.commit('batch succeeded', false, 'batch', { toolName: 'codemode', nestedCalls: { complete: false, calls: [{ id: 'call-1/1', name: 'read', status: 'ok', durationMs: 1, argumentsBytes: 9000 }] } })).toolResultEntryIds[0]
   assert.equal(f.runtime.read(f.ctx).memory.observations[0].outcome, 'tool-ok')
   assert.deepEqual(f.runtime.verificationSources(f.ctx, [id]), [id])
   f.runtime.checkpoint(f.ctx, f.identity, checkpoint(id), 0)
@@ -376,7 +376,7 @@ test('registered extension records SDK results and binds checkpoint without inje
       await emitExtensionEvent(h, 'message_start', { message: anchor })
       h.persistSentMessage(sent)
       await emitExtensionEvent(h, 'before_provider_request')
-      const message = { role: 'assistant', timestamp: 2, content: [{ type: 'toolCall', id: 'verify', name: 'bash', arguments: { command: 'verify' } }] }
+      const message = { role: 'assistant', stopReason: 'toolUse', timestamp: 2, content: [{ type: 'toolCall', id: 'verify', name: 'bash', arguments: { command: 'verify' } }] }
       await emitExtensionEvent(h, 'message_start', { message })
       h.branch.push({ type: 'message', id: 'sdk-assistant', message })
       await emitExtensionEvent(h, 'message_end', { message })
@@ -578,6 +578,64 @@ test('verification sources reject missing or failed receipts without claiming te
   for (const ids of [[bad], [unknown], ['fake'], []]) assert.throws(() => f.runtime.verificationSources(f.ctx, ids), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID')
   assert.equal(f.state.workflowState.tasks[0].status, 'in_progress')
 })
+test('successful evidence requires one ordered owner and receipt within the same handoff', async () => {
+  for (const problem of ['later-owner', 'duplicate-call', 'duplicate-receipt', 'failed-receipt', 'duplicate-entry', 'aborted', 'error', 'error-message', 'different-handoff', 'missing-owner-id', 'blank-call-id']) {
+    const f = fixture()
+    const event = await f.commit()
+    const [id] = event.toolResultEntryIds
+    const [anchor, owner, result] = f.branch
+    if (problem === 'later-owner') {
+      const later = structuredClone(owner)
+      owner.message.content[0].name = 'edit'
+      f.branch.push({ ...later, id: 'later' })
+    }
+    if (problem === 'duplicate-call')
+      owner.message.content.push(structuredClone(owner.message.content[0]))
+    if (problem === 'duplicate-receipt' || problem === 'failed-receipt')
+      f.branch.push({ ...result, id: 'second', message: { ...result.message, isError: problem === 'failed-receipt' } })
+    if (problem === 'duplicate-entry')
+      f.branch.push({ type: 'custom', id, customType: 'unrelated' })
+    if (problem === 'aborted' || problem === 'error')
+      owner.message.stopReason = problem
+    if (problem === 'error-message')
+      owner.message.errorMessage = 'interrupted'
+    if (problem === 'different-handoff')
+      f.branch.splice(2, 0, { ...anchor, id: 'other', details: { ...anchor.details, handoffId: 'other' } })
+    if (problem === 'missing-owner-id')
+      delete owner.id
+    if (problem === 'blank-call-id') {
+      owner.message.content[0].id = ' '
+      result.message.toolCallId = ' '
+    }
+    f.setBranch([...f.branch])
+    assert.equal(readTaskSourceObservation(f.branch, id, f.identity)?.id, id, problem)
+    assert.throws(() => f.runtime.verificationSources(f.ctx, [id]), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID', problem)
+  }
+})
+
+test('a partial nested receipt needs valid SDK evidence of omitted arguments to qualify for sharing', async () => {
+  for (const child of [{ arguments: {} }, { argumentsBytes: 1 }, { argumentsBytes: 9000, id: 'different/1' }]) {
+    const f = fixture()
+    const nestedCalls = { complete: false, calls: [{ id: 'call-1/1', name: 'read', status: 'ok', durationMs: 1, ...child }] }
+    const [id] = (await f.commit('observed', false, 'batch', { toolName: 'codemode', nestedCalls })).toolResultEntryIds
+    assert.equal(f.runtime.read(f.ctx, [id]).evidence[0].text, 'observed')
+    assert.throws(() => f.runtime.verificationSources(f.ctx, [id]), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID')
+  }
+})
+
+test('closing an issue requires evidence from this attempt while ordinary references remain task scoped', async () => {
+  const f = fixture()
+  const [previous] = (await f.commit('earlier check')).toolResultEntryIds
+  const next = { ...f.identity, attemptId: 'retry', handoffId: 'retry-handoff', recoveryGeneration: 1 }
+  Object.assign(f.state.workflowState, { recoveryGeneration: 1, handoff: { ...next, phase: 'executing' } })
+  f.branch.push({ type: 'custom_message', id: 'retry-anchor', customType: 'pi-init-workflow-task', details: next, content: 'retry' })
+  const [current] = (await f.commit('new check')).toolResultEntryIds
+  const ids = [previous, current]
+  assert.deepEqual(f.runtime.verificationSources(f.ctx, ids, [current]), ids)
+  assert.throws(() => f.runtime.verificationSources(f.ctx, ids, [previous]), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID')
+  assert.equal(f.runtime.read(f.ctx, [previous]).evidence[0].text, 'earlier check')
+})
+
 test('only declared successful direct-dependency sources can be reused as historical observations', async () => {
   const f = fixture()
   await f.commit()

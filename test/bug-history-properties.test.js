@@ -48,7 +48,7 @@ import { isDiagnosticSessionKey } from '../src/diagnostic-paths.ts'
 import { diffCatalog } from '../src/skill-catalog.ts'
 import { createExtensionRuntimeState, matchPolicy } from '../extensions/runtime-state.ts'
 import { acquireDispatchLock, releaseDispatchLock, resetDispatchLock } from '../extensions/workflow/dispatch-lock.ts'
-import { toolResultFailed } from '../extensions/workflow/task-memory-runtime.ts'
+import { toolResultFacts } from '../src/tool-result.ts'
 import { createRoleRecovery } from '../extensions/role/role-recovery.ts'
 import { branchContainsExactlyOneAnchor, groupToolMessages, hasCompleteToolPairs } from '../extensions/role/role-context-protocol.ts'
 import { restoreSystemMessagePositions } from '../extensions/role/context-system-messages.ts'
@@ -471,7 +471,7 @@ test('PBT 2.5: progress tracker never resets on replan-only loops & max nudges n
 
 // --- Cluster 3: Task Memory & Tool Failure Classification ---
 
-test('PBT 3.1: toolResultFailed universally detects isError, exitCode, exit_code, and nested failures', () => {
+test('PBT 3.1: toolResultFacts universally detects isError, exitCode, exit_code, and nested failures', () => {
   const arb = gen.record({
     isError: gen.bool(0.25),
     exitCode: gen.oneOf(undefined, 0, 1, 2, 127),
@@ -492,7 +492,7 @@ test('PBT 3.1: toolResultFailed universally detects isError, exitCode, exit_code
       || (exitCode !== undefined && exitCode !== 0)
       || (exit_code !== undefined && exit_code !== 0)
       || (nestedStatus !== undefined && nestedStatus !== 'ok')
-    assert.equal(toolResultFailed(msg), expectedFailure)
+    assert.equal(toolResultFacts(msg).failed, expectedFailure)
   }, { runs: 150 })
 })
 

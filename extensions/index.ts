@@ -336,6 +336,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     observeStatusPolling: (id, ctx, request) => statusPollingGuard.observe(id, ctx, request),
     observeRejection: (event, ctx) => rejectionGuard.observe(event, ctx),
     prepareDelivery: (id, finalTaskId) => workflowDelivery.prepare(id, finalTaskId),
+    isReportDisplayed: id => workflowDelivery.isReportDisplayed(id),
   })
 
   registerRoleTool(pi, runtimeState, {

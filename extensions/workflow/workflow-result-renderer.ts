@@ -13,6 +13,7 @@ export function renderWorkflowPresentation(
   presentation: WorkflowPresentation,
   expanded: boolean,
   theme: ReportTheme,
+  isReportDisplayed?: (id: string) => boolean,
 ) {
   switch (presentation.kind) {
     case 'workflow-status':
@@ -20,6 +21,6 @@ export function renderWorkflowPresentation(
     case 'task-completion':
       return renderWorkflowTaskCompletion(presentation.view, presentation.continuation, theme, expanded)
     case 'workflow-completion':
-      return renderWorkflowCompletion(presentation.view, theme, expanded)
+      return renderWorkflowCompletion(presentation.view, theme, expanded, isReportDisplayed)
   }
 }

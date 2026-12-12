@@ -11,8 +11,7 @@ export function reusableToolContext(messages: readonly Message[], groups: readon
   let retainedChars = 0
   let omittedGroups = 0
   for (const group of [...groups].reverse()) {
-    if (!group.calls.length || group.calls.some(call => call.name === 'switch_role' || call.name === 'task_workflow')
-      || group.indices.some(index => messages[index].role === 'toolResult' && messages[index].isError))
+    if (group.failed || group.uncertain || !group.calls.length || group.calls.some(call => call.name === 'switch_role' || call.name === 'task_workflow'))
       continue
     if (retainedGroups >= MAX_GROUPS) {
       omittedGroups++

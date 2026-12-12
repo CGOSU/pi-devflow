@@ -105,9 +105,17 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
   assert.deepEqual(followup.slice(-2), [answer, user('What failed?')])
   assert.ok(hasCompleteToolPairs(followup))
   assert.deepEqual(source, before)
+  const projections = []
+  f.state.currentContext.model = { contextWindow: 32000, maxTokens: 30000 }
+  f.state.traceHandoff = (_ctx, event, data) => {
+    if (event === 'context.projected')
+      projections.push(data)
+  }
   const suffix = [assistant(call('new')), result('new', 'new source '.repeat(20000)), user('Fix that')]
   f.append(...suffix)
   assert.deepEqual(await f.runner.emitContext(f.messages()), [...followup, ...suffix])
+  assert.equal(projections.at(-1).overBudget, true)
+  assert.equal(projections.at(-1).reason, 'sdk-token-budget')
   assert.deepEqual(f.messages(), [...before, ...suffix])
 })
 
@@ -231,6 +239,8 @@ test('pending recovery keeps the gate, summaries, system changes, failed batches
     result('explained', 'Context'),
     assistant(call('unknown')),
     result('unknown', 'Unknown side effect', { details: { outcomeUnknown: true } }),
+    assistant(call('unknown-child', 'codemode')),
+    result('unknown-child', 'Unknown nested side effect', { toolName: 'codemode', nestedCalls: { complete: true, calls: [{ status: 'ok', outcomeUnknown: true }] } }),
     assistant(call('blocked', 'task_workflow', { action: 'block' })),
     result('blocked', 'Stopped', { toolName: 'task_workflow' }),
     { role: 'system', content: '', sections: { runtime: 'New role' }, timestamp: 3 },
@@ -247,6 +257,53 @@ test('pending recovery keeps the gate, summaries, system changes, failed batches
   assert.equal(f.state.roleRecoveryPending, true)
   assert.deepEqual(f.errors, [])
 })
+
+test('Pi settles an oversized report once and the next user turn remains executable', () => withTempDirectory(async (cwd) => {
+  const f = fixture()
+  const completeId = f.finish('task')
+  const provider = fauxProvider({ models: [{ id: 'small', contextWindow: 32000, maxTokens: 30000 }] })
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false } })
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: cwd,
+    settingsManager,
+    noExtensions: true,
+    noContextFiles: true,
+    extensionFactories: [(pi) => {
+      pi.registerProvider(provider.provider)
+      const view = createRoleContextView(f.state)
+      createRoleContextPipeline(pi, f.state, { contextView: view.context })
+      const delivery = createWorkflowDelivery(pi, f.state, view.isCompletedView)
+      let prepared = false
+      pi.on('agent_start', (_event, ctx) => {
+        f.state.currentContext = ctx
+        if (!prepared)
+          prepared = delivery.prepare(completeId)
+      })
+    }],
+  })
+  await resourceLoader.reload()
+  const { session } = await createAgentSession({ cwd, agentDir: cwd, model: provider.getModel(), sessionManager: f.session, settingsManager, resourceLoader, noTools: 'all' })
+  try {
+    const signals = []
+    const reply = (_context, options) => {
+      signals.push(options.signal.aborted)
+      return fauxAssistantMessage('Ready')
+    }
+    provider.setResponses([reply, reply])
+    await session.prompt('Preserve this constraint. '.repeat(900))
+    assert.deepEqual(signals, [])
+    assert.equal(f.session.getBranch().filter(entry => entry.customType === 'pi-init-workflow-delivery-report').length, 1)
+    await session.prompt('Next question')
+    assert.deepEqual(signals, [false])
+    assert.equal(f.state.userStopRequested, false)
+    assert.equal(f.state.workflowState.status, 'completed')
+    assert.equal(f.session.getBranch().filter(entry => entry.customType === 'pi-init-workflow-delivery-report').length, 1)
+  }
+  finally {
+    session.dispose()
+  }
+}))
 
 test('Pi overflow recovery excludes finished tool traffic from the summary before sending the follow-up', () => withTempDirectory(async (cwd) => {
   const f = fixture()

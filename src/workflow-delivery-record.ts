@@ -1,7 +1,7 @@
 import { isRecord, isUnknownArray } from './value-guards.ts'
 import { workflowError } from './workflow-validation.ts'
 
-export const DELIVERY_LIMITS = { changes: 12, text: 256, receipts: 4, followUps: 8 } as const
+export const DELIVERY_LIMITS = { changes: 12, text: 256, receipts: 4, followUps: 8, resolutions: 16 } as const
 
 // The task already owns its outcome, rationale and verification. Keep only additional facts here.
 export type WorkflowDeliveryRecord = {
@@ -9,6 +9,7 @@ export type WorkflowDeliveryRecord = {
   omittedChanges?: number
   receipts?: { summary: string, evidenceId: string }[]
   followUps?: string[]
+  resolutions?: { issueId: string, verificationIndex: number, evidenceId: string }[]
 }
 
 function invalid(field: string): never {
@@ -21,7 +22,7 @@ function text(value: unknown, name: string) {
   return value.trim()
 }
 
-function items(value: unknown, field: 'changes' | 'receipts' | 'followUps') {
+function items(value: unknown, field: 'changes' | 'receipts' | 'followUps' | 'resolutions') {
   if (value === undefined)
     return []
   if (!isUnknownArray(value) || value.length > DELIVERY_LIMITS[field])
@@ -51,12 +52,18 @@ export function normalizeDeliveryRecord(value: unknown): WorkflowDeliveryRecord 
     return { summary: text(item.summary, 'summary'), evidenceId: text(item.evidenceId, 'evidenceId') }
   })
   const followUps = [...new Set(items(value.followUps, 'followUps').map(item => text(item, 'followUps')))]
-  if (!changes.length && !omitted && !receipts.length && !followUps.length)
+  const resolutions = items(value.resolutions, 'resolutions').map((item) => {
+    if (!isRecord(item) || typeof item.verificationIndex !== 'number' || !Number.isSafeInteger(item.verificationIndex) || item.verificationIndex < 1)
+      return invalid('resolutions')
+    return { issueId: text(item.issueId, 'issueId'), verificationIndex: item.verificationIndex, evidenceId: text(item.evidenceId, 'evidenceId') }
+  })
+  if (!changes.length && !omitted && !receipts.length && !followUps.length && !resolutions.length)
     return
   return {
     ...(changes.length ? { changes } : {}),
     ...(omitted ? { omittedChanges: omitted } : {}),
     ...(receipts.length ? { receipts } : {}),
     ...(followUps.length ? { followUps } : {}),
+    ...(resolutions.length ? { resolutions } : {}),
   }
 }

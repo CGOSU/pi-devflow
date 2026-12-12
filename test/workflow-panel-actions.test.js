@@ -246,6 +246,31 @@ test('已完成任务保留未通过和未执行提示，首屏先显示问题�
   })
 })
 
+test('补验后面板的列表、顶部提示与详情共同使用剩余事项，原始检查仍可查', async () => {
+  const state = fixture()
+  const task = state.workflowState.tasks[0]
+  Object.assign(task, { status: 'completed', verification: [{ check: '列宽', status: 'not-run', details: '等待样本' }] })
+  state.workflowState.tasks.push({
+    ...task,
+    id: 'follow',
+    task: '补验',
+    dependsOn: ['first'],
+    verification: [{ check: '核对样本', status: 'passed', details: '符合' }],
+    verificationEvidenceIds: ['proof'],
+    delivery: { resolutions: [{ issueId: 'first:check:1', verificationIndex: 1, evidenceId: 'proof' }] },
+  })
+  state.workflowState.status = 'completed'
+  await inspectPanel(state, 30, (component) => {
+    const list = component.render(80).join('\n')
+    assert.match(list, /✓.*~~当前任务~~/)
+    assert.doesNotMatch(list, /等待样本/)
+    component.handleInput('\r')
+    const detail = component.render(80).join('\n')
+    assert.match(detail, /已解决：列宽.*follow/)
+    assert.match(detail, /未执行.*等待样本/)
+  })
+})
+
 test('暂停原因与长目标不会挤掉任务、禁用提示或详情滚动区', async () => {
   const state = fixture()
   state.workflowState.status = 'paused'

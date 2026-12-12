@@ -1,3 +1,4 @@
+import { assessWorkflowTasks } from './workflow-assessment.ts'
 import { textOf } from './error-utils.ts'
 import { normalizeDeliveryRecord } from './workflow-delivery-record.ts'
 import { restoreWorkflowVerification } from './workflow-verification.ts'
@@ -271,6 +272,8 @@ function hydrateWorkflowStateValue(state: WorkflowStateRecord): HydratedWorkflow
     taskIds.add(task.id)
   }
   assertAcyclic(tasks)
+  if (tasks.some(task => task.delivery?.resolutions))
+    assessWorkflowTasks(tasks)
 
   const revisions = state.revisions === undefined
     ? []
