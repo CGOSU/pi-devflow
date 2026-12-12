@@ -62,8 +62,8 @@ test('旧版顶层角色配置在显式保存时迁移到 roleModels', async () 
 
 test('动态 roleModels 支持切换、暂存保存且缺失标准角色沿用会话模型', async () => {
   await withTempDirectory(async (directory) => {
-    const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-    const reviewer = { provider: 'openai-codex', id: 'gpt-reviewer' }
+    const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+    const reviewer = { provider: 'openai-codex', id: 'gpt-reviewer', reasoning: true, thinkingLevelMap: { max: 'max' } }
     const reviewerNext = { provider: 'openai-codex', id: 'gpt-reviewer-next' }
     const writer = { provider: 'openai-codex', id: 'gpt-writer' }
     const writerNext = { provider: 'openai-codex', id: 'gpt-writer-next' }
@@ -121,8 +121,8 @@ test('动态 roleModels 支持切换、暂存保存且缺失标准角色沿用�
 
 test('工作流允许未映射的标准角色并拒绝未启用的自定义角色', async () => {
   await withTempDirectory(async (directory) => {
-    const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-    const reviewer = { provider: 'openai-codex', id: 'gpt-reviewer' }
+    const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+    const reviewer = { provider: 'openai-codex', id: 'gpt-reviewer', reasoning: true, thinkingLevelMap: { max: 'max' } }
     const configPath = path.join(directory, '.pi', 'role-models.json')
     const config = {
       schemaVersion: 2,

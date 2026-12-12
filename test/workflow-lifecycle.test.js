@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWorkflowActions } from '../extensions/workflow/workflow-actions.ts'
+import { createWorkflowDispatch } from '../extensions/workflow/workflow-dispatch.ts'
+import { createWorkflowMessages } from '../extensions/workflow/workflow-messages.ts'
+import { createWorkflowStore } from '../extensions/workflow/workflow-store.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
-import { createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow.ts'
+import { appendWorkflowReplanDirection, ensureWorkflowReplanHandoff, requestWorkflowReplan, createWorkflowState, workflowActionIdentity, recoverWorkflowState, startWorkflowTask, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow.ts'
 import { transitionWorkflowDispatch, transitionWorkflowLifecycle } from '../src/workflow-orchestrator.ts'
 import { SESSION_HANDOFF_REVIEW } from '../src/session-handoff.ts'
 
@@ -30,7 +33,8 @@ function actionHarness(initial, options = {}) {
   const actions = createWorkflowActions(state, {
     roleRuntime: {
       activeRoleFor: () => ({ role: options.role ?? 'developer-test' }),
-
+      currentRole: () => undefined,
+      resolveSessionRoleConfig: options.config,
     },
     store: {
       persistWorkflowState: (next) => {
@@ -50,6 +54,110 @@ function actionHarness(initial, options = {}) {
     } },
   })
   return { state, actions, ctx, order }
+}
+
+for (const [fault, expected] of [['dispatching', 'failed'], ['send', 'unknown'], ['queued', 'unknown'], ['none', 'queued']]) {
+  test(`继续工具返回持久化后的派发现场：${fault}`, async () => {
+    const initial = flatState()
+    const { state, ctx } = actionHarness(initial)
+    let sent = 0
+    const pi = {
+      appendEntry(_type, next) {
+        if (next.handoff?.phase === fault)
+          throw new Error('append failed')
+      },
+      sendMessage() {
+        sent++
+        if (fault === 'send')
+          throw new Error('send failed')
+      },
+    }
+    const store = createWorkflowStore(state, { pi })
+    const messages = createWorkflowMessages(state, {
+      pi,
+      persistWorkflowState: store.persistWorkflowState,
+      setInternalContinuationPending(value) {
+        state.internalContinuationPending = value
+      },
+    })
+    const roleRuntime = { automaticRole: async role => ({ result: { role } }) }
+    const dispatch = createWorkflowDispatch(state, { store, messages, roleRuntime })
+    const actions = createWorkflowActions(state, { store, dispatch, roleRuntime })
+    const resume = () => actions.runTaskWorkflowAction({ action: 'resume', ...workflowActionIdentity(initial) }, undefined, ctx)
+    const result = await resume()
+    assert.equal(result.details.dispatchOutcome, expected)
+    assert.equal(result.details.status, state.workflowState.status)
+    assert.deepEqual(result.details.handoff, state.workflowState.handoff)
+    if (expected === 'queued')
+      assert.equal((await resume()).details.dispatchOutcome, 'continuation-pending')
+    if (expected === 'unknown')
+      assert.equal(result.details.tasks[0].outcomeUnknown, true)
+    assert.equal(sent, fault === 'dispatching' ? 0 : 1)
+  })
+}
+
+test('审阅计划已提交后通知失败不撤销或误报提交', async () => {
+  const h = actionHarness(undefined, { role: 'architect', config: async () => ({ workflowMode: 'on', roleModels: { 'developer-test': { provider: 'test', model: 'test', thinkingLevel: 'low' } } }) })
+  h.ctx.ui.notify = () => {
+    throw new Error('ui unavailable')
+  }
+  const result = await h.actions.runTaskWorkflowAction({ action: 'plan', ...plan('审阅', 'id'), reviewRequired: true }, undefined, h.ctx)
+  assert.equal(result.details.status, 'paused')
+  assert.deepEqual(h.order, ['persist'])
+})
+
+for (const action of ['plan', 'replan']) {
+  test(`${action} 配置读取期间现场失效不得提交或释放新租约`, async () => {
+    const initial = action === 'plan' ? undefined : ensureWorkflowReplanHandoff(requestWorkflowReplan(flatState(), { direction: '新方向' }))
+    for (const change of ['abort', 'stop', 'branch', 'session', 'trust', 'role', 'context', 'recovery', 'lease', 'workflow']) {
+      const controller = new AbortController()
+      const pending = Promise.withResolvers()
+      const h = actionHarness(initial, { role: 'architect', config: () => pending.promise })
+      const { state, ctx } = h
+      const branch = ctx.sessionManager.getBranch()
+      ctx.sessionManager.getBranch = () => [...branch, { id: 'anchor' }]
+      const request = h.actions.runTaskWorkflowAction({ action, ...workflowReplanIdentity(initial), ...plan('计划', 'new') }, controller.signal, ctx)
+      switch (change) {
+        case 'abort':
+          controller.abort()
+          break
+        case 'stop':
+          state.userStopGeneration++
+          break
+        case 'branch':
+          ctx.sessionManager.getBranch = () => []
+          break
+        case 'session':
+          ctx.sessionManager.getSessionId = () => 'other'
+          break
+        case 'trust':
+          ctx.isProjectTrusted = () => false
+          break
+        case 'role':
+          state.roleTransitionGeneration++
+          break
+        case 'context':
+          state.roleContextGeneration++
+          break
+        case 'recovery':
+          state.roleRecoveryPending = true
+          break
+        case 'lease':
+          state.workflowDispatchLease = Symbol('new')
+          break
+        case 'workflow':
+          state.workflowState = initial ? appendWorkflowReplanDirection(initial, '追加') : flatState()
+          break
+      }
+      const lease = state.workflowDispatchLease
+      const workflow = state.workflowState
+      pending.resolve({ workflowMode: 'on', roleModels: { 'developer-test': { provider: 'test', model: 'test', thinkingLevel: 'low' } } })
+      await assert.rejects(request, change === 'trust' ? /受信任/ : { code: 'WORKFLOW_RUN_BINDING_STALE' }, change)
+      assert.deepEqual(h.order, [])
+      assert.equal(state.workflowState, workflow)
+      assert.equal(state.workflowDispatchLease, lease)
+    }
+  })
 }
 
 test('扁平工作流取消写入失败不提前撤销续跑', async () => {

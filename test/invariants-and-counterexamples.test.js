@@ -306,7 +306,7 @@ test('R3: executeRoleModel rolls back activeRole when acknowledgeRoleRecovery pe
     const state = createExtensionRuntimeState()
     state.roleRecoveryPending = true
     state.activeRole = undefined
-    const model = { provider: 'test', id: 'm1' }
+    const model = { provider: 'test', id: 'm1', reasoning: true, thinkingLevelMap: { max: 'max' } }
     const ctx = {
       cwd,
       model,

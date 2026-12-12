@@ -11,7 +11,7 @@ import { createWorkflowStore } from '../extensions/workflow/workflow-store.ts'
 import { WORKFLOW_RECOVERY_DISPOSITION_TYPE } from '../src/workflow-recovery-disposition.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 
-const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 
 function tasks() {
   return [

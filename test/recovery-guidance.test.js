@@ -66,7 +66,7 @@ for (const [name, setup, recovery] of scenarios) test(`recovery consumers agree:
   assert.equal(buildHandoffSnapshot(state, 'developer-test').nextAction, decision.nextAction)
   const h = createExtensionHarness()
   const event = { systemPromptOptions: { sections: {} } }
-  createRuntimeRoutingContext(state, { getActiveRole: () => undefined, getThinkingLevel: () => 'high' }).beforeAgentStart(event, h.context)
+  createRuntimeRoutingContext(state, { getActiveRole: () => undefined }).beforeAgentStart(event, h.context)
   const section = event.systemPromptOptions.sections.pi_init_runtime
   assert.ok(section.includes(decision.nextAction))
   if (recovery === 'role') {

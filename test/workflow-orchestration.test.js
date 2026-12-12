@@ -39,8 +39,8 @@ function replanHarness(options = {}) {
 
 test('重规划交接已 queued 后重复调度不重复发送', () => {
   const h = replanHarness()
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), true)
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), false)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'queued')
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'continuation-pending')
   assert.equal(h.sent.length, 1)
   assert.equal(h.state.workflowState.continuation.phase, 'queued')
 })
@@ -48,9 +48,9 @@ test('重规划交接已 queued 后重复调度不重复发送', () => {
 test('发送重规划消息时重入调度不重复发送', () => {
   const h = replanHarness({ send: ({ messages, ctx }) => {
     if (h.sent.length === 1)
-      assert.equal(messages.sendWorkflowReplanMessage(ctx), false)
+      assert.equal(messages.sendWorkflowReplanMessage(ctx), 'continuation-pending')
   } })
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), true)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'queued')
   assert.equal(h.sent.length, 1)
 })
 
@@ -59,9 +59,9 @@ test('派发后 queued 持久化失败不自动重放重规划', () => {
     if (next.continuation.phase === 'queued')
       throw new Error('disk full')
   } })
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), false)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'unknown')
   assert.equal(h.state.workflowState.continuation.phase, 'dispatching')
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), false)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'continuation-pending')
   assert.equal(h.sent.length, 1)
 })
 
@@ -71,11 +71,11 @@ test('派发意图持久化失败不发送，恢复存储后允许首次发送',
     if (fail)
       throw new Error('disk full')
   } })
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), false)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'failed')
   assert.equal(h.sent.length, 0)
   assert.equal(h.state.workflowState.continuation.phase, 'pending')
   fail = false
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), true)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'queued')
   assert.equal(h.sent.length, 1)
 })
 
@@ -236,7 +236,7 @@ test('重规划发送过程中切换身份，迟到排队回执不覆盖新状�
     replacement = { ...state.workflowState, recoveryGeneration: state.workflowState.recoveryGeneration + 1 }
     state.workflowState = replacement
   } })
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), true)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'stale')
   assert.equal(h.state.workflowState, replacement)
   assert.equal(h.state.workflowState.continuation.phase, 'dispatching')
   assert.equal(h.persisted.length, 1)
@@ -249,7 +249,7 @@ test('重规划消息发送失败时退回待派发并更换交接身份，之�
       throw new Error('socket closed')
   } })
   const originalHandoff = h.state.workflowState.continuation.handoffId
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), false)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'failed')
   const rolledBack = h.state.workflowState.continuation
   assert.equal(rolledBack.phase, 'pending')
   assert.notEqual(rolledBack.handoffId, originalHandoff)
@@ -257,7 +257,7 @@ test('重规划消息发送失败时退回待派发并更换交接身份，之�
   assert.equal(selectWorkflowScheduleEffect(h.state.workflowState)?.kind, 'replan')
 
   fail = false
-  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), true)
+  assert.equal(h.messages.sendWorkflowReplanMessage(h.ctx), 'queued')
   assert.equal(h.sent.length, 2)
   assert.equal(h.sent[1].details.handoffId, rolledBack.handoffId)
   assert.equal(h.state.workflowState.continuation.phase, 'queued')

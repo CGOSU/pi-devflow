@@ -29,7 +29,6 @@ function formatRuntimeSection(existing: string, section: string) {
 
 type RuntimeRoutingDependencies = {
   getActiveRole: (ctx: ExtensionContext) => ActiveRole | undefined
-  getThinkingLevel?: () => string
 }
 
 function workflowSummary(state: RuntimeStateView) {

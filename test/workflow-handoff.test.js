@@ -8,8 +8,8 @@ import { withTempDirectory } from './support/temp-directory.js'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
-const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
+const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
 
 function tasks() {
   return [{ id: 'first', task: '执行第一项', files: ['src/first.js'], acceptanceCriteria: ['完成'] }]

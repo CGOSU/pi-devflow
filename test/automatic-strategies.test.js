@@ -7,7 +7,7 @@ import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
 
-const mappedModel = { provider: 'test', id: 'reviewer' }
+const mappedModel = { provider: 'test', id: 'reviewer', reasoning: true }
 const fixedModel = { provider: 'test', id: 'fixed', reasoning: true }
 const fixed = {
   provider: fixedModel.provider,
@@ -143,6 +143,22 @@ test('两种策略反复切换保留配置：角色映射强度与固定模型�
   })
 })
 
+test('显式映射在同模型和跨模型应用前拒绝旧档位及能力空档', async () => {
+  for (const current of [mappedModel, fixedModel]) {
+    for (const capabilities of [{ reasoning: false }, { thinkingLevelMap: { high: null, xhigh: 'xhigh' } }]) {
+      await withTempDirectory(async (cwd) => {
+        await writeConfig(cwd, { schemaVersion: 3, roleModels })
+        const f = runtimeFor(cwd)
+        f.ctx.model = current
+        f.ctx.modelRegistry.find = () => ({ ...mappedModel, ...capabilities })
+        f.ctx.modelRegistry.getApiKeyAndHeaders = f.pi.setModel = f.pi.setThinkingLevel = () => assert.fail('预检失败不应认证或修改宿主')
+        await assert.rejects(f.runtime.automaticRole('reviewer', f.ctx), /test\/reviewer.*不支持.*high/)
+        assert.equal(f.state.activeRole, undefined)
+      })
+    }
+  }
+})
+
 test('角色应用等待凭据时停止、取消或宿主手动操作优先，不确认旧请求', async () => {
   for (const interruption of ['stop', 'abort', 'thinking', 'model']) {
     await withTempDirectory(async (cwd) => {
@@ -180,6 +196,18 @@ test('固定模型的显式职责确认也不能绕过等待期间的工具取�
     }
     await assert.rejects(f.runtime.automaticRole('reviewer', f.ctx, controller.signal), /保护阻止/)
     assert.equal(f.ctx.model.id, mappedModel.id)
+    assert.equal(f.pi.getThinkingLevel(), 'low')
+    assert.equal(f.state.activeRole, undefined)
+  })
+})
+
+test('跨模型返回成功却未生效时不改旧模型强度', async () => {
+  await withTempDirectory(async (cwd) => {
+    await writeConfig(cwd, { schemaVersion: 3, roleModels })
+    const f = runtimeFor(cwd)
+    f.ctx.model = fixedModel
+    f.pi.setModel = async () => true
+    await assert.rejects(f.runtime.automaticRole('reviewer', f.ctx), { code: 'ROLE_MODEL_NOT_APPLIED' })
     assert.equal(f.pi.getThinkingLevel(), 'low')
     assert.equal(f.state.activeRole, undefined)
   })

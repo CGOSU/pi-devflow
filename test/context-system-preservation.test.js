@@ -174,7 +174,7 @@ async function resumeThenConfirmArchitect() {
   Object.assign(f.state, { activeRole: profile, roleRecoveryPending: true, roleContextGeneration: 1, roleTransitionGeneration: 1 })
   let isolated = false
   createRoleContextPipeline(f.pi, f.state, { contextView: event => isolated ? { messages: event.messages.slice(-1) } : undefined })
-  const routing = createRuntimeRoutingContext(f.state, { getActiveRole: () => f.state.activeRole, getThinkingLevel: () => f.state.activeRole.thinkingLevel })
+  const routing = createRuntimeRoutingContext(f.state, { getActiveRole: () => f.state.activeRole })
   f.pi.on('context_with_system', routing.contextWithSystem)
   function startRun() {
     const start = { type: 'before_agent_start', systemPromptOptions: { sections: {} } }
@@ -252,11 +252,9 @@ test('recovery notices from the ordinary request cannot reappear in an isolated 
 
 test('SDK runtime routing preserves leading and historical system prefix across same-model role handoffs', async () => {
   const f = fixture()
-  let thinking = 'high'
   f.state.activeRole = { role: 'developer-test', provider: f.ctx.model.provider, model: f.ctx.model.id, thinkingLevel: 'high' }
   const routing = createRuntimeRoutingContext(f.state, {
     getActiveRole: () => f.state.activeRole,
-    getThinkingLevel: () => thinking,
   })
   f.pi.on('context_with_system', routing.contextWithSystem)
 
@@ -271,7 +269,6 @@ test('SDK runtime routing preserves leading and historical system prefix across 
 
   // Switch role on the same model with a different thinking level (developer-test/high -> architect/max)
   messages.push(assistant('Switching to architect'))
-  thinking = 'max'
   f.state.activeRole = { role: 'architect', provider: f.ctx.model.provider, model: f.ctx.model.id, thinkingLevel: 'max' }
   const event2 = { type: 'before_agent_start', systemPromptOptions: { sections: {} } }
   routing.beforeAgentStart(event2, f.ctx)
@@ -289,7 +286,6 @@ test('SDK runtime routing preserves leading and historical system prefix across 
 
   // Switch back (architect/max -> developer-test/high)
   messages.push(assistant('Back to implementation'))
-  thinking = 'high'
   f.state.activeRole = { role: 'developer-test', provider: f.ctx.model.provider, model: f.ctx.model.id, thinkingLevel: 'high' }
   const event3 = { type: 'before_agent_start', systemPromptOptions: { sections: {} } }
   routing.beforeAgentStart(event3, f.ctx)
@@ -310,7 +306,6 @@ test('SDK in-run runtime updates stay anchored without mutating messages[0] acro
   f.state.activeRole = { role: 'developer-test', provider: f.ctx.model.provider, model: f.ctx.model.id, thinkingLevel: 'high' }
   const routing = createRuntimeRoutingContext(f.state, {
     getActiveRole: () => f.state.activeRole,
-    getThinkingLevel: () => 'high',
   })
   f.pi.on('context_with_system', routing.contextWithSystem)
   const event1 = { type: 'before_agent_start', systemPromptOptions: { sections: {} } }

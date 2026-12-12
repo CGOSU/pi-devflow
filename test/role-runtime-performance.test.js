@@ -10,7 +10,7 @@ function fixture(cwd) {
   const state = createExtensionRuntimeState()
   const counts = { model: 0, thinking: 0, recovery: 0 }
   let thinking = 'high'
-  const model = { provider: 'test', id: 'configured' }
+  const model = { provider: 'test', id: 'configured', reasoning: true, thinkingLevelMap: { max: 'max' } }
   const records = []
   const ctx = { cwd, model, isProjectTrusted: () => true, modelRegistry: { find: () => model, async getApiKeyAndHeaders() {
     return { ok: true }

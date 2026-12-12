@@ -78,7 +78,7 @@ export function createWorkflowUserControl(pi: ExtensionAPI, state: ExtensionRunt
     if (state.agentRunActive)
       ctx.abort()
   }
-  function resume(ctx: ExtensionContext) {
+  function canResume(ctx: ExtensionContext) {
     if (!state.userStopRequested)
       return true
     if (hasStoppedTerminalWorkflow(state)) {
@@ -96,7 +96,13 @@ export function createWorkflowUserControl(pi: ExtensionAPI, state: ExtensionRunt
         return false
       }
     }
-    return release(ctx, 'explicit-continue', true)
+    return true
+  }
+  function resume(ctx: ExtensionContext, commit?: () => void) {
+    if (!canResume(ctx))
+      return false
+    commit?.()
+    return !state.userStopRequested || release(ctx, 'explicit-continue', true)
   }
   function startNewTask(ctx: ExtensionContext) {
     const blocked = newTaskReleaseBlockReason(state)

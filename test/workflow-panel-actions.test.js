@@ -50,6 +50,8 @@ test('确认期间流程或上下文变化，旧操作失效', async () => {
     s.workflowState = { ...s.workflowState }
   }, (s) => {
     s.roleContextGeneration += 1
+  }, (s) => {
+    s.userStopGeneration += 1
   }]) {
     const state = fixture()
     const original = request(state, 'cancel')

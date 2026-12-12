@@ -10,7 +10,7 @@ import path from 'node:path'
 import { branchContainsExactlyOneAnchor } from '../extensions/role/role-context-protocol.ts'
 import { workflowHandoffIdentity } from '../src/workflow.ts'
 
-const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 const idleRuntime = { workflowDispatchInFlight: false }
 const constraints = ['保留现有导入接口', '只使用本地校验数据']
 const firstTask = {

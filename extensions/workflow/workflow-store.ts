@@ -5,6 +5,15 @@ import {
 } from '../../src/workflow-recovery-disposition.ts'
 import { textOf, type ExtensionRuntimeState, type WorkflowState } from '../runtime-state.ts'
 
+export function notifyWorkflow(ctx: ExtensionContext, message: string, level: 'info' | 'warning' | 'error') {
+  try {
+    ctx.ui.notify(message, level)
+  }
+  catch {
+    // Auxiliary reporting cannot roll back a committed result.
+  }
+}
+
 export type WorkflowStoreDependencies = {
   pi: Pick<ExtensionAPI, 'appendEntry'>
   onWorkflowPersisted?: (workflow: WorkflowState, ctx: ExtensionContext) => void
@@ -23,12 +32,7 @@ export function createWorkflowStore(
     catch (error) {
       // The append already succeeded. Even a broken notification sink must not
       // turn this into a failed commit or cause a completed task to be replayed.
-      try {
-        ctx.ui.notify(`工作流结果已保存，但${stage}失败：${textOf(error)}；不会重放已完成任务。`, 'warning')
-      }
-      catch {
-        // Auxiliary reporting cannot roll back a committed result.
-      }
+      notifyWorkflow(ctx, `工作流结果已保存，但${stage}失败：${textOf(error)}；不会重放已完成任务。`, 'warning')
     }
   }
 

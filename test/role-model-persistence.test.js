@@ -125,8 +125,8 @@ test('/devflow save 在命令面板中反馈保存成功与信任校验失败', 
 test('自动角色切换不会把目标模型写回旧角色', async () => {
   await withTempDirectory(async (directory) => {
     await mkdir(path.join(directory, '.pi'), { recursive: true })
-    const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
-    const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
+    const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
+    const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
     await writeFile(path.join(directory, '.pi', 'role-models.json'), JSON.stringify({
       schemaVersion: 3,
       roleModels: {

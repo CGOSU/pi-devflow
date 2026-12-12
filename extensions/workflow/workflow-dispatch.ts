@@ -1,3 +1,5 @@
+import { type DispatchOutcome } from './dispatch-outcome.ts'
+import { notifyWorkflow } from './workflow-store.ts'
 import { workflowHandoffMessageOnBranch } from './workflow-session-adapter.ts'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { selectWorkflowScheduleEffect, transitionWorkflowDispatch } from '../../src/workflow-orchestrator.ts'
@@ -68,45 +70,52 @@ export function createWorkflowDispatch(
     return current && sameWorkflowHandoffIdentity(workflowHandoffIdentity(current), expected) ? current : undefined
   }
 
-  async function scheduleWorkflowReplan(ctx: ExtensionContext) {
+  // Stopping or retiring the dispatch invalidates both success and failure of a pending selection.
+  function selectionIsCurrent(ctx: ExtensionContext) {
+    const { roleContextGeneration, userStopGeneration, workflowDispatchLease } = state
+    return () => !state.runtimeDisposed && !ctx.signal?.aborted && !state.userStopRequested
+      && state.roleContextGeneration === roleContextGeneration && state.userStopGeneration === userStopGeneration
+      && state.workflowDispatchLease === workflowDispatchLease
+  }
+
+  async function scheduleWorkflowReplan(ctx: ExtensionContext): Promise<DispatchOutcome> {
     if (
       state.workflowDispatchInFlight
       || !state.workflowState
       || state.workflowState.status !== 'replanning'
       || !state.workflowState.pendingRevision
-    ) return
+    ) return 'stale'
 
     let current = state.workflowState
     if (current.continuation?.kind === 'replan' && ['dispatching', 'queued'].includes(current.continuation.phase))
-      return
+      return 'continuation-pending'
     const ensured = ensureWorkflowReplanHandoff(current)
     if (!ensured)
-      return
+      return 'stale'
     if (ensured !== current)
       deps.store.persistWorkflowState(ensured, ctx)
     current = ensured
     const identity = workflowReplanIdentity(current)
     if (!identity)
-      return
+      return 'stale'
 
     const lease = acquireDispatchLock(state)
+    const currentSelection = selectionIsCurrent(ctx)
     try {
       const selection = await deps.roleRuntime.automaticRole('architect', ctx)
-      if (!sameWorkflowReplanIdentity(workflowReplanIdentity(state.workflowState), identity))
-        return
+      if (!currentSelection() || !sameWorkflowReplanIdentity(workflowReplanIdentity(state.workflowState), identity))
+        return state.userStopRequested ? 'stopped' : 'stale'
       if (selection.result.role !== 'architect') {
-        ctx.ui.notify(
-          `工作流已暂停等待架构师重规划：当前角色为 ${selection.result.role}，请切换到架构设计后执行 /devflow workflow resume。`,
-          'warning',
-        )
-        return
+        notifyWorkflow(ctx, `工作流已暂停等待架构师重规划：当前角色为 ${selection.result.role}，请切换到架构设计后执行 /devflow workflow resume。`, 'warning')
+        return 'failed'
       }
-      deps.messages.sendWorkflowReplanMessage(ctx, identity)
+      return deps.messages.sendWorkflowReplanMessage(ctx, identity)
     }
     catch (error) {
-      if (!sameWorkflowReplanIdentity(workflowReplanIdentity(state.workflowState), identity))
-        return
-      ctx.ui.notify(`工作流已暂停等待架构师重规划：${textOf(error)}`, 'warning')
+      if (!currentSelection() || !sameWorkflowReplanIdentity(workflowReplanIdentity(state.workflowState), identity))
+        return state.userStopRequested ? 'stopped' : 'stale'
+      notifyWorkflow(ctx, `工作流已暂停等待架构师重规划：${textOf(error)}`, 'warning')
+      return 'failed'
     }
     finally {
       releaseDispatchLock(state, lease)
@@ -236,7 +245,7 @@ export function createWorkflowDispatch(
       return true
     }
     catch (error) {
-      ctx.ui.notify(`无法记录任务 ${taskId} 的暂停状态：${textOf(error)}`, 'error')
+      notifyWorkflow(ctx, `无法记录任务 ${taskId} 的暂停状态：${textOf(error)}`, 'error')
       return false
     }
   }
@@ -244,106 +253,111 @@ export function createWorkflowDispatch(
   async function prepareAndDispatchCurrentTask(
     ctx: ExtensionContext,
     taskId: string,
-  ) {
+  ): Promise<DispatchOutcome> {
     const before = state.workflowState
     const identity = before ? workflowHandoffIdentity(before) : undefined
     const task = before ? getWorkflowTask(before, taskId) : undefined
     if (!before || !identity || !task || before.currentTaskId !== taskId)
-      return
+      return 'stale'
+    const currentSelection = selectionIsCurrent(ctx)
     try {
       if (['prepared', 'compacting'].includes(before.handoff?.phase ?? '')) {
         deps.store.persistWorkflowState(setWorkflowHandoffPhase(before, 'waiting-role'), ctx)
       }
       const selection = await deps.roleRuntime.automaticRole(task.role, ctx)
       const current = currentHandoff(identity)
-      if (state.userStopRequested || !current)
-        return
+      if (!currentSelection() || !current)
+        return state.userStopRequested ? 'stopped' : 'stale'
       if (selection.result.role !== task.role) {
         const paused = blockWorkflowTask(current, {
           taskId,
           reason: `角色模式选择了 ${selection.result.role}，而任务要求 ${task.role}`,
         })
         if (!persistDispatchPause(ctx, paused, taskId))
-          return
-        ctx.ui.notify(deps.report.formatWorkflowPauseSummary(paused), 'warning')
-        return
+          return 'failed'
+        notifyWorkflow(ctx, deps.report.formatWorkflowPauseSummary(paused), 'warning')
+        return 'failed'
       }
 
-      deps.messages.sendWorkflowTaskMessage(ctx, taskId, undefined, identity)
-      deps.report.updateWorkflowStatus(ctx)
+      return deps.messages.sendWorkflowTaskMessage(ctx, taskId, undefined, identity)
     }
     catch (error) {
       const current = currentHandoff(identity)
-      if (!current)
-        return
+      if (!currentSelection() || !current)
+        return state.userStopRequested ? 'stopped' : 'stale'
       const paused = blockWorkflowTask(current, {
         taskId,
         reason: `无法切换到 ${task.role}：${textOf(error)}`,
       })
       if (!persistDispatchPause(ctx, paused, taskId))
-        return
-      ctx.ui.notify(deps.report.formatWorkflowPauseSummary(paused), 'error')
+        return 'failed'
+      notifyWorkflow(ctx, deps.report.formatWorkflowPauseSummary(paused), 'error')
+      return 'failed'
     }
   }
 
-  async function scheduleWorkflow(ctx: ExtensionContext, expectedIdentity?: WorkflowActionIdentity) {
+  async function scheduleWorkflow(ctx: ExtensionContext, expectedIdentity?: WorkflowActionIdentity): Promise<DispatchOutcome> {
     state.traceHandoff?.(ctx, 'workflow.schedule', { localScheduleInFlight })
     if (state.userStopRequested || state.roleRecoveryPending || state.roleRecoveryPersistenceFailed)
-      return
+      return state.userStopRequested ? 'stopped' : 'waiting'
     if (state.pendingWorkflowRecovery) {
       try {
         deps.store.persistWorkflowState(state.pendingWorkflowRecovery, ctx)
         state.pendingWorkflowRecovery = undefined
       }
       catch (error) {
-        ctx.ui.notify(`工作流恢复状态尚未持久化，暂不派发任务：${textOf(error)}`, 'error')
-        return
+        notifyWorkflow(ctx, `工作流恢复状态尚未持久化，暂不派发任务：${textOf(error)}`, 'error')
+        return 'failed'
       }
     }
-    if (state.workflowRestoreError || localScheduleInFlight || state.workflowDispatchInFlight || !state.workflowState)
-      return
+    if (state.workflowRestoreError || !state.workflowState || state.runtimeDisposed)
+      return 'stale'
+    if (localScheduleInFlight || state.workflowDispatchInFlight)
+      return 'dispatch-in-flight'
     if (expectedIdentity && !sameWorkflowActionIdentity(workflowActionIdentity(state.workflowState), expectedIdentity))
-      return
+      return 'stale'
     localScheduleInFlight = true
     try {
-      await scheduleWorkflowInternal(ctx)
+      return await scheduleWorkflowInternal(ctx)
+    }
+    catch (error) {
+      notifyWorkflow(ctx, `工作流调度失败：${textOf(error)}`, 'error')
+      return 'failed'
     }
     finally {
       localScheduleInFlight = false
     }
   }
 
-  async function scheduleWorkflowInternal(ctx: ExtensionContext) {
+  async function scheduleWorkflowInternal(ctx: ExtensionContext): Promise<DispatchOutcome> {
     if (state.userStopRequested)
-      return
+      return 'stopped'
     const current = state.workflowState
     if (!current)
-      return
+      return 'stale'
     const roleValidation = validateWorkflowExecutionRoles(current.tasks, { unfinishedOnly: true })
     if (!roleValidation.ok) {
       state.workflowRestoreError = { code: roleValidation.code, message: roleValidation.message }
       resetDispatchLock(state)
-      ctx.ui.notify(`工作流任务不可派发（${roleValidation.code}）：${roleValidation.message}`, 'error')
-      return
+      notifyWorkflow(ctx, `工作流任务不可派发（${roleValidation.code}）：${roleValidation.message}`, 'error')
+      return 'failed'
     }
     if (deps.offerSessionHandoff?.(ctx))
-      return
+      return 'waiting'
     const effect = selectWorkflowScheduleEffect(current)
     if (!effect)
-      return
+      return current.continuation?.kind === 'replan' && current.continuation.phase === 'queued' ? 'continuation-pending' : 'waiting'
     if (effect.kind === 'replan') {
-      await scheduleWorkflowReplan(ctx)
-      return
+      return scheduleWorkflowReplan(ctx)
     }
     if (effect.kind === 'dispatch-task') {
       const lease = acquireDispatchLock(state)
       try {
-        await prepareAndDispatchCurrentTask(ctx, effect.taskId)
+        return await prepareAndDispatchCurrentTask(ctx, effect.taskId)
       }
       finally {
         releaseDispatchLock(state, lease)
       }
-      return
     }
     if (effect.kind === 'nudge-task') {
       state.traceHandoff?.(ctx, 'workflow.nudge_requested')
@@ -355,17 +369,17 @@ export function createWorkflowDispatch(
             reason: settlement?.message ?? '缺少工具结果收敛依据，不能将停滞登记为已知阻塞。',
           })
           if (persistDispatchPause(ctx, paused, effect.taskId))
-            ctx.ui.notify(deps.report.formatWorkflowPauseSummary(paused), 'warning')
-          return
+            notifyWorkflow(ctx, deps.report.formatWorkflowPauseSummary(paused), 'warning')
+          return 'unknown'
         }
       }
       const nudged = recordWorkflowNudge(current)
       if (nudged === current)
-        return
+        return 'waiting'
       deps.store.persistWorkflowState(nudged, ctx)
       if (nudged.status === 'paused') {
-        ctx.ui.notify(deps.report.formatWorkflowPauseSummary(nudged), 'warning')
-        return
+        notifyWorkflow(ctx, deps.report.formatWorkflowPauseSummary(nudged), 'warning')
+        return 'waiting'
       }
       const identity = workflowHandoffIdentity(nudged)
       if (identity) {
@@ -373,24 +387,25 @@ export function createWorkflowDispatch(
         const note = corrective
           ? '无进展纠偏（仅此一次）：近期未登记新的阶段进展或提交任务结果。停止重复查询相同 status、反复读取已检查内容或重复重规划；复用已核实成果，推进当前任务下一项具体工作。已有阶段成果时可用真实新来源保存checkpoint，不为刷新计数重复检查或改写文案，也不要求每轮登记。不得重放未知副作用；无法安全继续时如实block，达到当前验收后complete，不把阶段进展冒充整项完成。'
           : '当前任务尚未完成；沿现有成果继续下一项具体工作，使用本消息中的当前执行身份。需要保留真实阶段成果时可按需checkpoint；重复旧来源不刷新进展，也不要求每轮保存。满足验收后complete，确有阻塞时block。'
-        deps.messages.sendWorkflowTaskMessage(ctx, identity.taskId, note, identity)
+        return deps.messages.sendWorkflowTaskMessage(ctx, identity.taskId, note, identity)
       }
-      deps.report.updateWorkflowStatus(ctx)
-      return
+      return 'stale'
     }
 
     const lease = acquireDispatchLock(state)
     try {
       deps.store.persistWorkflowState(setWorkflowHandoffPhase(startWorkflowTask(current, effect.taskId), 'waiting-role'), ctx)
-      await prepareAndDispatchCurrentTask(ctx, effect.taskId)
+      return await prepareAndDispatchCurrentTask(ctx, effect.taskId)
     }
     finally {
       releaseDispatchLock(state, lease)
     }
   }
 
-  async function resumeLocalWorkflow(ctx: ExtensionContext) {
+  async function resumeLocalWorkflow(ctx: ExtensionContext): Promise<DispatchOutcome> {
     const workflow = state.workflowState
+    if (state.userStopRequested)
+      return 'stopped'
     if (!workflow || workflow.executor !== 'local' || workflow.status !== 'running') {
       throw new Error('只有运行中的 Local 工作流可以执行安全恢复')
     }
@@ -403,12 +418,11 @@ export function createWorkflowDispatch(
       [() => localScheduleInFlight, ['dispatch-in-flight', '任务交接调度仍在进行，未重复派发任务。', 'info'] as const],
     ])
     if (blocked) {
-      ctx.ui.notify(blocked[1], blocked[2])
+      notifyWorkflow(ctx, blocked[1], blocked[2])
       return blocked[0]
     }
     resetStaleWorkflowDispatch()
-    await scheduleWorkflow(ctx)
-    return 'scheduled'
+    return scheduleWorkflow(ctx)
   }
 
   function resetStaleWorkflowDispatch() {
@@ -426,7 +440,6 @@ export function createWorkflowDispatch(
     markCurrentTaskStartedFromMessage,
     scheduleWorkflow,
     resumeLocalWorkflow,
-    resetStaleWorkflowDispatch,
   }
 }
 

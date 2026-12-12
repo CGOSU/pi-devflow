@@ -1,6 +1,7 @@
 import { hasRecoveryGate, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
-import { getNextWorkflowTask } from '../../src/workflow.ts'
+import { transitionWorkflowLifecycle } from '../../src/workflow-orchestrator.ts'
+import { getNextWorkflowTask, workflowActionIdentity } from '../../src/workflow.ts'
 import { displayTaskPauseReason } from './workflow-pause-labels.ts'
 
 type PolicyState = Pick<RuntimeStateView, 'workflowState' | 'pendingWorkflowRecovery' | 'roleRecoveryPending' | 'roleRecoveryPersistenceFailed' | 'workflowRestoreError' | 'userStopRequested'>
@@ -37,6 +38,51 @@ export type WorkflowNextAction = {
 
 export function isAwaitingArchitectureReview(workflow: PolicyState['workflowState']): boolean {
   return workflow?.status === 'paused' && workflow.pauseReason === 'architecture-review' && !workflow.currentTaskId
+}
+
+export function continuationBlockReason(state: RuntimeStateView) {
+  if (state.runtimeDisposed)
+    return '当前运行时已退出，请重新打开面板'
+  if (state.workflowRestoreError || state.pendingWorkflowRecovery || state.roleRecoveryPersistenceFailed)
+    return '恢复尚未确认；先检查技术详情与恢复提示'
+}
+
+type ContinuationRequest = { action: 'resume' | 'retry', taskId?: string } & (
+  | { source: 'tool' }
+  | { source: 'user', confirmUnknownOutcome: boolean }
+)
+
+export function prepareWorkflowContinuation(workflow: NonNullable<PolicyState['workflowState']>, request: ContinuationRequest) {
+  const identity = workflowActionIdentity(workflow)
+  if (request.action === 'retry') {
+    const transition = transitionWorkflowLifecycle(workflow, {
+      type: 'task-retried',
+      identity,
+      taskId: request.taskId,
+      confirmUnknownOutcome: request.source === 'user' && request.confirmUnknownOutcome,
+    }, Date.now())
+    return { kind: 'commit', transition } as const
+  }
+  if (request.source === 'tool' && isAwaitingArchitectureReview(workflow)) {
+    throw Object.assign(new Error('架构规划等待用户审阅，请由用户执行 /devflow workflow resume 批准。'), {
+      code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED',
+    })
+  }
+  if (workflow.status === 'running')
+    return { kind: 'resume-local' } as const
+  if (workflow.status === 'replanning')
+    return { kind: 'schedule' } as const
+  const transition = transitionWorkflowLifecycle(workflow, { type: 'workflow-resumed', identity }, Date.now())
+  return { kind: 'commit', transition } as const
+}
+
+export function modelRequestsUnknownOutcome(workflow: PolicyState['workflowState'], action: unknown, input?: Record<string, unknown>) {
+  if (action === 'replan')
+    return input?.confirmUnknownOutcome === true && workflow?.tasks.some(task => task.outcomeUnknown)
+  if (action !== 'retry')
+    return false
+  const taskId = input?.taskId
+  return workflow?.tasks.find(task => taskId === undefined ? task.status === 'blocked' : task.id === taskId)?.outcomeUnknown === true
 }
 
 /** Routing advice only: never grants identity, execution or side-effect authority. */

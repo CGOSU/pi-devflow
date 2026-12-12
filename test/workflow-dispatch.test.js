@@ -20,6 +20,7 @@ function fixture(automaticRole = async role => ({ result: { role } })) {
       sendWorkflowTaskMessage(_ctx, taskId, _note, identity) {
         deliveries.push({ taskId, identity })
         state.workflowState = setWorkflowHandoffPhase(state.workflowState, 'queued')
+        return 'queued'
       },
     },
     store: {
@@ -39,6 +40,16 @@ function fixture(automaticRole = async role => ({ result: { role } })) {
   const ctx = { ui: { notify() { } } }
   return { state, dispatch, deliveries, ctx }
 }
+
+test('resume reports stop and role failure without claiming dispatch', async () => {
+  const h = fixture(async () => ({ result: { role: 'architect' } }))
+  h.state.userStopRequested = true
+  assert.equal(await h.dispatch.resumeLocalWorkflow(h.ctx), 'stopped')
+  h.state.userStopRequested = false
+  assert.equal(await h.dispatch.resumeLocalWorkflow(h.ctx), 'failed')
+  assert.equal(h.state.workflowState.status, 'paused')
+  assert.deepEqual(h.deliveries, [])
+})
 
 test('resume preserves dispatch state for pending, queued and executing work', async () => {
   const cases = [
@@ -62,7 +73,7 @@ test('resume preserves dispatch state for pending, queued and executing work', a
 test('resume clears only a stale dispatch marker and does not resend queued work', async () => {
   const h = fixture()
   const identity = h.state.workflowState.handoff
-  assert.equal(await h.dispatch.resumeLocalWorkflow(h.ctx), 'scheduled')
+  assert.equal(await h.dispatch.resumeLocalWorkflow(h.ctx), 'queued')
   assert.equal(h.state.workflowState.handoff.phase, 'queued')
   assert.equal(h.deliveries.length, 1)
   assert.equal(h.deliveries[0].identity.handoffId, identity.handoffId)

@@ -8,7 +8,7 @@ import { createExtensionHarness } from './support/extension-harness.js'
 function routingSection(state) {
   const harness = createExtensionHarness([], { sessionId: 'routing-session' })
   const event = { systemPromptOptions: { sections: {} } }
-  createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole, getThinkingLevel: () => 'max' }).beforeAgentStart(event, harness.context)
+  createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole }).beforeAgentStart(event, harness.context)
   return event.systemPromptOptions.sections.pi_init_runtime
 }
 
@@ -54,7 +54,7 @@ test('package policy follows the active role without replacing project instructi
   const state = createExtensionRuntimeState()
   const h = createExtensionHarness([], { sessionId: 'routing-session' })
   const event = { systemPromptOptions: { sections: { project_owned: 'Project-specific rules remain unchanged' } } }
-  const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole, getThinkingLevel: () => 'high' })
+  const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole })
   state.activeRole = { role: 'developer-test', provider: 'test', model: 'test', thinkingLevel: 'high' }
   runtime.beforeAgentStart(event, h.context)
   const sections = event.systemPromptOptions.sections
@@ -79,8 +79,7 @@ test('runtime sections keep pure thinking changes prefix-stable and isolate mode
   const state = createExtensionRuntimeState()
   const h = createExtensionHarness([], { sessionId: 'routing-session' })
   state.activeRole = { role: 'developer-test', provider: 'test-provider', model: 'session-default', thinkingLevel: 'high' }
-  let thinking = 'high'
-  const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole, getThinkingLevel: () => thinking })
+  const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole })
   const event = { systemPromptOptions: { sections: { project_owned: 'unchanged' } } }
   const snapshot = () => {
     runtime.beforeAgentStart(event, h.context)
@@ -88,7 +87,7 @@ test('runtime sections keep pure thinking changes prefix-stable and isolate mode
   }
   const first = snapshot()
   assert.deepEqual(snapshot(), first)
-  thinking = 'max'
+  state.activeRole.thinkingLevel = 'max'
   const stronger = snapshot()
   assert.deepEqual(stronger, first, 'pure thinking changes must not dirty system prompt sections')
   h.context.model = { provider: 'test-provider', id: 'next-model' }
@@ -113,7 +112,7 @@ test('runtime sections keep pure thinking changes prefix-stable and isolate mode
 test('unknown or invalid custom role never inherits a standard role policy', () => {
   const state = createExtensionRuntimeState()
   const h = createExtensionHarness([], { sessionId: 'routing-session' })
-  const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole, getThinkingLevel: () => 'high' })
+  const runtime = createRuntimeRoutingContext(state, { getActiveRole: () => state.activeRole })
   const event = { systemPromptOptions: { sections: {} } }
   for (const role of ['developer-test', 'custom-project-role', '../../credentials']) {
     state.activeRole = { role, provider: 'test', model: 'test', thinkingLevel: 'high' }

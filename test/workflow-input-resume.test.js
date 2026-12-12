@@ -11,9 +11,9 @@ import { withTempDirectory } from './support/temp-directory.js'
 import { isExplicitWorkflowReplanInput, isWorkflowContinuationInput, parseExplicitWorkflowQuestionInput } from '../src/workflow-input-intent.ts'
 import { workflowActionIdentity } from '../src/workflow.ts'
 
-const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-const docs = { provider: 'openai-codex', id: 'gpt-5.6-docs' }
-const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const docs = { provider: 'openai-codex', id: 'gpt-5.6-docs', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 
 const task = (id, goal) => ({ id, task: goal, files: ['src'], acceptanceCriteria: [goal], role: 'developer-test' })
 const input = (h, text, source = 'interactive') => emitExtensionEvent(h, 'input', { source, text })

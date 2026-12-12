@@ -130,7 +130,7 @@ test('before_agent_start 在活动 Local 工作流恢复时保留职责恢复门
 })
 
 test('before_agent_start 注入已确认角色和快速路由规则', async () => {
-  const model = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+  const model = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
   await withConfiguredHarness('auto', recoveryBranch('acknowledged'), {
     model,
     availableModels: [model],
@@ -146,8 +146,8 @@ test('before_agent_start 注入已确认角色和快速路由规则', async () =
 })
 
 test('架构师恢复门只允许工作流状态和职责切换', async () => {
-  const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-  const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+  const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+  const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
   const harness = createExtensionHarness(recoveryBranch(), {
     model: architect,
     availableModels: [architect, developer],
@@ -278,7 +278,7 @@ test('session_tree 切换分支后必须重新确认职责，不能复用历史 
 
 test('旧限制配置的显式迁移不解除 branch 职责恢复门', async () => {
   for (const mode of ['manual', 'confirm']) {
-    const model = { provider: 'test-provider', id: 'configured' }
+    const model = { provider: 'test-provider', id: 'configured', reasoning: true, thinkingLevelMap: { max: 'max' } }
     let activated = false
     await withConfiguredHarness(mode, recoveryBranch('acknowledged'), {
       model,
@@ -343,7 +343,7 @@ test('损坏角色配置不被当作缺失配置触发会话模型 fallback', as
   await withTempDirectory(async (directory) => {
     await mkdir(path.join(directory, '.pi'), { recursive: true })
     await writeFile(path.join(directory, '.pi', 'role-models.json'), '{ invalid json')
-    const model = { provider: 'test-provider', id: 'session-default' }
+    const model = { provider: 'test-provider', id: 'session-default', reasoning: true, thinkingLevelMap: { max: 'max' } }
     const harness = createExtensionHarness(recoveryBranch(), {
       cwd: directory,
       trusted: true,
@@ -389,7 +389,7 @@ test('auto 模式只有角色应用成功才解除恢复门', async () => {
     assert.equal(harness.branch.at(-1).data.status, 'pending')
   })
 
-  const configuredModel = { provider: 'test-provider', id: 'configured-developer' }
+  const configuredModel = { provider: 'test-provider', id: 'configured-developer', reasoning: true, thinkingLevelMap: { max: 'max' } }
   await withConfiguredHarness('auto', recoveryBranch(), {
     setModelResult: false,
     availableModels: [{ provider: 'test-provider', id: 'session-default' }, configuredModel],
@@ -406,7 +406,7 @@ test('auto 模式只有角色应用成功才解除恢复门', async () => {
     assert.equal(harness.branch.at(-1).data.status, 'pending')
   })
 
-  const currentModel = { provider: 'test-provider', id: 'session-default' }
+  const currentModel = { provider: 'test-provider', id: 'session-default', reasoning: true, thinkingLevelMap: { max: 'max' } }
   await withConfiguredHarness('auto', recoveryBranch(), {
     setModelResult: false,
     model: currentModel,
@@ -439,7 +439,7 @@ test('未配置标准角色模型且当前会话无模型时失败并保留恢�
 
 test('全自动职责恢复不要求交互确认，取消或凭据失败仍保留恢复门', async () => {
   const architect = { provider: 'test-provider', id: 'architect' }
-  const developer = { provider: 'test-provider', id: 'developer' }
+  const developer = { provider: 'test-provider', id: 'developer', reasoning: true, thinkingLevelMap: { max: 'max' } }
   for (const scenario of ['same', 'different', 'aborted', 'credentials']) {
     await withConfiguredHarness('auto', recoveryBranch(), {
       model: scenario === 'same' ? developer : architect,

@@ -8,9 +8,9 @@ import { withTempDirectory } from './support/temp-directory.js'
 import { workflowMessageIdentity, latestWorkflow } from './support/workflow-fixtures.js'
 import { workflowActionIdentity } from '../src/workflow.ts'
 
-const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-const docs = { provider: 'openai-codex', id: 'gpt-5.6-docs' }
-const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const docs = { provider: 'openai-codex', id: 'gpt-5.6-docs', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 
 async function makeHarness(directory, branch = [], options = {}) {
   await mkdir(path.join(directory, '.pi'), { recursive: true })

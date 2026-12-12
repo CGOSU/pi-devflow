@@ -9,8 +9,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { withTempDirectory } from './support/temp-directory.js'
 
-const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 
 function manyTasks(count, prefix = 'task') {
   return Array.from({ length: count }, (_, index) => ({

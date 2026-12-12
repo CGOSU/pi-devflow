@@ -8,8 +8,8 @@ import {
   ARCHITECT_ALLOWED_TASK_WORKFLOW_ACTIONS,
 } from '../extensions/role/architect-boundary.ts'
 
-const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const architect = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const developer = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 
 function architectHarness(options = {}) {
   return createExtensionHarness([], {

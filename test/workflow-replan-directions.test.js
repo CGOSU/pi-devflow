@@ -6,8 +6,8 @@ import { createExtensionHarness, emitExtensionEvent } from './support/extension-
 import { withTempDirectory } from './support/temp-directory.js'
 import { } from '../src/workflow.ts'
 
-const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol' }
-const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna' }
+const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
+const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
 test('重规划交接携带完整身份并保留 architect 取证边界', async () => {
   await withTempDirectory(async (directory) => {
     const state = requestWorkflowReplan(

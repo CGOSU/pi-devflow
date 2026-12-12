@@ -85,7 +85,7 @@ test('unknown task recovery identifies the user confirmation path without confus
 test('runtime section uses same boundary guidance rather than architect ping-pong', () => {
   const state = { ...createExtensionRuntimeState(), workflowState: requestWorkflowReplan(running(), { direction: 'new direction' }) }
   const event = { systemPromptOptions: { sections: {} } }
-  createRuntimeRoutingContext(state, { getActiveRole: () => ({ role: 'developer-test' }), getThinkingLevel: () => 'high' }).beforeAgentStart(event, {})
+  createRuntimeRoutingContext(state, { getActiveRole: () => ({ role: 'developer-test' }) }).beforeAgentStart(event, {})
   assert.match(event.systemPromptOptions.sections.pi_init_runtime, /finish-current-task/)
   assert.match(event.systemPromptOptions.sections.pi_init_runtime, /block/)
 })

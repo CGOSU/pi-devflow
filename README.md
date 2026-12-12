@@ -86,6 +86,10 @@ pi install https://github.com/CGOSU/pi-devflow
 
 最低支持 Pi 1.6.1 和 Node.js 22.19.0。`pi-ai`、`pi-coding-agent`、`pi-tui` 的 peer 范围均为 `^1.6.1`，开发与测试固定使用 Pi SDK 1.6.1。使用 Pi 1.5.x 或 1.6.0 的用户须先升级 Pi，或继续使用旧版 `pi-init`。
 
+本地双版本验证示例：`node scripts/sdk-contracts.js ~/.pi/agent/install/releases/1.10.0 1.10.0`。将两个参数换成受信任的本地发行目录和对应版本。脚本在独立临时副本中核对四个 Pi 包的实际解析路径和版本，先跑仓库基线，再跑指定版本，不安装依赖或更新宿主。
+
+共用用例通过 SDK 的 ExtensionRunner、SessionManager 和本地模拟 Provider 等入口验证职责与推理强度、系统消息、压缩和会话交接；嵌套回执、请求失败恢复和停止使用扩展事件夹具，不代表在线 Provider 或真实终端验证。仅基线运行直接读取 pi-ai 内部文件、Jiti 加载及借用 AgentSession.prompt 私有方法的探针（1.10.0 已改变内部校验调用）。
+
 安装后重启 Pi，在项目中运行 `/devflow` 打开控制中心。扩展更新后的下次新启动会显示 `CHANGELOG.md` 中比上次已见版本更新的条目；首次安装只记录版本，不显示历史更新。也可以直接在本仓库试用：
 
 ```bash

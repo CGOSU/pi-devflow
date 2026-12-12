@@ -14,7 +14,7 @@ export type WorkflowActionDependencies = {
   store: Omit<WorkflowStore, 'restoreSnapshot'>
   taskMemory?: TaskMemoryRuntime
   freshSession?: (ctx: ExtensionCommandContext) => Promise<void>
-  resumeExecution?: (ctx: ExtensionContext) => boolean
+  resumeExecution?: (ctx: ExtensionContext, commit?: () => void) => boolean
   startNewTask?: (ctx: ExtensionContext) => void
 }
 

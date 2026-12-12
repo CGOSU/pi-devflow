@@ -1,3 +1,5 @@
+import { notifyWorkflow } from './workflow-store.ts'
+import type { DispatchOutcome } from './dispatch-outcome.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
@@ -63,8 +65,6 @@ export function createWorkflowMessages(
   state: RuntimeStateView,
   deps: WorkflowMessageDependencies,
 ) {
-  let lastContext: ExtensionContext | undefined
-
   function workflowTaskPrompt(taskId: string, note?: string) {
     const workflowState = state.workflowState
     if (!workflowState)
@@ -107,23 +107,22 @@ export function createWorkflowMessages(
     taskId: string,
     note?: string,
     expectedIdentity?: WorkflowHandoffIdentity,
-  ) {
+  ): DispatchOutcome {
     if (state.userStopRequested)
-      return false
-    lastContext = ctx
+      return 'stopped'
     const current = state.workflowState
     const identity = current ? workflowHandoffIdentity(current) : undefined
     if (!current || current.currentTaskId !== taskId || !identity
       || (expectedIdentity && !sameWorkflowHandoffIdentity(identity, expectedIdentity))) {
-      return false
+      return 'stale'
     }
     const type = current.handoff?.phase === 'executing' ? 'task-reminder-requested' : 'task-dispatch-requested'
     const transition = transitionWorkflowDispatch(current, { type, identity }, Date.now())
     if (!transition.effects.length)
-      return false
+      return 'continuation-pending'
     const task = getWorkflowTask(current, taskId)
     if (!task)
-      return false
+      return 'stale'
     const firstDispatch = transition.state !== current
     let dispatchAttempted = false
     try {
@@ -147,7 +146,12 @@ export function createWorkflowMessages(
         if (queued.state !== state.workflowState)
           deps.persistWorkflowState(queued.state, ctx)
       }
-      return true
+      const latest = state.workflowState
+      if (!latest || !sameWorkflowHandoffIdentity(workflowHandoffIdentity(latest), identity))
+        return 'stale'
+      if (firstDispatch && latest.handoff?.phase === 'executing')
+        return 'already-started'
+      return !firstDispatch || latest.handoff?.phase === 'queued' ? 'queued' : 'unknown'
     }
     catch (error) {
       deps.setInternalContinuationPending(false)
@@ -164,7 +168,7 @@ export function createWorkflowMessages(
           deps.persistWorkflowState(unknown, ctx)
         }
         catch (persistError) {
-          ctx.ui.notify(`任务 ${taskId} 的执行结果未知，且无法持久化暂停状态：${textOf(persistError)}；不会自动重放`, 'error')
+          notifyWorkflow(ctx, `任务 ${taskId} 的执行结果未知，且无法持久化暂停状态：${textOf(persistError)}；不会自动重放`, 'error')
         }
       }
       const failureMessage = outcomeUnknown
@@ -172,8 +176,8 @@ export function createWorkflowMessages(
         : !dispatchAttempted
             ? `无法持久化任务 ${taskId} 的派发状态；任务消息尚未发送。${textOf(error)}`
             : `任务 ${taskId} 的状态已变化或提醒消息发送失败；未伪造完成或自动重放。${textOf(error)}`
-      ctx.ui.notify(failureMessage, 'error')
-      return false
+      notifyWorkflow(ctx, failureMessage, 'error')
+      return dispatchAttempted ? 'unknown' : 'failed'
     }
   }
 
@@ -211,22 +215,22 @@ export function createWorkflowMessages(
     ].join('\n\n')
   }
 
-  function sendWorkflowReplanMessage(ctx: ExtensionContext, expectedIdentity?: WorkflowReplanIdentity) {
+  function sendWorkflowReplanMessage(ctx: ExtensionContext, expectedIdentity?: WorkflowReplanIdentity): DispatchOutcome {
     if (state.userStopRequested)
-      return false
+      return 'stopped'
     const current = state.workflowState
     const continuation = current?.continuation
     const revision = current?.pendingRevision
     if (!current || current.status !== 'replanning' || !revision || continuation?.kind !== 'replan' || !continuation.handoffId)
-      return false
+      return 'stale'
     const identity = workflowReplanIdentity(current)
     if (!identity)
-      return false
+      return 'stale'
     if (expectedIdentity && !sameWorkflowReplanIdentity(identity, expectedIdentity))
-      return false
+      return 'stale'
     const transition = transitionWorkflowDispatch(current, { type: 'replan-dispatch-requested', identity }, Date.now())
     if (!transition.effects.length)
-      return false
+      return 'continuation-pending'
     let sending = false
     let sent = false
     try {
@@ -250,15 +254,17 @@ export function createWorkflowMessages(
         if (queued.state !== latest)
           deps.persistWorkflowState(queued.state, ctx)
       }
-      return true
+      if (!sameWorkflowReplanIdentity(workflowReplanIdentity(state.workflowState), identity))
+        return 'stale'
+      return state.workflowState?.continuation?.kind === 'replan' && state.workflowState.continuation.phase === 'queued' ? 'queued' : 'unknown'
     }
     catch (error) {
       deps.setInternalContinuationPending(false)
       // 只有发送这一步本身抛错才退回；消息已发出、仅 queued 持久化失败时保持 dispatching，不重放。
       if (sending && !sent)
         rollbackReplanDispatch(ctx, identity, error)
-      else ctx.ui.notify(`无法确认架构重规划交接：${textOf(error)}；不会伪造派发成功`, 'error')
-      return false
+      else notifyWorkflow(ctx, `无法确认架构重规划交接：${textOf(error)}；不会伪造派发成功`, 'error')
+      return sent ? 'unknown' : 'failed'
     }
   }
 
@@ -266,20 +272,19 @@ export function createWorkflowMessages(
     const latest = state.workflowState
     const rolled = latest ? transitionWorkflowDispatch(latest, { type: 'replan-dispatch-failed', identity }, Date.now()) : undefined
     if (!latest || !rolled || rolled.state === latest) {
-      ctx.ui.notify(`架构重规划消息发送失败：${textOf(error)}；交接状态已变化，未改动当前状态。`, 'error')
+      notifyWorkflow(ctx, `架构重规划消息发送失败：${textOf(error)}；交接状态已变化，未改动当前状态。`, 'error')
       return
     }
     try {
       deps.persistWorkflowState(rolled.state, ctx)
-      ctx.ui.notify(`架构重规划消息发送失败：${textOf(error)}；已退回待派发并更换交接身份，下次自动调度时会重新发送。`, 'warning')
+      notifyWorkflow(ctx, `架构重规划消息发送失败：${textOf(error)}；已退回待派发并更换交接身份，下次自动调度时会重新发送。`, 'warning')
     }
     catch (persistError) {
-      ctx.ui.notify(`架构重规划消息发送失败：${textOf(error)}；退回状态未能保存（${textOf(persistError)}），请 /reload 后由恢复流程重置重规划交接。`, 'error')
+      notifyWorkflow(ctx, `架构重规划消息发送失败：${textOf(error)}；退回状态未能保存（${textOf(persistError)}），请 /reload 后由恢复流程重置重规划交接。`, 'error')
     }
   }
 
   return {
-    lastContext: () => lastContext,
     workflowTaskPrompt,
     sendWorkflowTaskMessage,
     workflowReplanPrompt,

@@ -1,3 +1,4 @@
+import { notifyWorkflow } from '../workflow/workflow-store.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import { textOf } from '../../src/error-utils.ts'
 import { randomUUID } from 'node:crypto'
@@ -224,7 +225,7 @@ function sourceManager(record: Incoming, ctx: ExtensionContext, read = readArchi
 export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeState, deps: {
   persist: (next: WorkflowState, ctx: ExtensionContext) => void
   restore: (ctx: ExtensionContext) => void
-  schedule: (ctx: ExtensionContext) => Promise<void>
+  schedule: (ctx: ExtensionContext) => Promise<import('../workflow/dispatch-outcome.ts').DispatchOutcome>
   toolsSettled: (ctx: ExtensionContext) => boolean
   generalToolsSettled: (ctx: ExtensionContext, preparingId?: string) => ToolSettlement
 }) {
@@ -363,7 +364,7 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
         await deps.schedule(ctx)
       if (state.runtimeDisposed || state.roleContextGeneration !== generation)
         return
-      ctx.ui.notify(next.pauseReason === 'task-blocked'
+      notifyWorkflow(ctx, next.pauseReason === 'task-blocked'
         ? '已完整转移工作流；原阻塞任务和原因保留，未重试或派发。核对阻塞原因后使用 /devflow workflow retry <taskId> 按原流程恢复。'
         : '已核对会话交接；任务派发仍遵循当前职责与恢复守卫，历史验证不是本session重跑。', 'info')
     }

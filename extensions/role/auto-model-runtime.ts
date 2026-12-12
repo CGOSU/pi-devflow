@@ -7,6 +7,7 @@ import { isRecord } from '../../src/value-guards.ts'
 import { validateAutomaticSwitching, unwrapRoleResult } from '../../src/roles.ts'
 import { textOf } from '../../src/error-utils.ts'
 import { firstPolicyMatch, hasRecoveryGate, isWorkflowUnfinished, onEvents, type ExtensionRuntimeState } from '../runtime-state.ts'
+import { isSameModel, requireSupportedLevel } from './model-preflight.ts'
 
 const ENTRY = 'pi-init-auto-model'
 const AUTO_NOT_ENABLED_ERROR = {
@@ -40,9 +41,6 @@ export type AutoRoleApplyOutcome
 type AutoFailure = { ok: false, code: string, message: string }
 
 const fail = (code: string, message: string): AutoFailure => ({ ok: false, code, message })
-function isSameModel(ctx: ExtensionContext, target?: { provider: string, model: string }) {
-  return Boolean(target && ctx.model?.provider === target.provider && ctx.model?.id === target.model)
-}
 const needsAssessmentReminder = (saved: AutoState) => !(saved.manual || saved.assessment || saved.reminded || saved.attempted)
 
 function assessmentStatusText(saved: AutoState) {
@@ -234,6 +232,7 @@ export function createAutoModelRuntime(pi: ExtensionAPI, state: ExtensionRuntime
     level: ThinkingLevel,
     epoch: number,
   ) {
+    requireSupportedLevel(ready.model, level)
     if (!ready.sameModel && !await setInternalModel(fixed, ready.model)) {
       throw new Error('Auto 固定模型应用失败')
     }

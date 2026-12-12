@@ -1,3 +1,5 @@
+import { dispatchFeedback } from './dispatch-outcome.ts'
+import { notifyWorkflow } from './workflow-store.ts'
 import type { ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { transitionWorkflowLifecycle, type WorkflowLifecycleTransition } from '../../src/workflow-orchestrator.ts'
@@ -7,6 +9,7 @@ import { textOf, type ExtensionRuntimeState } from '../runtime-state.ts'
 import { runWorkflowPanelRequest } from './workflow-panel-actions.ts'
 import type { WorkflowActionDependencies } from './workflow-action-types.ts'
 import type { createWorkflowRecoveryActions } from './workflow-recovery-actions.ts'
+import { continuationBlockReason, prepareWorkflowContinuation } from './workflow-action-policy.ts'
 
 type WorkflowCommandDependencies = Pick<WorkflowActionDependencies, 'dispatch' | 'report' | 'freshSession' | 'resumeExecution' | 'startNewTask'> & {
   recoveryActions: ReturnType<typeof createWorkflowRecoveryActions>
@@ -98,33 +101,37 @@ export function createWorkflowCommand(state: ExtensionRuntimeState, deps: Workfl
     }
 
     try {
-      if ((action === 'resume' || action === 'retry') && deps.resumeExecution && !deps.resumeExecution(ctx))
-        return
-      if (action === 'resume') {
-        if (state.workflowState.status === 'replanning') {
-          await deps.dispatch.scheduleWorkflow(ctx)
+      if (action === 'resume' || action === 'retry') {
+        const blocked = continuationBlockReason(state)
+        if (blocked) {
+          ctx.ui.notify(blocked, 'warning')
           return
         }
-        if (state.workflowState.status === 'running') {
-          await deps.dispatch.resumeLocalWorkflow(ctx)
-          return
+        const prepared = prepareWorkflowContinuation(state.workflowState, { source: 'user', action, taskId, confirmUnknownOutcome })
+        const transition = prepared.kind === 'commit' ? prepared.transition : undefined
+        const commit = transition ? () => commitLifecycleTransition(transition, ctx) : undefined
+        if (state.userStopRequested) {
+          if (!deps.resumeExecution?.(ctx, commit)) {
+            if (transition && state.workflowState === transition.state)
+              notifyWorkflow(ctx, '工作流已保存，但会话仍停止，未调度。核对停止记录后使用 workflow resume，不要重复重试。', 'warning')
+            return
+          }
         }
-        const transition = transitionWorkflowLifecycle(state.workflowState, { type: 'workflow-resumed', identity: workflowActionIdentity(state.workflowState) }, Date.now())
-        commitLifecycleTransition(transition, ctx)
-        await deps.dispatch.scheduleWorkflow(ctx)
-        return
-      }
-      if (action === 'retry') {
-        const transition = transitionWorkflowLifecycle(state.workflowState, { type: 'task-retried', identity: workflowActionIdentity(state.workflowState), taskId, confirmUnknownOutcome }, Date.now())
-        commitLifecycleTransition(transition, ctx)
-        await deps.dispatch.scheduleWorkflow(ctx)
+        else {
+          commit?.()
+        }
+        const outcome = prepared.kind === 'resume-local'
+          ? await deps.dispatch.resumeLocalWorkflow(ctx)
+          : await deps.dispatch.scheduleWorkflow(ctx)
+        if (outcome === 'queued' || outcome === 'waiting' || outcome === 'stopped' || outcome === 'stale')
+          notifyWorkflow(ctx, dispatchFeedback[outcome], outcome === 'queued' ? 'info' : 'warning')
         return
       }
       if (action === 'cancel' || action === 'cancel-all') {
         const transition = transitionWorkflowLifecycle(state.workflowState, { type: 'workflow-cancelled', identity: workflowActionIdentity(state.workflowState) }, Date.now())
         commitLifecycleTransition(transition, ctx)
-        ctx.ui.notify('工作流已取消；副作用未自动回滚。'
-          + (state.userStopRequested ? ' 会话仍暂停；请在工作流状态面板解除暂停后再发送新任务。' : ''), 'info')
+        notifyWorkflow(ctx, '工作流已取消；副作用未自动回滚。'
+        + (state.userStopRequested ? ' 会话仍暂停；请在工作流状态面板解除暂停后再发送新任务。' : ''), 'info')
         return
       }
       ctx.ui.notify('用法：/devflow workflow [status|acknowledge|resume|retry <taskId> [--confirm-unknown-outcome]|cancel|cancel-all|discard-recovery <entryId> --confirm-unknown-outcome]', 'error')

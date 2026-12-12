@@ -326,7 +326,6 @@ function hydrateWorkflowStateValue(state: WorkflowStateRecord): HydratedWorkflow
     throw new Error('已保存的工作流运行状态缺少重规划边界任务')
   }
   const allowedPausedRevisionReasons: ReadonlySet<unknown> = new Set([
-    'child-result-review',
     'task-blocked',
     'task-not-completed',
     'handoff-outcome-unknown',

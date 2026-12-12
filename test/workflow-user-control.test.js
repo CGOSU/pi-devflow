@@ -235,6 +235,54 @@ const lastStop = h => h.branch.findLast(entry => entry.customType === 'pi-init-u
 const command = (h, args) => h.commands.get('devflow').handler(args, h.context)
 const messages = h => [h.sentMessages.length, h.sentUserMessages.length]
 
+for (const action of ['stop', 'cancel', 'missing-auth']) {
+  test(`派发等待真实职责凭据：${action}`, async () => withTempDirectory(async (cwd) => {
+    const model = { provider: 'test-provider', id: 'session-default', reasoning: true }
+    await mkdir(join(cwd, '.pi'))
+    await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
+      schemaVersion: 3,
+      roleModels: { 'developer-test': { provider: model.provider, model: model.id, thinkingLevel: 'low' } },
+    }))
+    const data = createWorkflowState({ sessionId: 'test-session', summary: '等待换角', tasks: [{ id: 'one', task: '验证停止', role: 'developer-test', files: ['src'], acceptanceCriteria: ['不误阻塞'] }] })
+    const h = createExtensionHarness([{ type: 'custom', customType: 'pi-init-workflow', data }], { cwd, model, trusted: true })
+    const waiting = Promise.withResolvers()
+    const auth = Promise.withResolvers()
+    h.context.modelRegistry.getApiKeyAndHeaders = () => {
+      waiting.resolve()
+      return auth.promise
+    }
+    try {
+      const startup = emitExtensionEvent(h, 'session_start')
+      await waiting.promise
+      const { attemptId, handoffId } = lastWorkflow(h).handoff
+      if (action !== 'missing-auth')
+        await command(h, `workflow ${action}`)
+      auth.resolve({ ok: action === 'stop' })
+      await startup
+      assert.equal(h.sentMessages.length, 0)
+      if (action === 'cancel') {
+        assert.equal(lastWorkflow(h).status, 'cancelled')
+        return
+      }
+      if (action === 'missing-auth') {
+        assert.equal(lastWorkflow(h).pauseReason, 'task-blocked')
+        assert.match(lastWorkflow(h).tasks[0].blockReason, /凭据/)
+        return
+      }
+      assert.equal(lastWorkflow(h).status, 'running')
+      assert.equal(lastWorkflow(h).handoff.phase, 'waiting-role')
+      await command(h, 'workflow resume')
+      await command(h, 'workflow resume')
+      assert.equal(h.sentMessages.length, 1)
+      assert.equal(lastWorkflow(h).handoff.attemptId, attemptId)
+      assert.equal(lastWorkflow(h).handoff.handoffId, handoffId)
+    }
+    finally {
+      await emitExtensionEvent(h, 'session_shutdown')
+    }
+  }))
+}
+
 for (const source of ['command', 'panel']) {
   test(`停止后通过 ${source} 取消只结束旧队列，不解除会话停止或重放`, async () => {
     await withTempDirectory(async (cwd) => {
@@ -279,6 +327,57 @@ for (const source of ['command', 'panel']) {
 }
 
 const selectNewTask = call => call.component.handleInput('\r')
+
+for (const failure of ['rejected', 'pi-init-workflow', 'pi-init-user-control', 'success']) {
+  test(`停止后的命令重试先提交业务再解停：${failure}`, async () => {
+    await withTempDirectory(async (cwd) => {
+      const writes = []
+      let watch = false
+      const h = await runningHarness(cwd, {
+        appendEntry(type) {
+          if (!watch || !['pi-init-workflow', 'pi-init-user-control'].includes(type))
+            return
+          writes.push(type)
+          if (failure === type)
+            throw new Error('记录写入失败')
+        },
+      })
+      try {
+        await command(h, 'workflow stop')
+        await emitExtensionEvent(h, 'agent_settled')
+        const before = lastWorkflow(h)
+        const sent = messages(h)
+        watch = true
+        if (failure === 'rejected') {
+          for (const args of ['workflow retry missing', 'workflow resume', 'workflow retry owned'])
+            await command(h, args)
+          assert.deepEqual(writes, [])
+        }
+        else {
+          await command(h, 'workflow retry owned --confirm-unknown-outcome')
+          assert.equal(writes[0], 'pi-init-workflow')
+        }
+        if (failure === 'success') {
+          assert.equal(lastStop(h).stopped, false)
+          assert.equal(h.sentMessages.length, sent[0] + 1)
+          return
+        }
+        assert.equal(lastStop(h).stopped, true)
+        assert.deepEqual(messages(h), sent)
+        if (failure === 'pi-init-user-control') {
+          assert.equal(lastWorkflow(h).tasks[0].status, 'pending')
+          assert.ok(h.notifications.some(({ message }) => message.includes('工作流已保存')))
+        }
+        else {
+          assert.deepEqual(lastWorkflow(h), before)
+        }
+      }
+      finally {
+        await emitExtensionEvent(h, 'session_shutdown')
+      }
+    })
+  })
+}
 
 async function stopAndCancel(h) {
   await command(h, 'workflow stop')
@@ -470,7 +569,12 @@ async function reviewHarness(cwd) {
     },
   }))
   const review = createWorkflowState({ sessionId: 'test-session', summary: '文章规划', reviewRequired: true, tasks: [{ id: 'first', role: 'developer-test', task: '验证文章链路', files: ['src'], acceptanceCriteria: ['可以读取已发布文章'] }] })
-  return createExtensionHarness([{ id: 'review-plan', type: 'custom', customType: 'pi-init-workflow', data: review }], { cwd, trusted: true, deferSendMessagePersistence: true })
+  return createExtensionHarness([{ id: 'review-plan', type: 'custom', customType: 'pi-init-workflow', data: review }], {
+    cwd,
+    trusted: true,
+    deferSendMessagePersistence: true,
+    model: { provider: 'test-provider', id: 'session-default', reasoning: true, thinkingLevelMap: { max: 'max' } },
+  })
 }
 
 test('架构审阅无当前任务时，交替撞同一门禁只结束本轮，仍可由用户批准原计划', async () => {
@@ -633,7 +737,7 @@ test('暂停态自然语言恢复经轻量分类器解除暂停，提问保持�
     const replies = []
     const calls = []
     const h = await runningHarness(cwd, {
-      availableModels: [{ provider: 'test-provider', id: 'session-default' }],
+      availableModels: [{ provider: 'test-provider', id: 'session-default', reasoning: true, thinkingLevelMap: { max: 'max' } }],
       streamSimple(model, context, options) {
         calls.push({ model, context, options })
         assert.ok(replies.length > 0, '未预期的恢复意图分类调用')
@@ -701,7 +805,7 @@ test('暂停态恢复分类失败时在交互模式下弹窗确认兜底，确�
       let confirmCount = 0
       let h
       h = await runningHarness(cwd, {
-        availableModels: [{ provider: 'test-provider', id: 'session-default' }],
+        availableModels: [{ provider: 'test-provider', id: 'session-default', reasoning: true, thinkingLevelMap: { max: 'max' } }],
         streamSimple() {
           return { result: async () => ({ stopReason: 'error', content: [], errorMessage: 'The usage limit has been reached' }) }
         },

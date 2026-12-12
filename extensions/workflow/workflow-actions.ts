@@ -1,3 +1,5 @@
+import { dispatchFeedback } from './dispatch-outcome.ts'
+import { notifyWorkflow } from './workflow-store.ts'
 import { readWorkflowIdentityContext, workflowHandoffMessageOnBranch } from './workflow-session-adapter.ts'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { createWorkflowCommand } from './workflow-command.ts'
@@ -27,7 +29,7 @@ import {
 import type { RoleRuntime } from '../role/role-runtime.ts'
 import type { RuntimeStateAccess } from '../runtime-state.ts'
 import { taskMemoryText } from './task-memory-runtime.ts'
-import { isAwaitingArchitectureReview, nextWorkflowAction } from './workflow-action-policy.ts'
+import { nextWorkflowAction, prepareWorkflowContinuation } from './workflow-action-policy.ts'
 import {
   formatWorkflowCompletionText,
   formatWorkflowTaskCompletionText,
@@ -42,6 +44,7 @@ import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import { workflowStatusToolSummary } from './workflow-status-tool-text.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { outgoingTransfer } from '../session/session-handoff-runtime.ts'
+import { workflowRunBinding } from './workflow-tool-binding.ts'
 import { resetDispatchLock } from './dispatch-lock.ts'
 
 export function createWorkflowActions(
@@ -131,7 +134,7 @@ export function createWorkflowActions(
     })
   }
 
-  function guardQueuedTaskStart(action: 'complete' | 'block' | 'clarify', ctx: ExtensionContext) {
+  function guardQueuedTaskStart(action: 'complete' | 'block', ctx: ExtensionContext) {
     const current = state.workflowState
     const phase = current?.handoff?.phase
     if (!current || phase !== 'queued')
@@ -165,6 +168,28 @@ export function createWorkflowActions(
   }
 
   const workflowCommand = createWorkflowCommand(state, { ...deps, recoveryActions, commitLifecycleTransition })
+
+  const binding = workflowRunBinding(state)
+
+  function guardPlanCommit(ctx: ExtensionContext, signal?: AbortSignal) {
+    const run = binding.capture(ctx)
+    const { workflowState, workflowRestoreError, workflowDispatchLease, userStopGeneration } = state
+    function assertCurrent() {
+      if (!ctx.isProjectTrusted())
+        throw new Error('task_workflow 仅允许在受信任项目中运行；请先信任当前项目')
+      if (transferFrozen(state.workflowState) || outgoingTransfer(ctx, state.workflowState))
+        throw Object.assign(new Error('跨session交接期间当前队列只读；请在目标会话继续'), { code: 'WORKFLOW_SESSION_TRANSFERRED' })
+      if (signal?.aborted || ctx.signal?.aborted || state.userStopRequested || state.userStopGeneration !== userStopGeneration
+        || state.roleRecoveryPending || state.roleRecoveryPersistenceFailed || state.pendingWorkflowRecovery
+        || state.workflowRestoreError !== workflowRestoreError || state.workflowState !== workflowState
+        || state.workflowDispatchLease !== workflowDispatchLease || binding.stale(run, ctx)
+        || deps.roleRuntime.activeRoleFor(ctx)?.role !== 'architect') {
+        throw Object.assign(new Error('规划请求已失效，未提交计划。'), { code: 'WORKFLOW_RUN_BINDING_STALE' })
+      }
+    }
+    assertCurrent()
+    return assertCurrent
+  }
 
   async function runTaskWorkflowAction(
     params: WorkflowActionParameters,
@@ -229,7 +254,9 @@ export function createWorkflowActions(
           throw new Error('当前已有未结束的工作流，请先完成、取消或处理它')
         }
 
-        const config = await deps.roleRuntime.readSessionRoleConfig(ctx)
+        const assertCurrent = guardPlanCommit(ctx, signal)
+        const config = await deps.roleRuntime.resolveSessionRoleConfig(ctx)
+        assertCurrent()
         state.workflowModeStatus = config.workflowMode
         const plan = validateWorkflowPlan({
           summary: params.summary,
@@ -262,7 +289,7 @@ export function createWorkflowActions(
         resetDispatchLock(state)
 
         if (next.status === 'paused') {
-          ctx.ui.notify('架构规划已保存，等待用户审阅。审阅后执行 /devflow workflow resume。', 'info')
+          notifyWorkflow(ctx, '架构规划已保存，等待用户审阅。审阅后执行 /devflow workflow resume。', 'info')
         }
         return {
           content: [{ type: 'text', text: `已保存架构规划。\n${deps.report.formatWorkflowState(next)}${next.status === 'paused' ? '\n\n当前按用户要求暂停，审阅后再执行。' : '\n\n将自动切换到第一个任务。'}` }],
@@ -305,7 +332,9 @@ export function createWorkflowActions(
         if (workflow.status !== 'replanning') {
           throw new Error('当前没有等待应用的工作流重规划')
         }
-        const config = await deps.roleRuntime.readSessionRoleConfig(ctx)
+        const assertCurrent = guardPlanCommit(ctx, signal)
+        const config = await deps.roleRuntime.resolveSessionRoleConfig(ctx)
+        assertCurrent()
         const grouped = workflow.pendingRevision?.kind === 'goal'
         const plan = grouped ? validateWorkflowGoalPlan(workflow, params) : normalizeReplanPlan(params)
         assertConfiguredTaskRoles(config, plan.tasks, deps.roleRuntime.currentRole('architect', ctx))
@@ -319,7 +348,7 @@ export function createWorkflowActions(
               tasks: params.tasks,
               retainTaskIds: params.retainTaskIds,
               reviewRequired: params.reviewRequired,
-              confirmUnknownOutcome: params.confirmUnknownOutcome === true,
+              confirmUnknownOutcome: false,
               reason: params.reason,
             })
         deps.store.persistWorkflowState(next, ctx)
@@ -378,52 +407,24 @@ export function createWorkflowActions(
         commitLifecycleTransition(transition, ctx)
         return { content: [{ type: 'text', text: deps.report.formatWorkflowPauseSummary(transition.state) }], details: statusDetails(transition.state), terminate: true }
       }
+      case 'retry':
       case 'resume': {
         const workflow = requireActiveWorkflow()
         requireIdentity(validateWorkflowMutationIdentity(workflow, params, readWorkflowIdentityContext(ctx)))
-        if (isAwaitingArchitectureReview(workflow)) {
-          throw Object.assign(new Error('架构规划等待用户审阅，请由用户执行 /devflow workflow resume 批准。'), {
-            code: 'WORKFLOW_EXECUTION_NOT_AUTHORIZED',
-          })
-        }
-        if (workflow.status === 'replanning') {
-          await deps.dispatch.scheduleWorkflow(ctx)
+        const prepared = prepareWorkflowContinuation(workflow, { source: 'tool', action: params.action, taskId: params.taskId })
+        if (prepared.kind !== 'commit') {
+          const outcome = prepared.kind === 'schedule'
+            ? await deps.dispatch.scheduleWorkflow(ctx)
+            : await deps.dispatch.resumeLocalWorkflow(ctx)
           return {
-            content: [{ type: 'text', text: '工作流仍在等待架构师重规划；已尝试继续架构调度。' }],
-            details: statusDetails(workflow),
+            content: [{ type: 'text', text: dispatchFeedback[outcome] }],
+            details: statusDetails({ ...state.workflowState, dispatchOutcome: outcome }),
             terminate: true,
           }
         }
-        if (workflow.status === 'running') {
-          const result = await deps.dispatch.resumeLocalWorkflow(ctx)
-          const messages = {
-            'blocked-by-compaction': '工作流仍在等待上下文压缩，不会并发启动任务。',
-            'continuation-pending': '自动任务交接消息已排队，未重复派发。',
-            'already-started': '当前任务已真实启动，未重复派发。',
-            'dispatch-in-flight': '任务交接仍在进行，未重复派发。',
-            'scheduled': '已安全重新调度 Local 工作流。',
-          }
-          return {
-            content: [{ type: 'text', text: messages[result] }],
-            details: statusDetails(workflow),
-            terminate: true,
-          }
-        }
-        const transition = transitionWorkflowLifecycle(workflow, { type: 'workflow-resumed', identity: workflowActionIdentity(workflow) }, Date.now())
-        const next = commitLifecycleTransition(transition, ctx)
-        return { content: [{ type: 'text', text: '工作流已恢复，下一任务将自动开始。' }], details: statusDetails(next), terminate: true }
-      }
-      case 'retry': {
-        const workflow = requireActiveWorkflow()
-        requireIdentity(validateWorkflowMutationIdentity(workflow, params, readWorkflowIdentityContext(ctx)))
-        const transition = transitionWorkflowLifecycle(workflow, {
-          type: 'task-retried',
-          identity: workflowActionIdentity(workflow),
-          taskId: params.taskId,
-          confirmUnknownOutcome: params.confirmUnknownOutcome === true,
-        }, Date.now())
-        const next = commitLifecycleTransition(transition, ctx)
-        return { content: [{ type: 'text', text: `任务 ${params.taskId ?? ''} 已重新排队，工作流将自动继续。` }], details: statusDetails(next), terminate: true }
+        const next = commitLifecycleTransition(prepared.transition, ctx)
+        const text = params.action === 'retry' ? `任务 ${params.taskId ?? ''} 已重新排队，工作流将自动继续。` : '工作流已恢复，下一任务将自动开始。'
+        return { content: [{ type: 'text', text }], details: statusDetails(next), terminate: true }
       }
       case 'cancel':
       case 'cancel-all': {
@@ -441,7 +442,7 @@ export function createWorkflowActions(
     }
   }
 
-  return { workflowCommand, runTaskWorkflowAction, shouldOrchestrateConfiguredWorkflow }
+  return { workflowCommand, runTaskWorkflowAction }
 }
 
 export type WorkflowActions = ReturnType<typeof createWorkflowActions>

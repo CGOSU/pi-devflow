@@ -5,7 +5,7 @@ import {
   matchPolicy,
   type RuntimeStateAccess,
 } from '../runtime-state.ts'
-import { nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
+import { modelRequestsUnknownOutcome, nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
 
 export const ROLE_RECOVERY_ENTRY_TYPE = 'pi-init-role-recovery'
 export const ROLE_RECOVERY_MESSAGE_TYPE = 'pi-init-role-recovery'
@@ -97,16 +97,6 @@ export function createRoleRecovery(
     }
   }
 
-  function unknownOutcomeTask(workflow: typeof state.workflowState, workflowAction: unknown, input?: Record<string, unknown>) {
-    if (workflowAction !== 'retry' && !(workflowAction === 'replan' && input?.confirmUnknownOutcome === true))
-      return undefined
-    const taskId = input?.taskId
-    const task = workflowAction === 'replan'
-      ? workflow?.tasks.find(item => item.outcomeUnknown)
-      : workflow?.tasks.find(item => taskId === undefined ? item.status === 'blocked' : item.id === taskId)
-    return task?.outcomeUnknown ? task : undefined
-  }
-
   function guardToolCall(event: { toolName: string, input?: Record<string, unknown> }) {
     if (event.toolName === 'switch_role')
       return undefined
@@ -118,7 +108,7 @@ export function createRoleRecovery(
     const executionBlocked = unavailable && !readOnly && (!workflowAction || ['complete', 'block', 'clarify'].includes(String(workflowAction)))
     return matchPolicy<RecoveryGuardRejection>([
       [() => (state.roleRecoveryPending || state.roleRecoveryPersistenceFailed) && !recoveryAllowed, { code: 'ROLE_RECOVERY_REQUIRED', message: '[pi-init-role-recovery] ' + ROLE_RECOVERY_REASON }],
-      [() => Boolean(unknownOutcomeTask(workflow, workflowAction, event.input)), () => ({
+      [() => Boolean(modelRequestsUnknownOutcome(workflow, workflowAction, event.input)), () => ({
         code: 'WORKFLOW_UNKNOWN_OUTCOME_CONFIRMATION_REQUIRED',
         message: '[pi-init-workflow-authorization] 旧执行结果未知；模型布尔值不构成用户授权。' + nextWorkflowAction(state).nextAction,
       })],
