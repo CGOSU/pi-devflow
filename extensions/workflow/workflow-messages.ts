@@ -3,7 +3,8 @@ import type { DispatchOutcome } from './dispatch-outcome.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
-import { ARCHITECT_ALLOWED_ACTIONS_TEXT, registeredArchitectReadOnlyToolsText } from '../role/architect-boundary.ts'
+import { ARCHITECT_ALLOWED_ACTIONS_TEXT, ARCHITECT_CORE_READ_ONLY_TOOLS_TEXT, registeredArchitectReadOnlyToolsText } from '../role/architect-boundary.ts'
+import { replanForExtendedReads } from './workflow-action-policy.ts'
 import {
   getWorkflowTask,
   markWorkflowTaskOutcomeUnknown,
@@ -200,7 +201,9 @@ export function createWorkflowMessages(
         blockReason: task.blockReason,
         ...(task.status === 'blocked' ? { role: task.role, files: task.files, acceptanceCriteria: task.acceptanceCriteria } : {}),
       }))
-    const allowedToolsText = registeredArchitectReadOnlyToolsText(deps.pi)
+    const allowedToolsText = replanForExtendedReads(state)
+      ? registeredArchitectReadOnlyToolsText(deps.pi)
+      : ARCHITECT_CORE_READ_ONLY_TOOLS_TEXT
     return [
       '[PI-INIT 工作流重规划]',
       architectRuntimeGuidance(allowedToolsText),

@@ -8,6 +8,12 @@
 
 ## 已确认决策
 
+### 2026-12-12 架构师重规划时可使用白名单内的扩展只读工具
+
+根据用户对重规划误停的反馈，架构师收到与当前修订匹配的重规划交接（`queued`）后，可使用已注册的白名单扩展补查本地事实。此前交接提示列出了这些工具，执行守卫却逐次拒绝，同一批对不同路径的检索就能触发自动停止。
+
+提示和执行守卫共用权限判断。待审暂停、用户停止、恢复未完成或当前队列中仍有执行结果未知的任务时，保留原有限制。沿用 2026-11-29 的核心只读工具分类与现有重复拒绝阈值。
+
 ### 2026-12-11 隔离视图下的推理强度基线锚定与规划转首任务前缀追加
 
 - **请求级 `effort` 基线锚定与去动态强度段**：对 `openai-codex-responses` 且 `compat.supportsMidConvoEffort === true` 的模型，`extensions/role/codex-effort-baseline.ts` 在隔离投影前记录当前上下文最早一条可重放同模型 `assistant` 的 `providerThinkingLevel` 作为分支基线，并在 `before_provider_request`（早于诊断采集与 WebSocket 增量比对）将因隔离裁剪而漂移的顶层 `reasoning.effort` 还原为该基线，同时在首个同模型已重放 `assistant` 输出项之前（无则末尾）补齐对应的 `configuration_update`。`pi_init_execution` 与 `pi_init_auto_model` 移除随每次调档变化的当前强度文本；`roles` 策略下同模型手动 `thinking_level_select` 同步更新 `activeRole.thinkingLevel`，同角色同模型仅强度变化不再通过 `role-handoff` 终止当前回合。

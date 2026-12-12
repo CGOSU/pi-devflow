@@ -1,11 +1,11 @@
-import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
+import { isArchitectReadOnlyTool, isCoreReadOnlyTool } from '../../src/tool-classification.ts'
 import { textOf } from '../../src/error-utils.ts'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import {
   matchPolicy,
   type RuntimeStateAccess,
 } from '../runtime-state.ts'
-import { modelRequestsUnknownOutcome, nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
+import { modelRequestsUnknownOutcome, nextWorkflowAction, replanForExtendedReads } from '../workflow/workflow-action-policy.ts'
 
 export const ROLE_RECOVERY_ENTRY_TYPE = 'pi-init-role-recovery'
 export const ROLE_RECOVERY_MESSAGE_TYPE = 'pi-init-role-recovery'
@@ -101,6 +101,7 @@ export function createRoleRecovery(
     if (event.toolName === 'switch_role')
       return undefined
     const readOnly = isCoreReadOnlyTool(event.toolName)
+      || (isArchitectReadOnlyTool(event.toolName) && replanForExtendedReads(state)?.phase === 'queued')
     const workflowAction = event.toolName === 'task_workflow' ? event.input?.action : undefined
     const workflow = state.workflowState
     const recoveryAllowed = workflowAction === 'status' || Boolean(state.activeRole?.role && state.activeRole.role !== 'architect' && readOnly)

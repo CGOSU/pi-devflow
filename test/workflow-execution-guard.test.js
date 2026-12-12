@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRoleRecovery } from '../extensions/role/role-recovery.ts'
+import { createWorkflowMessages } from '../extensions/workflow/workflow-messages.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 
 function fixture() {
@@ -42,6 +43,59 @@ test('architect 本地只读权限不解除未知结果暂停或授予重试执�
   }
   assert.equal(recovery.guardToolCall({ toolName: 'task_workflow', input: { action: 'status' } }), undefined)
   assert.equal(recovery.guardToolCall({ toolName: 'switch_role', input: { role: 'developer-test' } }), undefined)
+})
+
+function replanFixture() {
+  const { state, recovery } = fixture()
+  state.activeRole.role = 'architect'
+  state.workflowState = {
+    status: 'replanning',
+    pendingRevision: { revisionId: 'r1', direction: '补查规则' },
+    continuation: { kind: 'replan', revisionId: 'r1', handoffId: 'h1', phase: 'queued' },
+    tasks: [{ id: 'task', status: 'blocked', dependsOn: [] }],
+  }
+  const guard = (toolName = 'ffgrep') => recovery.guardToolCall({ toolName, input: {} })?.code
+  return { state, workflow: state.workflowState, guard }
+}
+
+test('扩展只读查询仅对已派发的当前重规划生效，不能授权执行', () => {
+  const { state, workflow, guard } = replanFixture()
+  const denied = 'WORKFLOW_EXECUTION_NOT_AUTHORIZED'
+  assert.equal(guard(), undefined)
+  for (const name of ['edit', 'write', 'bash', 'codemode', 'mcp', 'unknown'])
+    assert.equal(guard(name), denied, name)
+  state.activeRole.role = 'developer-test'
+  assert.equal(guard(), denied)
+  state.activeRole.role = 'architect'
+  const queued = workflow.continuation
+  for (const change of [{ phase: 'pending' }, { phase: 'dispatching' }, { revisionId: 'old' }, { handoffId: undefined }]) {
+    workflow.continuation = { ...queued, ...change }
+    assert.equal(guard(), denied, JSON.stringify(change))
+  }
+})
+
+test('重规划中的停止与恢复保护仍优先于扩展只读权限', () => {
+  for (const [key, value, code] of [
+    ['userStopRequested', true, 'WORKFLOW_EXECUTION_NOT_AUTHORIZED'],
+    ['pendingWorkflowRecovery', {}, 'WORKFLOW_EXECUTION_NOT_AUTHORIZED'],
+    ['workflowRestoreError', { code: 'invalid' }, 'WORKFLOW_EXECUTION_NOT_AUTHORIZED'],
+    ['roleRecoveryPending', true, 'ROLE_RECOVERY_REQUIRED'],
+    ['roleRecoveryPersistenceFailed', true, 'ROLE_RECOVERY_REQUIRED'],
+  ]) {
+    const { state, guard } = replanFixture()
+    state[key] = value
+    assert.equal(guard(), code, key)
+  }
+})
+
+test('重规划仍有未知结果时，提示与守卫都只允许核心只读查询', () => {
+  const { state, workflow, guard } = replanFixture()
+  workflow.tasks[0].outcomeUnknown = true
+  assert.equal(guard(), 'WORKFLOW_EXECUTION_NOT_AUTHORIZED')
+  assert.equal(guard('read'), undefined)
+  const prompt = createWorkflowMessages(state, { pi: { getAllTools: () => [{ name: 'ffgrep' }] } }).workflowReplanPrompt()
+  assert.match(prompt, /read、grep、find、ls/)
+  assert.doesNotMatch(prompt, /ffgrep/)
 })
 
 test('模型自行填写确认布尔值不能授权结果未知的任务重放', () => {

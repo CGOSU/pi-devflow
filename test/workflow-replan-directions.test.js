@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { EXTENSION_READ_ONLY_TOOLS } from '../src/tool-classification.ts'
 import { appendWorkflowReplanDirection, applyWorkflowReplan, cancelWorkflow, completeWorkflowTask, getNextWorkflowTask, hydrateWorkflowState, requestWorkflowReplan, startWorkflowTask } from '../src/workflow.ts'
 import { createWorkflowState, latestWorkflowEntry } from './support/workflow-fixtures.js'
-import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
+import { callToolCall, createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
-import { } from '../src/workflow.ts'
 
 const architectModel = { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } }
 const developerModel = { provider: 'openai-codex', id: 'gpt-5.6-luna', reasoning: true, thinkingLevelMap: { max: 'max' } }
-test('重规划交接携带完整身份并保留 architect 取证边界', async () => {
+test('重规划交接携带完整身份，architect 可批量调用提示中的扩展只读工具', async () => {
   await withTempDirectory(async (directory) => {
     const state = requestWorkflowReplan(
       createWorkflowState({
@@ -20,6 +20,15 @@ test('重规划交接携带完整身份并保留 architect 取证边界', async 
       { revisionId: 'revision-read', direction: '补充后续工作' },
       110,
     )
+    const queries = [
+      ['ffgrep', { pattern: 'rule', path: 'docs/' }],
+      ['ffgrep', { pattern: 'rule', path: 'src/' }],
+      ['ffgrep', { pattern: 'rule', path: 'README.md' }],
+      ['fffind', { pattern: '*.md' }],
+      ['graph_locate', { query: 'rule' }],
+      ['graph_inspect', { id: 'rule' }],
+      ['obs_recall', { id: 'observation' }],
+    ]
     const harness = createExtensionHarness([
       { type: 'custom', customType: 'pi-init-workflow', data: state },
     ], {
@@ -28,6 +37,7 @@ test('重规划交接携带完整身份并保留 architect 取证边界', async 
       trusted: true,
       model: architectModel,
       availableModels: [architectModel, developerModel],
+      allTools: EXTENSION_READ_ONLY_TOOLS.map(name => ({ name })),
     })
 
     await emitExtensionEvent(harness, 'session_start')
@@ -45,6 +55,18 @@ test('重规划交接携带完整身份并保留 architect 取证边界', async 
     })
     assert.match(message.message.content, /本地只读补查.*不执行代码、不连接 MCP、不写入、不提交执行任务结果/)
     assert.match(message.message.content, /独立调查可交 docs-commit/)
+    await emitExtensionEvent(harness, 'agent_start')
+    const rejected = []
+    for (const [index, [name, input]] of queries.entries()) {
+      assert.ok(message.message.content.includes(name), name)
+      if (await callToolCall(harness, name, input, { toolCallId: `query-${index}` }))
+        rejected.push(name)
+    }
+    assert.deepEqual(rejected, [])
+    assert.equal(harness.aborts.length, 0)
+    assert.equal(harness.branch.some(entry => entry.customType === 'pi-init-user-control'), false)
+    assert.equal(await callToolCall(harness, 'task_workflow', { action: 'replan' }), undefined)
+    await emitExtensionEvent(harness, 'session_shutdown')
   })
 })
 

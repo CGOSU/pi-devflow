@@ -1,4 +1,4 @@
-import { hasRecoveryGate, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
+import { hasRecoveryGate, isExecutionBlockedState, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { transitionWorkflowLifecycle } from '../../src/workflow-orchestrator.ts'
 import { getNextWorkflowTask, workflowActionIdentity } from '../../src/workflow.ts'
@@ -38,6 +38,17 @@ export type WorkflowNextAction = {
 
 export function isAwaitingArchitectureReview(workflow: PolicyState['workflowState']): boolean {
   return workflow?.status === 'paused' && workflow.pauseReason === 'architecture-review' && !workflow.currentTaskId
+}
+
+// The prompt is composed before dispatch. Only a queued handoff can authorize a tool call.
+export function replanForExtendedReads(state: RuntimeStateView) {
+  const workflow = state.workflowState
+  if (state.activeRole?.role !== 'architect' || isExecutionBlockedState(state)
+    || workflow?.status !== 'replanning' || workflow.tasks.some(task => task.outcomeUnknown))
+    return
+  const handoff = workflow.continuation
+  if (handoff?.kind === 'replan' && handoff.handoffId && handoff.revisionId === workflow.pendingRevision?.revisionId)
+    return handoff
 }
 
 export function continuationBlockReason(state: RuntimeStateView) {
