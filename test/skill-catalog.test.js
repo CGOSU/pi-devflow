@@ -48,6 +48,22 @@ test('区分可见 Skill、已登记包和版本冲突，配套 Skill 单独存�
   assert.equal(resourceStatus(npm, [], [npm.source + '@^1.0.0']), 'conflict')
 })
 
+test('仅未约束的项目 Skill 接受同源精确固定，混合版本和显式约束仍需核对', () => {
+  const git = 'git@github.com:Example/go.git@' + 'a'.repeat(40)
+  const npm = { ...go, source: 'npm:@example/go' }
+  const pin = npm.source + '@1.2.3-beta.1+build'
+  assert.equal(resourceStatus(go, ['golang-testing'], [], [git]), 'pinned')
+  assert.equal(resourceStatus(npm, [], [], [pin]), 'pinned')
+  assert.equal(resourceStatus(go, [], [git]), 'conflict')
+  assert.equal(resourceStatus({ ...go, source: go.source + '@main' }, [], [], [git]), 'conflict')
+  assert.equal(resourceStatus({ ...npm, kind: 'extension' }, [], [], [pin]), 'conflict')
+  assert.equal(resourceStatus(npm, [], [npm.source], [pin]), 'conflict')
+  for (const ref of ['latest', '^1.2.3', '1.2', '1.02.3', '1.2.3-01', '1.2.3-x+'])
+    assert.equal(resourceStatus(npm, [], [], [npm.source + '@' + ref]), 'conflict')
+  for (const ref of ['main', 'v1.2.3', 'a'.repeat(7), 'b'.repeat(40)])
+    assert.equal(resourceStatus(go, [], [], [git, go.source + '@' + ref]), 'conflict')
+})
+
 test('无效清单整体拒绝，防止解析失败或重复项被解释为删除', () => {
   for (const raw of ['', '{"version":2,"resources":[]}', '{"version":1,"resources":{}}', ' '.repeat(MAX_CATALOG_BYTES + 1)])
     assert.throws(() => parseCatalog(raw))

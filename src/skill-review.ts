@@ -50,6 +50,7 @@ function parseBaseline(raw: string) {
 
 const statusLabels = {
   reuse: '优先复用，核对具体项与版本',
+  pinned: '项目已固定，核对归属与启用情况，保留原件',
   configured: '已登记，核对启用情况，不重装',
   conflict: '来源或版本待核对，保留原件',
   missing: '未匹配到来源或名称，先核查本地路径和禁用项',
@@ -83,7 +84,7 @@ export async function reviewSkills(cwd: string, agentDir: string, guideFile: str
   const previous = baseline === undefined ? undefined : parseBaseline(baseline)
   const owned = installedIds(ledger)
   const resources = matchCatalog(catalog, targets)
-  const sources = [...personal.sources, ...project.sources, ...local.sources]
+  const projectSources = [...project.sources, ...local.sources]
   const active = new Set(catalog.resources.map(item => item.id))
   const unlisted = [...owned].filter(id => !active.has(id))
   const fingerprint = hash(JSON.stringify([
@@ -106,7 +107,7 @@ export async function reviewSkills(cwd: string, agentDir: string, guideFile: str
     for (const item of resources) {
       const status = item.kind === 'extension' && item.id === 'pi-devflow'
         ? '当前会话已加载，核对来源与版本，不重装'
-        : statusLabels[resourceStatus(item, names, sources)]
+        : statusLabels[resourceStatus(item, names, personal.sources, projectSources)]
       result.push(`${added.has(item.id) ? '新增 ' : ''}${item.id} · ${describe(item)} · ${status}${owned.has(item.id) ? ' · 项目有安装记录' : ''}`)
     }
     for (const { before, after } of diff.changed)

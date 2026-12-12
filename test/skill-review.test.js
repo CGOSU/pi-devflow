@@ -156,6 +156,24 @@ test('项目描述和排版不触发启动提醒，但不能确认过期预览�
   assert.equal(await start(), false)
 }))
 
+test('只读查看项目固定的 Skill，不把用户级不同版本当成项目固定', () => fixture(async ({ skills, baseline, cwd, agent, setCatalog, h }) => {
+  await setCatalog([
+    { ...plugin, kind: 'skill', names: ['plugin'] },
+    { id: 'docs', kind: 'skill', source: 'git:github.com/example/docs', names: ['docs'] },
+  ])
+  const local = join(cwd, '.pi', 'settings.json')
+  const settings = JSON.stringify({ packages: [{ source: 'npm:plugin@1.2.3', skills: [] }, 'https://github.com/example/docs.git@' + 'f'.repeat(40)] })
+  await writeFile(local, settings)
+  const report = await skills()
+  assert.match(report, /plugin .*项目已固定.*核对归属与启用/)
+  assert.match(report, /docs .*项目已固定/)
+  await writeFile(join(agent, 'settings.json'), JSON.stringify({ packages: ['npm:plugin@1.0.0'] }))
+  assert.match(await skills(), /plugin .*来源或版本待核对/)
+  assert.equal(await readFile(local, 'utf8'), settings)
+  await assert.rejects(readdir(baseline), { code: 'ENOENT' })
+  assert.equal(h.sentUserMessages.length, 0)
+}))
+
 test('同源包切换启用筛选或安装范围后需重新审阅，无关设置不使预览过期', () => fixture(async ({ skills, baseline, cwd, agent }) => {
   const local = join(cwd, '.pi', 'settings.json')
   const global = join(agent, 'settings.json')
