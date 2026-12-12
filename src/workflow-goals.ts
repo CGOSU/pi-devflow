@@ -140,7 +140,9 @@ export function workflowGoalProgress(state: WorkflowState) {
     }
     const tasks = state.tasks.filter(task => task.goalId && ids.has(task.goalId) && task.status !== 'superseded')
     const completed = tasks.filter(task => task.status === 'completed').length
-    const status = !tasks.length ? 'inactive' : completed === tasks.length ? (tasks.every(task => hasCurrentWorkflowVerification(task.verification)) ? 'completed' : 'review-required') : tasks.some(task => task.status === 'blocked') ? 'blocked' : tasks.some(task => task.status === 'in_progress') ? 'in_progress' : 'pending'
+    const verified = tasks.every(task => !task.outcomeUnknown && !task.blockReason && hasCurrentWorkflowVerification(task.verification)
+      && task.verification?.every(check => typeof check !== 'string' && check.status === 'passed'))
+    const status = !tasks.length ? 'inactive' : completed === tasks.length ? (verified ? 'completed' : 'review-required') : tasks.some(task => task.status === 'blocked') ? 'blocked' : tasks.some(task => task.status === 'in_progress') ? 'in_progress' : 'pending'
     return { ...goal, completed, total: tasks.length, status }
   })
 }

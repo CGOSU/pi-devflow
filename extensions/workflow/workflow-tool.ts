@@ -11,12 +11,10 @@ import type { createWorkflowUserControl } from './workflow-user-control.ts'
 import type { createWorkflowStatusPollingGuard, createRepeatedRejectionGuard } from './workflow-status-polling.ts'
 import type { createWorkflowDelivery } from './workflow-delivery.ts'
 import { fingerprint } from '../diagnostics/handoff-tool-diagnostics.ts'
-import { renderWorkflowPauseResult } from './workflow-pause-renderer.ts'
-import { createWorkflowPauseView } from './workflow-pause-view.ts'
 import { renderWorkflowOperationFailure, renderWorkflowPresentation } from './workflow-result-renderer.ts'
 import { workflowPresentationFromDetails } from './workflow-presentation.ts'
 import { createWorkflowStatusView } from './workflow-status-view.ts'
-import { formatWorkflowStatusText } from './workflow-status-renderer.ts'
+import { renderWorkflowStatusResult } from './workflow-status-renderer.ts'
 
 export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRuntimeState, dependencies: {
   prepareLoadout: ToolDefinition['prepareLoadout']
@@ -61,21 +59,13 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
       }
 
       const details = result.details as import('../runtime-state.ts').WorkflowState | undefined
-      if (!details || !Array.isArray(details.tasks)) {
+      if (details?.status !== 'paused' || !Array.isArray(details.tasks)) {
         return new Text(contentText || '工作流已更新', 0, 0)
       }
       const statusView = createWorkflowStatusView(details, {
         workflowDispatchInFlight: false,
       })
-      if (details.status === 'paused') {
-        return renderWorkflowPauseResult(
-          createWorkflowPauseView(details),
-          expanded,
-          theme,
-          formatWorkflowStatusText(statusView),
-        )
-      }
-      return new Text(contentText || '工作流已更新', 0, 0)
+      return renderWorkflowStatusResult(statusView, expanded, theme)
     },
     executionMode: 'sequential',
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {

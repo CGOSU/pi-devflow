@@ -88,7 +88,7 @@ node scripts/handoff-report.js /path/to/project/.pi/logs/handoff.jsonl
 
 根终态 complete 不再 terminate 当前回合；中间任务、重规划和子流程交接仍维持原语义。运行时为本次根完成建立短生命周期交付收据，向模型提供全体已记录任务摘要、取舍、验证（含失败/未执行）及历史取消/未知副作用作为数据；报告阶段不重新调查、轮询或执行 Git。receipt 只绑定当前 session/workflow/plan/recovery/role/context 身份，不改历史或持久化 schema。
 
-正常 assistant stop 且有文本即视为已回复；若取消、错误、未输出正常回复或继续提议工具，运行时会阻断报告阶段工具、通过 SDK abort 结束回合，在 settled 时发送一次可见的完整确定性报告，triggerTurn=false。它不触发新的模型回合，不恢复/重试任务，不自动 commit/push；派发失败仅本地展示并明确未确认，不自动重发。真实用户输入、新回合和 session/实际 branch 切换清除旧收据，reload 不自动补发历史完成报告。
+正常 assistant stop 且有文本时，按原文核对每条未决事项与计时行。若有遗漏，settled 时只补发缺少的行。改写的行可能再次显示。若没有正常回复，settled 时改发完整摘要。报告阶段的工具提案仍被阻止。补发最多一次，使用 `triggerTurn=false`。它不触发新的模型回合，不恢复/重试任务，不自动 commit/push；派发失败仅本地展示并明确未确认，不自动重发。真实用户输入、新回合和 session/实际 branch 切换清除旧收据，reload 不自动补发历史完成报告。
 
 日志 `workflow.delivery.*` 区分 prepared、context_projected/context_preserved、assistant_delivered、tool_aborted、fallback_delivered/fallback_failed，只记元数据，不写报告正文。未记录的 Git 状态或验证不能被推断为成功，也不应为填写报告执行新 Git 检查。工作流默认统一收尾；初始归属基线、必要的局部差异/冲突检查及真实提交前刷新仍须保留。
 

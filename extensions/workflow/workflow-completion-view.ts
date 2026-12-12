@@ -6,6 +6,7 @@ import {
 } from '../../src/workflow.ts'
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
 import type { WorkflowState, WorkflowTask } from '../../src/workflow-types.ts'
+import { taskAttention, type Attention } from './workflow-attention.ts'
 
 export type CompletionDuration
   = | { kind: 'available', milliseconds: number }
@@ -24,6 +25,7 @@ export type WorkflowCompletionTaskView = {
   verificationFailures: string[]
   verificationPending: string[]
   verificationUnclassified: string[]
+  attention?: Attention[]
 }
 
 export type WorkflowTaskCompletionView = {
@@ -59,6 +61,7 @@ function completionTaskView(task: WorkflowTask): WorkflowCompletionTaskView {
     verificationFailures: (task.verification ?? []).filter(item => typeof item !== 'string' && item.status === 'failed').map(formatWorkflowVerification),
     verificationPending: (task.verification ?? []).filter(item => typeof item !== 'string' && item.status === 'not-run').map(formatWorkflowVerification),
     verificationUnclassified: (task.verification ?? []).filter(item => typeof item === 'string').map(formatWorkflowVerification),
+    attention: taskAttention(task),
   }
 }
 

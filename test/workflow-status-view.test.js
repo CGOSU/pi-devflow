@@ -455,6 +455,17 @@ test('最终报告使用本次明确验收任务而不从 currentTaskId 选择�
   assert.match(expanded, /总耗时：60 毫秒/)
 })
 
+test('工作流已结束但有未执行项时，状态摘要仍提示具体检查和原因', () => {
+  const state = createPlannedWorkflow()
+  state.status = 'completed'
+  state.tasks = [completedTask({ verification: [{ check: '真机验收', status: 'not-run', details: '需要设备' }] })]
+  const view = createWorkflowStatusView(state, idleRuntime)
+  const collapsed = renderWorkflowStatusResult(view, false, theme).render(100).join('\n')
+  assert.match(collapsed, /! 已完成.*1\/1/)
+  assert.match(collapsed, /未执行.*真机验收.*需要设备/)
+  assert.match(formatWorkflowStatusDetailsText(view), /未执行.*真机验收.*需要设备/)
+})
+
 test('缺失整体时间保留不可用原因且没有完成任务时不捏造任务摘要', () => {
   const state = createWorkflowState({
     summary: '保留历史边界',

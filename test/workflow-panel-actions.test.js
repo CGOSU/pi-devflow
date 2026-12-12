@@ -201,11 +201,17 @@ test('不受信任项目和忙碌 Agent 不会通过面板启动恢复', async (
   }
 })
 
-test('20 列短终端不溢出，底部返回与操作入口保持可见', async () => {
-  const state = fixture()
+async function inspectPanel(state, rows, inspect) {
   const { ctx } = context()
   ctx.ui.custom = async (factory) => {
-    const component = factory({ terminal: { rows: 12 }, requestRender() {} }, { fg: (_color, text) => text, bg: (_color, text) => text, bold: text => text }, {}, () => {})
+    const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: text => text, strikethrough: text => '~~' + text + '~~' }
+    inspect(factory({ terminal: { rows }, requestRender() {} }, theme, {}, () => {}))
+  }
+  await showWorkflowPanel(ctx, state)
+}
+
+test('20 列短终端不溢出，底部返回与操作入口保持可见', async () => {
+  await inspectPanel(fixture(), 12, (component) => {
     const lines = component.render(20)
     assert.ok(lines.length <= 12)
     assert.ok(lines.every(line => visibleWidth(line) <= 20))
@@ -213,9 +219,74 @@ test('20 列短终端不溢出，底部返回与操作入口保持可见', async
     assert.match(lines.join('\n'), /a操作/)
     component.handleInput('\r')
     assert.match(component.render(20).join('\n'), /Esc返回/)
-  }
-  await showWorkflowPanel(ctx, state)
+  })
 })
+
+test('已完成任务保留未通过和未执行提示，首屏先显示问题，已通过项仍划掉', async () => {
+  const state = fixture()
+  const task = state.workflowState.tasks[0]
+  Object.assign(task, {
+    status: 'completed',
+    verification: [{ check: '冒烟检查', status: 'failed', details: '页面空白' }, { check: '实机验收', status: 'not-run', details: '缺少设备' }],
+    acceptanceCriteria: ['很长的验收标准'.repeat(100)],
+  })
+  state.workflowState.tasks.push({ ...task, id: 'ok', task: '正常任务', verification: [{ check: '检查', status: 'passed', details: '通过' }] })
+  state.workflowState.status = 'completed'
+  await inspectPanel(state, 16, (component) => {
+    const list = component.render(80).join('\n')
+    assert.match(list, /!.*当前任务/)
+    assert.match(list, /冒烟检查/)
+    assert.doesNotMatch(list, /~~当前任务~~/)
+    assert.match(list, /✓.*~~正常任务~~/)
+    assert.match(component.render(42).join('\n'), /!.*当前任务/)
+    component.handleInput('\r')
+    const detail = component.render(80).join('\n')
+    assert.match(detail, /冒烟检查/)
+    assert.match(detail, /实机验收/)
+  })
+})
+
+test('暂停原因与长目标不会挤掉任务、禁用提示或详情滚动区', async () => {
+  const state = fixture()
+  state.workflowState.status = 'paused'
+  state.workflowState.pauseReason = 'task-blocked'
+  state.workflowState.plan.summary = '任务目标\n'.repeat(100)
+  Object.assign(state.workflowState.tasks[0], { status: 'blocked', blockReason: '等待凭据\n'.repeat(100) })
+  await inspectPanel(state, 13, (component) => {
+    const lines = component.render(52)
+    assert.match(lines.join('\n'), /请你处理.*等待凭据/)
+    assert.match(lines.join('\n'), /当前任务/)
+    assert.ok(lines.every(line => visibleWidth(line) <= 52))
+    component.handleInput('\r')
+    for (let i = 0; i < 100; i++) component.handleInput('\u001b[6~')
+    assert.match(component.render(52).join('\n'), /尚未记录实际验证/)
+    component.handleInput('a')
+    component.handleInput('\u001b[B')
+    component.handleInput('\r')
+    const actions = component.render(52).join('\n')
+    assert.match(actions, /当前会话继续/)
+    assert.match(actions, /存在阻塞任务/)
+  })
+})
+
+test('等待审阅时直接给出计划，结果未知时在详情保留完整原因和一次警示', async () => {
+  const state = fixture()
+  state.workflowState.status = 'paused'
+  state.workflowState.pauseReason = 'architecture-review'
+  await inspectPanel(state, 24, (component) => {
+    const review = component.render(80).join('\n')
+    assert.match(review, /请你审阅计划.*人体工程学检查/)
+    assert.equal(review.match(/人体工程学检查/g).length, 1)
+    state.workflowState.pauseReason = 'handoff-outcome-unknown'
+    Object.assign(state.workflowState.tasks[0], { status: 'blocked', blockReason: '远端未返回', outcomeUnknown: true })
+    assert.match(component.render(80).join('\n'), /请你核对.*远端未返回/)
+    component.handleInput('\r')
+    const detail = component.render(80).join('\n')
+    assert.equal(detail.match(/远端未返回/g).length, 1)
+    assert.match(detail, /结果未知.*禁止重放/)
+  })
+})
+
 test('打开的进度面板按最新持久状态刷新任务集合与状态', async () => {
   const state = {
     workflowState: createWorkflowState({
@@ -284,7 +355,7 @@ test('打开的进度面板按最新持久状态刷新任务集合与状态', as
   assert.match(before, /parent-task/)
   assert.doesNotMatch(before, /child-task/)
   assert.match(after, /child-task/)
-  assert.match(after, /✓ #parent-task[\s\S]*推进父层工作/)
+  assert.match(after, /! #parent-task[\s\S]*推进父层工作/)
   assert.match(after, /◐ #child-task.*动态新增的子工作流任务/)
   assert.match(after, /1\/3 已完成/)
   assert.match(after, /→ .*parent-next/)

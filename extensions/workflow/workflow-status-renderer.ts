@@ -1,6 +1,7 @@
 import { Text, type SelectItem } from '@earendil-works/pi-tui'
 import type { ReportTheme } from '../report-theme.ts'
-import { formatWorkflowPauseBlockLines, formatWorkflowPauseSummary } from './workflow-pause-renderer.ts'
+import { attentionLines } from './workflow-attention.ts'
+import { formatWorkflowPauseBlockLines, pauseActionLines, pauseSummaryLines } from './workflow-pause-renderer.ts'
 import type { WorkflowStatusActivity, WorkflowStatusView } from './workflow-status-view.ts'
 import { formatWorkflowDuration, formatWorkflowTimestamp } from './workflow-view-format.ts'
 import { classifyWorkflowRecoveryError } from '../../src/workflow-recovery-disposition.ts'
@@ -107,7 +108,9 @@ export function formatWorkflowStatusText(view: WorkflowStatusView) {
   if (view.taskPauseReason && view.pause.blockedTasks.length === 0) {
     lines.push(`暂停说明：${view.taskPauseReason}`)
   }
-  lines.push(...formatWorkflowPauseBlockLines(view.pause))
+  if (view.status === 'paused' && (!view.pause.blockedTasks.length || view.pause.reason.kind === 'session-handoff'))
+    lines.push(...pauseActionLines(view.pause))
+  lines.push(...formatWorkflowPauseBlockLines(view.pause), ...attentionLines(view.pause.attention ?? []))
   if (view.pendingRevision) {
     lines.push(`待处理 revision：${view.pendingRevision.revisionId}`)
     lines.push(`用户方向：${view.pendingRevision.direction}`)
@@ -128,11 +131,21 @@ export function formatWorkflowStatusDetailsText(view: WorkflowStatusView) {
 }
 
 /** Concise user-facing status; technical identities remain available in expanded details. */
-export function formatWorkflowStatusSummaryText(view: WorkflowStatusView) {
+export function formatWorkflowStatusSummaryText(view: WorkflowStatusView, theme?: ReportTheme) {
   if (view.kind !== 'workflow')
     return formatWorkflowStatusText(view)
+  const headline = `${workflowStatusActivityLabel(view.activity)} · 已完成 ${view.progress.completed}/${view.progress.total}`
+  if (view.activity === 'paused') {
+    return [
+      '工作流' + headline,
+      ...(view.recovery && view.recovery.code !== 'WORKFLOW_UNKNOWN_OUTCOME_CONFIRMATION_REQUIRED' ? [view.recovery.message] : []),
+      ...pauseSummaryLines(view.pause, theme),
+      ...(view.pendingRevision ? [`等待重规划：${view.pendingRevision.direction}`] : []),
+    ].join('\n')
+  }
   const lines = [
-    `${workflowStatusActivityLabel(view.activity)} · 已完成 ${view.progress.completed}/${view.progress.total}`,
+    headline,
+    ...(view.activity === 'completed' ? attentionLines(view.pause.attention ?? [], theme) : []),
     `目标：${view.planSummary}`,
     ...(view.recovery ? [`执行阻断：${view.recovery.message}`, `下一步：${view.recovery.nextAction}`] : []),
     ...(view.progressDiagnosis?.status === 'suspected-loop'
@@ -145,9 +158,6 @@ export function formatWorkflowStatusSummaryText(view: WorkflowStatusView) {
     const goal = view.goals?.find(goal => goal.id === currentTask?.goalId)
     if (goal)
       lines.push('当前目标归属：' + goal.summary)
-  }
-  if (view.activity === 'paused') {
-    lines.push(...formatWorkflowPauseSummary(view.pause).split('\n').slice(1))
   }
   if (view.pendingRevision)
     lines.push(`等待重规划：${view.pendingRevision.direction}`)
@@ -267,9 +277,12 @@ export function renderWorkflowStatusResult(view: WorkflowStatusView, expanded: b
       0,
     )
   }
-  const color = view.status === 'running' ? 'accent' : view.status === 'completed' ? 'success' : 'warning'
-  const icon = view.status === 'running' ? '⏳' : view.status === 'completed' ? '✓' : '⏸'
-  const [headline, ...summaryLines] = formatWorkflowStatusSummaryText(view).split('\n')
+  const [headline, ...summaryLines] = formatWorkflowStatusSummaryText(view, theme).split('\n')
+  if (view.status === 'paused')
+    return new Text([theme.fg('accent', theme.bold('⏸ ' + headline)), ...summaryLines].join('\n'), 0, 0)
+  const needsReview = view.status === 'completed' && view.pause.attention?.length
+  const color = view.status === 'running' ? 'accent' : view.status === 'completed' && !needsReview ? 'success' : 'warning'
+  const icon = view.status === 'running' ? '⏳' : needsReview ? '!' : view.status === 'completed' ? '✓' : '⏸'
   return new Text([
     theme.fg(color, theme.bold(`${icon} ${headline}`)),
     ...summaryLines.map(line => theme.fg('text', line)),

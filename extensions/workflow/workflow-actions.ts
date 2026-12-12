@@ -382,6 +382,14 @@ export function createWorkflowActions(
           ? createWorkflowCompletionView(next, completedTask)
           : undefined
         const activeNext = transition.state
+        if (activeNext.status === 'paused') {
+          commitLifecycleTransition(transition, ctx)
+          return {
+            content: [{ type: 'text', text: [deps.report.formatWorkflowPauseSummary(activeNext), formatWorkflowTaskCompletionText(taskCompletionView)].join('\n\n') }],
+            details: statusDetails(activeNext),
+            terminate: true,
+          }
+        }
         const completionReport = workflowCompletionView
           ? formatWorkflowCompletionText(workflowCompletionView)
           : formatWorkflowTaskCompletionText(taskCompletionView)
@@ -405,7 +413,10 @@ export function createWorkflowActions(
         const { workflow, identity } = requireExecutingTask('block', params, ctx)
         const transition = transitionWorkflowLifecycle(workflow, { type: 'task-blocked', identity, reason: params.reason, outcomeUnknown: params.outcomeUnknown }, Date.now())
         commitLifecycleTransition(transition, ctx)
-        return { content: [{ type: 'text', text: deps.report.formatWorkflowPauseSummary(transition.state) }], details: statusDetails(transition.state), terminate: true }
+        const text = transition.state.status === 'replanning'
+          ? `任务受阻，等待架构师重规划。\n${params.reason}`
+          : deps.report.formatWorkflowPauseSummary(transition.state)
+        return { content: [{ type: 'text', text }], details: statusDetails(transition.state), terminate: true }
       }
       case 'retry':
       case 'resume': {

@@ -74,9 +74,25 @@ test('默认工作流摘要有界，展开详情保留完整目标和逐项记�
   assert.ok(Array.from(lines[0]).length <= 80 + '工作流完成：'.length + 1)
   assert.ok(Array.from(lines[1]).length <= 160 + '结果： · 任务 2/2'.length + 1)
   assert.match(summary, /需注意：2项验证失败；2项验证未执行/)
+  assert.match(summary, /失败.*fixture check.*failure 1/)
+  assert.match(summary, /未执行.*fixture check.*skipped 2/)
+  assert.doesNotMatch(summary, /详见展开详情|pass 1/)
   const details = formatWorkflowCompletionText(view)
   assert.ok(details.includes(longGoal))
   assert.ok(details.includes(longResult))
+})
+
+test('a timed answer that leaves out warnings receives only the missing items once', async () => {
+  const f = fixture()
+  f.controller.prepare('complete')
+  const lines = formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)).split('\n')
+  f.emit('message_end', final(lines.filter(line => !line.includes('skipped 2')).join('\n')))
+  await f.emit('agent_settled')
+  await f.emit('agent_settled')
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0][0].content, /未执行.*fixture check.*skipped 2/)
+  assert.doesNotMatch(f.sent[0][0].content, /开始时间|总耗时|Result 2|failure 1|skipped 1/)
+  assert.deepEqual(f.sent[0][1], { triggerTurn: false })
 })
 
 test('context preserves all users/system and whole completing call group plus suffix', () => {

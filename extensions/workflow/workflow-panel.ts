@@ -2,11 +2,22 @@ import { DynamicBorder, type ExtensionCommandContext } from '@earendil-works/pi-
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
 import { Box, Key, matchesKey, SelectList, Text, truncateToWidth, type SelectItem } from '@earendil-works/pi-tui'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
+import { attentionColor, taskAttention } from './workflow-attention.ts'
+import { pauseActionLine } from './workflow-pause-renderer.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import { hasStoppedTerminalWorkflow } from './workflow-action-policy.ts'
 import { formatWorkflowStatusText, workflowStatusActivityLabel, workflowStatusTaskItems } from './workflow-status-renderer.ts'
 import { workflowPanelChoices, type WorkflowPanelRequest } from './workflow-panel-actions.ts'
 import { SESSION_HANDOFF_IMPORTED, SESSION_HANDOFF_REVIEW } from '../../src/session-handoff.ts'
+
+const taskMarkers = {
+  completed: ['✓', 'success'],
+  in_progress: ['◐', 'accent'],
+  pending: ['○', 'muted'],
+  superseded: ['↪', 'muted'],
+  blocked: ['!', 'error'],
+  attention: ['!', 'warning'],
+} as const
 
 export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: ExtensionRuntimeState): Promise<WorkflowPanelRequest | undefined> {
   let timer: ReturnType<typeof setInterval> | undefined
@@ -53,20 +64,22 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
         }
         const view = createCurrentWorkflowStatusView(state)
         const choices = workflowPanelChoices(state)
-        const compactList = listWidth < 40
+        // SelectList omits descriptions when its inner width is 40 columns or less.
+        const compactList = listWidth - 4 <= 40
         const showTaskIds = !compactList && view.kind === 'workflow' && Boolean(state.workflowState?.tasks.some(item => item.dependsOn.length > 0))
         const items: SelectItem[] = page === 'actions'
           ? choices.map(choice => ({ value: choice.value, label: (choice.disabledReason ? '不可用 · ' : '› ') + choice.label, description: choice.disabledReason ?? choice.description }))
           : view.kind === 'workflow'
             ? view.tasks.map((task, index) => {
-                const glyph = task.status === 'completed' ? '✓' : task.status === 'in_progress' ? '◐' : task.status === 'blocked' ? '!' : task.status === 'superseded' ? '↪' : '○'
-                const color = task.status === 'completed' ? 'success' : task.status === 'in_progress' ? 'accent' : task.status === 'blocked' ? 'error' : 'muted'
+                const raw = state.workflowState?.tasks[index]
+                const attention = task.status === 'completed' && raw && taskAttention(raw).length > 0
+                const [glyph, color] = taskMarkers[attention ? 'attention' : task.status]
                 const branch = index === view.tasks.length - 1 ? '└─' : '├─'
                 const label = theme.fg(color, compactList
-                  ? `${glyph} ${task.task}`
+                  ? `${glyph} ${task.task.replace(/\s+/gu, ' ')}`
                   : `${branch} ${glyph}${showTaskIds ? ` #${task.id}` : ''}`)
                 const activity = task.status === 'in_progress' ? ` (${workflowStatusActivityLabel(view.activity)})` : ''
-                const subject = task.status === 'completed'
+                const subject = task.status === 'completed' && !attention
                   ? (theme.strikethrough?.(theme.fg('muted', task.task)) ?? theme.fg('muted', task.task))
                   : theme.fg(color === 'muted' ? 'text' : color, task.task)
                 return { value: task.id, label, description: subject + theme.fg('muted', activity) }
@@ -126,7 +139,20 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
         const task = state.workflowState?.tasks.find(item => item.id === detailId)
         if (!task)
           return '当前没有任务详情。'
-        return ['任务 ID：' + task.id, '任务：' + task.task, '状态：' + ({ pending: '待处理', in_progress: '进行中', completed: '已完成', blocked: '已阻塞', superseded: '已替换' }[task.status]), '角色：' + task.role, '范围：' + task.files.join('、'), '验收标准：', ...task.acceptanceCriteria.map(item => '- ' + item), task.blockReason ? '阻塞原因：' + task.blockReason : '', task.outcomeUnknown ? '结果未知：先核对副作用，不可直接重试。' : '', task.completionSummary ? '完成结果：' + task.completionSummary : '', task.implementationRationale ? '实现原因：' + task.implementationRationale : '', '实际验证：', ...(task.verification?.length ? task.verification.map(formatWorkflowVerification) : ['尚未记录实际验证'])].filter(Boolean).join('\n')
+        return [
+          ...taskAttention(task).map(item => theme.fg(attentionColor(item), item.kind === 'blocked' ? '阻塞原因：' + task.blockReason : item.text)),
+          '任务 ID：' + task.id,
+          '任务：' + task.task,
+          '状态：' + ({ pending: '待处理', in_progress: '进行中', completed: '已完成', blocked: '已阻塞', superseded: '已替换' }[task.status]),
+          '角色：' + task.role,
+          '范围：' + task.files.join('、'),
+          '验收标准：',
+          ...task.acceptanceCriteria.map(item => '- ' + item),
+          task.completionSummary ? '完成结果：' + task.completionSummary : '',
+          task.implementationRationale ? '实现原因：' + task.implementationRationale : '',
+          '实际验证：',
+          ...(task.verification?.length ? task.verification.map(formatWorkflowVerification) : ['尚未记录实际验证']),
+        ].filter(Boolean).join('\n')
       }
       let pageSize = 8
       refresh()
@@ -162,52 +188,58 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
                   : `● 工作流 · ${workflowStatusActivityLabel(view.activity)}`))
             : theme.fg(view.kind === 'restore-error' ? 'error' : 'muted', theme.bold(view.kind === 'restore-error' ? '! 工作流恢复失败' : '○ 暂无活动工作流'))
           const headerContent: string[] = [headline]
+          let priority = ''
           if (view.kind === 'workflow') {
+            if (view.activity === 'paused' && (page === 'tasks' || page === 'actions'))
+              priority = theme.fg('warning', pauseActionLine(view.pause))
+            else if (page === 'tasks') {
+              const selected = state.workflowState?.tasks.find(task => task.id === selectedTaskId)
+              const issue = selected && taskAttention(selected)[0]
+              if (issue)
+                priority = theme.fg(attentionColor(issue), '! ' + issue.text)
+            }
             const segments = listWidth < 40 ? 4 : 8
             const filled = view.progress.total > 0 ? Math.round(view.progress.completed / view.progress.total * segments) : 0
             const progress = theme.fg('accent', '●'.repeat(filled)) + theme.fg('dim', '○'.repeat(segments - filled))
             headerContent.push(listWidth < 40
               ? `${progress}  ${view.progress.completed}/${view.progress.total}`
               : `${progress}  ${view.progress.completed}/${view.progress.total} 已完成`)
-            if (listWidth >= 40)
+            if (listWidth >= 40 && !(priority && view.pause.reason.kind === 'architecture-review'))
               headerContent.push(theme.fg('muted', `› ${view.planSummary}`))
-            if (view.activity === 'paused') {
-              const pauseSummary = view.pause.blockedTasks.length > 0
-                ? view.pause.blockedTasks.map(task => `${task.taskId}：${task.reason}`).join(' · ')
-                : view.pause.reason.text
-              headerContent.push(theme.fg('warning', `⏸ ${pauseSummary}`))
-            }
           }
           else if (view.kind === 'restore-error') {
             headerContent.push(theme.fg('muted', view.message))
           }
-          const header = new Text(headerContent.join('\n'), 0, 0).render(inner)
-          let body: string[]
+          // Keep space for a selectable row or scrollable detail even on short terminals.
+          const headerLimit = budget >= 4 ? budget - 2 : budget - 1
+          if (priority)
+            headerContent.splice(headerLimit > 1 ? 1 : 0, 0, priority)
+          const body = headerContent.slice(0, headerLimit).map(line => line.replace(/\s+/gu, ' '))
           if (page === 'detail' || page === 'technical') {
             const lines = new Text(page === 'detail' ? detailText() : formatWorkflowStatusText(view), 0, 0).render(inner)
-            pageSize = Math.max(1, budget - header.length - 1)
-            scroll = Math.max(0, Math.min(scroll, Math.max(0, lines.length - pageSize)))
-            body = [...header, theme.fg('accent', theme.bold(page === 'detail' ? '任务详情' : '技术详情 · 只读')), ...lines.slice(scroll, scroll + pageSize)]
+            if (body.length + 1 < budget)
+              body.push(theme.fg('accent', theme.bold(page === 'detail' ? '任务详情' : '技术详情 · 只读')))
+            pageSize = budget - body.length
+            scroll = Math.max(0, Math.min(scroll, lines.length - pageSize))
+            body.push(...lines.slice(scroll, scroll + pageSize))
           }
           else {
-            body = [...header]
-            if (page === 'actions' || listWidth >= 40) {
+            if (body.length + 2 < budget && (page === 'actions' || listWidth >= 40)) {
               body.push(theme.fg('accent', theme.bold(page === 'actions' ? '当前可用操作' : `任务 · ${view.kind === 'workflow' ? view.tasks.length : 0}`)))
             }
             capacity = Math.max(1, Math.min(8, budget - body.length))
             refresh()
             taskListTop = body.length + 1
-            const renderedList = list.render(inner)
+            const renderedList = list.render(inner).slice(0, budget - body.length)
             taskListHeight = renderedList.length
             body.push(...renderedList)
           }
-          if (notice)
-            body.push(theme.fg('warning', truncateToWidth(notice, inner)))
           const lines = [
-            ...body.slice(0, totalBudget),
-            theme.fg('dim', '─'.repeat(inner)),
+            ...body,
+            ...(notice ? [theme.fg('warning', notice.replace(/\s+/gu, ' '))] : []),
+            ...(!notice || totalBudget > 1 ? [theme.fg('dim', '─'.repeat(inner))] : []),
             ...footer.map(line => theme.fg('muted', line)),
-          ].map(line => truncateToWidth(line, inner))
+          ].map(line => truncateToWidth(line, inner, '…'))
           const panel = new Box(1, 0, line => theme.bg('toolPendingBg', line))
           panel.addChild(new Text(lines.join('\n'), 0, 0))
           const verticalBorder = theme.bg('toolPendingBg', theme.fg('borderAccent', '│'))

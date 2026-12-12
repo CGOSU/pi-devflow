@@ -147,6 +147,13 @@ test('目标分组按验收汇总展示，不把分组结束当作父目标成�
   assert.doesNotMatch(text, /等待子目标/)
   assert.match(formatWorkflowStatusText(view), /目标归属 JSON/)
   assert.equal(next.status, 'running')
+  for (const status of ['failed', 'not-run']) {
+    next.tasks[1].verification = [
+      { check: '单测', status: 'passed', details: '通过' },
+      { check: '联调', status, details: '需要核对' },
+    ]
+    assert.equal(workflowGoalProgress(next)[0].status, 'review-required')
+  }
   next.tasks[1].verification = []
   assert.equal(workflowGoalProgress(next)[0].status, 'review-required')
 })

@@ -96,6 +96,29 @@ for (const [fault, expected] of [['dispatching', 'failed'], ['send', 'unknown'],
   })
 }
 
+test('完成最后一个可执行任务后仍有阻塞，报告显示暂停和待处理原因', async () => {
+  const state = createWorkflowState({
+    sessionId: 'test-session',
+    summary: '联调',
+    tasks: [...plan('代码', 'code').tasks, ...plan('联调', 'verify').tasks],
+  })
+  Object.assign(state.tasks[1], { status: 'blocked', blockReason: '需要测试账号' })
+  const current = startWorkflowTask(state, 'code')
+  current.handoff.phase = 'queued'
+  const h = actionHarness(current)
+  const result = await h.actions.runTaskWorkflowAction({
+    action: 'complete',
+    ...workflowHandoffIdentity(current),
+    completionSummary: '代码完成',
+    implementationRationale: '实现接口',
+    verification: [{ check: '单测', status: 'passed', details: '通过' }],
+  }, undefined, h.ctx)
+  assert.equal(result.details.status, 'paused')
+  assert.doesNotMatch(result.content[0].text, /下一任务将自动开始/)
+  assert.equal(result.details.workflowPresentation.view.pause.blockedTasks[0].reason, '需要测试账号')
+  assert.equal(result.terminate, true)
+})
+
 test('审阅计划已提交后通知失败不撤销或误报提交', async () => {
   const h = actionHarness(undefined, { role: 'architect', config: async () => ({ workflowMode: 'on', roleModels: { 'developer-test': { provider: 'test', model: 'test', thinkingLevel: 'low' } } }) })
   h.ctx.ui.notify = () => {

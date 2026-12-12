@@ -107,6 +107,21 @@ test('historical structured checks retain their source but are not current verif
   assert.equal(restoreWorkflowVerification([historical]).ok, true)
   assert.equal(hasCurrentWorkflowVerification([historical]), false)
   assert.ok(formatWorkflowVerification(historical).includes('非当前验证'))
+  const state = complete(running(), [record('passed')])
+  state.tasks[0].verification = [historical]
+  assert.match(formatWorkflowCompletionSummaryText(createWorkflowCompletionView(state)), /仅有历史验证.*deliver/)
+  state.tasks[0].verification.push(record('passed'))
+  assert.doesNotMatch(formatWorkflowCompletionSummaryText(createWorkflowCompletionView(state)), /仅有历史验证/)
+})
+
+test('旧版完成展示仍逐条显示失败和未执行的检查', () => {
+  const state = complete(running(), [record('failed', '运行失败'), record('not-run', '未获授权')])
+  const view = createWorkflowCompletionView(state)
+  for (const task of view.tasks)
+    delete task.attention
+  const summary = formatWorkflowCompletionSummaryText(view)
+  assert.match(summary, /失败.*targeted command.*运行失败/)
+  assert.match(summary, /未执行.*targeted command.*未获授权/)
 })
 
 test('host rejects text verification and illegal or missing statuses rather than executing a legacy input', () => {

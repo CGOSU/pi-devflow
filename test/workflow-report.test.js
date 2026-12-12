@@ -249,7 +249,8 @@ test('暂停摘要精简已完成任务内容且保留全部真实阻塞原因�
   assert.match(pauseSummary, /工作流已暂停/)
   assert.equal((pauseSummary.match(/缺少产品决策/g) ?? []).length, 1)
   assert.match(pauseSummary, /未记录（历史状态未保存阻塞原因）/)
-  assert.equal((pauseSummary.match(/恢复建议：/g) ?? []).length, 2)
+  assert.doesNotMatch(pauseSummary, /task_workflow|重规划|恢复建议：/)
+  assert.match(pauseSummary.split('\n')[1], /请你处理.*缺少产品决策/)
   assert.match(pauseSummary, /\/devflow workflow retry blocked/)
   assert.match(pauseSummary, /\/devflow workflow retry legacy-blocked/)
   assert.doesNotMatch(pauseSummary, /已完成任务的长描述|重复展示时应隐藏的完整完成摘要/)
@@ -269,7 +270,7 @@ test('暂停摘要精简已完成任务内容且保留全部真实阻塞原因�
       ? { ...task, status: 'pending', blockReason: undefined }
       : task),
   }
-  assert.match(report.formatWorkflowPauseSummary(reviewState), /等待架构师审阅/)
+  assert.match(report.formatWorkflowPauseSummary(reviewState), /请你审阅.*报告格式测试/)
   assert.match(report.formatWorkflowPauseSummary(reviewState), /\/devflow workflow resume/)
 
   const fullStatus = report.formatWorkflowState(workflowState)
@@ -277,8 +278,31 @@ test('暂停摘要精简已完成任务内容且保留全部真实阻塞原因�
   assert.match(fullStatus, /重复展示时应隐藏的完整完成摘要/)
 })
 
+test('暂停首屏先给需要核对的动作，单列之前的验证缺口，不混入技术字段和已通过项', () => {
+  const state = createBlockedHistory()
+  state.tasks[0].verification = [
+    { check: '静态检查', status: 'failed', details: '类型不符' },
+    { check: '短信联调', status: 'not-run', details: '缺少测试账号' },
+    { check: '单测', status: 'passed', details: '通过' },
+  ]
+  state.tasks[1].outcomeUnknown = true
+  const report = createWorkflowReport({ workflowState: state }, { roleRuntime: {} })
+  const summary = report.formatWorkflowPauseSummary(state)
+  assert.match(summary.split('\n')[1], /请你核对/)
+  assert.match(summary, /禁止重放[\s\S]*--confirm-unknown-outcome/)
+  assert.match(summary, /失败.*静态检查.*类型不符/)
+  assert.match(summary, /未执行.*短信联调.*缺少测试账号/)
+  assert.doesNotMatch(summary, /单测|workflowId|task_workflow/)
+  const tool = createExtensionHarness().tools.find(tool => tool.name === 'task_workflow')
+  const theme = { bold: text => text, fg: (color, text) => `<${color}>${text}` }
+  const rendered = tool.renderResult({ content: [], details: state }, { expanded: false }, theme, {}).render(100).join('\n')
+  assert.match(rendered, /<warning>.*短信联调/)
+  assert.match(rendered, /<error>.*静态检查/)
+})
+
 test('暂停工具结果突出原因和恢复操作，完整技术状态仅在展开时显示', () => {
   const workflowState = createBlockedHistory()
+  workflowState.tasks[1].blockReason += '\n依据：长篇配置对比\n还需确认可用环境'
   const harness = createExtensionHarness()
   const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
   const result = {
@@ -294,6 +318,8 @@ test('暂停工具结果突出原因和恢复操作，完整技术状态仅在�
   assert.match(compact, /工作流已暂停/)
   assert.doesNotMatch(compact, /✓ 工作流/)
   assert.match(compact, /缺少产品决策/)
+  assert.match(compact, /还需确认可用环境/)
+  assert.doesNotMatch(compact, /长篇配置对比/)
   assert.match(compact, /\/devflow workflow retry blocked/)
   assert.doesNotMatch(compact, /workflowId：/)
 
@@ -305,6 +331,37 @@ test('暂停工具结果突出原因和恢复操作，完整技术状态仅在�
   ).render(80).join('\n')
   assert.match(expanded, /workflowId：/)
   assert.match(expanded, /recoveryGeneration：/)
+  assert.match(expanded, /长篇配置对比/)
+  assert.equal(expanded.match(/缺少产品决策/g)?.length, 1)
+})
+
+test('交接期间优先核对导入和冻结状态，保留原阻塞原因且不提示重试', () => {
+  const state = createBlockedHistory()
+  const report = createWorkflowReport({ workflowState: state }, { roleRuntime: {} })
+  for (const pauseReason of ['session-transfer-pending', 'session-handoff-imported']) {
+    state.pauseReason = pauseReason
+    const summary = report.formatWorkflowPauseSummary(state)
+    assert.match(summary.split('\n')[1], pauseReason === 'session-transfer-pending' ? /旧队列已冻结/ : /确认导入/)
+    if (pauseReason === 'session-handoff-imported')
+      assert.match(summary, /\/devflow workflow fresh/)
+    for (const text of [summary, report.formatWorkflowState(state)]) {
+      assert.match(text, /缺少产品决策/)
+      assert.doesNotMatch(text, /workflow retry/)
+    }
+  }
+})
+
+test('回看旧版暂停结果时从随附快照补出未执行项，不改写旧记录', () => {
+  const state = blockWorkflowTask(createActiveWorkflow(), { taskId: 'blocked', reason: '待授权' }, 140)
+  state.tasks[0].verification = [{ check: '手机验收', status: 'not-run', details: '无测试设备' }]
+  const view = createWorkflowStatusView(state, { workflowDispatchInFlight: false })
+  delete view.pause.attention
+  const details = attachWorkflowPresentation(state, { kind: 'workflow-status', view })
+  const harness = createExtensionHarness()
+  const tool = harness.tools.find(tool => tool.name === 'task_workflow')
+  const compact = tool.renderResult({ content: [], details }, { expanded: false }, harness.context.ui.theme, {}).render(100).join('\n')
+  assert.match(compact, /未执行.*手机验收.*无测试设备/)
+  assert.equal(view.pause.attention, undefined)
 })
 
 test('工作流状态工具结果使用结构化状态视图且展开后保留完整身份与任务历史', () => {
