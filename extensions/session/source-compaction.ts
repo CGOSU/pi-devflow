@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { RuntimeStateView } from '../runtime-state.ts'
-import { completedWorkflowOmissions } from '../role/role-context-completed.ts'
+import { completedWorkflowBoundary } from '../role/role-context-completed.ts'
 import { groupToolMessages, type ContextMessage, isRecord } from '../role/role-context-protocol.ts'
 import { splitNativeReadOutput } from '../../src/native-read-output.ts'
 import { compactSearch } from './compaction-search.ts'
@@ -171,11 +171,11 @@ function reduceOversizedHistory(event: SessionBeforeCompactEvent, ctx: Extension
     if (!leaf || event.branchEntries.at(-1)?.id !== leaf)
       return
     const messages = ctx.sessionManager.buildSessionProjection().messages.filter(message => message.role !== 'system')
-    const omitted = completedWorkflowOmissions(state, messages, ctx)
-    if (!omitted)
+    const boundary = completedWorkflowBoundary(state, messages, ctx)
+    if (!boundary)
       return
-    const messagesToSummarize = completedHistory(preparation.messagesToSummarize, omitted)
-    const turnPrefixMessages = completedHistory(preparation.turnPrefixMessages, omitted)
+    const messagesToSummarize = completedHistory(preparation.messagesToSummarize, boundary.omitted)
+    const turnPrefixMessages = completedHistory(preparation.turnPrefixMessages, boundary.omitted)
     Object.assign(preparation, { messagesToSummarize, turnPrefixMessages })
   }
   catch {

@@ -346,7 +346,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
   const statusPollingGuard = createWorkflowStatusPollingGuard(pi, runtimeState)
   const rejectionGuard = createRepeatedRejectionGuard(pi, runtimeState, ctx => userControl.suspend(ctx, 'repeated-guard-rejection'))
-  const workflowDelivery = createWorkflowDelivery(pi, runtimeState)
+  const workflowDelivery = createWorkflowDelivery(pi, runtimeState, roleContextView.isCompletedView)
   pi.on('context_with_system', codexEffortBaseline.observeProjected)
   pi.on('before_provider_request', codexEffortBaseline.beforeProviderRequest)
   const diagnostics = createHandoffDiagnostics(pi, runtimeState)

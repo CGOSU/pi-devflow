@@ -200,6 +200,7 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
     await emitExtensionEvent(harness, 'agent_end')
     await emitExtensionEvent(harness, 'agent_settled', { aborted: false })
     const task2Handoff = harness.sentMessages.at(-1).message
+    pushTranscript({ role: 'system', content: '', sections: { pi_init_runtime: 'Running second task' }, timestamp: 8 })
     transcript.push({ role: 'custom', ...task2Handoff, timestamp: 8 })
     await emitExtensionEvent(harness, 'agent_start')
     await emitExtensionEvent(harness, 'message_start', { message: { role: 'custom', ...task2Handoff } })
@@ -247,6 +248,56 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
     const inTaskDelta = webSocketDelta(model, task2Turn1Body, task2Reply1, task2Turn2Body)
     assert.equal(inTaskDelta.matched, true, `expected isolated in-task thinking switch WS continuation, got ${inTaskDelta.reason}`)
     assert.deepEqual(inTaskDelta.delta.at(-1), { type: 'configuration_update', reasoning: { effort: 'high' } })
+
+    // The report and follow-up share the completed view through the last receipt.
+    // The report-only directive and each request's runtime delta stay outside it.
+    const completeId = 'call_c2|fc_c2'
+    const completion = {
+      ...task2Reply1,
+      providerThinkingLevel: 'high',
+      content: [{ type: 'toolCall', id: completeId, name: 'task_workflow', arguments: { action: 'complete' } }],
+      timestamp: 11,
+    }
+    pushTranscript(completion)
+    await emitExtensionEvent(harness, 'message_end', { message: completion })
+    const complete2 = await workflowTool.execute(completeId, {
+      ...task2Handoff.details,
+      action: 'complete',
+      completionSummary: 'Caller updated',
+      implementationRationale: 'Use the new interface',
+      verification: [{ check: 'unit', status: 'passed', details: 'passed' }],
+    }, undefined, undefined, harness.context)
+    const snapshot = branch.findLast(entry => entry.customType === 'pi-init-workflow')
+    assert.equal(snapshot.data.status, 'completed')
+    snapshot.id = 'completed-workflow'
+    pushTranscript({ role: 'toolResult', toolCallId: completeId, toolName: 'task_workflow', content: complete2.content, details: complete2.details, isError: false, timestamp: 12 })
+    const reportContext = await runner.emitContext(transcript)
+    assert.equal(reportContext.at(-1).customType, 'pi-init-workflow-delivery-basis')
+    assert.equal(reportContext.at(-2).role, 'system')
+    assert.match(reportContext.at(-2).sections.pi_init_runtime, /无活动工作流/)
+    const reportBody = await runner.emitBeforeProviderRequest(buildCodexBody(model, reportContext, 'high'))
+    const answer = {
+      ...completion,
+      stopReason: 'stop',
+      content: [{ type: 'text', text: 'Both tasks completed', textSignature: JSON.stringify({ v: 1, id: 'msg_report', phase: 'final_answer' }) }],
+      timestamp: 13,
+    }
+    pushTranscript(answer)
+    await emitExtensionEvent(harness, 'message_end', { message: answer })
+    await emitExtensionEvent(harness, 'agent_settled', { aborted: false })
+    await emitExtensionEvent(harness, 'input', { source: 'interactive', text: 'What changed?' })
+    await emitExtensionEvent(harness, 'before_agent_start')
+    await emitExtensionEvent(harness, 'agent_start')
+    pushTranscript({ role: 'system', content: '', sections: { pi_init_runtime: 'Current run' }, timestamp: 14 })
+    pushTranscript({ role: 'user', content: 'What changed?', timestamp: 15 })
+    const followContext = await runner.emitContext(transcript)
+    const followBody = await runner.emitBeforeProviderRequest(buildCodexBody(model, followContext, 'high'))
+    const end = reportBody.input.findIndex(item => item.type === 'function_call_output' && item.call_id === 'call_c2')
+    assert.ok(end > 0)
+    assert.equal(followBody.reasoning.effort, reportBody.reasoning.effort)
+    assert.deepEqual(followBody.input.slice(0, end + 1), reportBody.input.slice(0, end + 1))
+    assert.ok(followBody.input.some(item => item.type === 'function_call_output' && item.call_id === 'call_c1'))
+    assert.doesNotMatch(JSON.stringify(followBody.input), /Report-only phase/)
 
     await emitExtensionEvent(harness, 'session_shutdown')
   })
