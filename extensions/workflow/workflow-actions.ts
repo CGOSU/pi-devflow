@@ -29,6 +29,7 @@ import {
 import type { RoleRuntime } from '../role/role-runtime.ts'
 import type { RuntimeStateAccess } from '../runtime-state.ts'
 import { taskMemoryText } from './task-memory-runtime.ts'
+import { collectChangeEvidence } from './workflow-change-evidence.ts'
 import { nextWorkflowAction, prepareWorkflowContinuation } from './workflow-action-policy.ts'
 import {
   formatWorkflowCompletionText,
@@ -41,6 +42,7 @@ import {
 import { attachWorkflowPresentation } from './workflow-presentation.ts'
 import { createWorkflowRecoveryActions } from './workflow-recovery-actions.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
+import { formatWorkflowStatusText } from './workflow-status-renderer.ts'
 import { workflowStatusToolSummary } from './workflow-status-tool-text.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { outgoingTransfer } from '../session/session-handoff-runtime.ts'
@@ -63,10 +65,10 @@ export function createWorkflowActions(
     return new Error('当前没有活动工作流')
   }
 
-  function statusDetails(details: object, workflowState = state.workflowState) {
-    return attachWorkflowPresentation({ ...details, workflowNextStep: nextWorkflowAction({ ...state, workflowState }) }, {
+  function statusDetails(details: object, view = createCurrentWorkflowStatusView(state)) {
+    return attachWorkflowPresentation({ ...details, workflowNextStep: nextWorkflowAction(state) }, {
       kind: 'workflow-status',
-      view: createCurrentWorkflowStatusView(state, workflowState),
+      view,
     })
   }
 
@@ -303,16 +305,15 @@ export function createWorkflowActions(
           : ''
         const memory = deps.taskMemory?.read(ctx, params.evidenceIds)
         const full = params.detail === 'full'
-        const memoryText = memory && (full || params.evidenceIds?.length) ? taskMemoryText(memory) : ''
-        const statusText = full ? deps.report.formatWorkflowState() : workflowStatusToolSummary(state, memory)
+        const memoryText = memory && (full || params.evidenceIds?.length) ? taskMemoryText(memory, !full) : ''
+        const view = createCurrentWorkflowStatusView(state)
+        const statusText = full ? formatWorkflowStatusText(view) : workflowStatusToolSummary(state, memory, view)
         return {
           content: [{ type: 'text', text: `${statusText}${restoreDiagnostic}${memoryText ? '\n\n' + memoryText : ''}` }],
           details: {
             ...(state.workflowRestoreError
               ? { ...state.workflowState, error: state.workflowRestoreError, recovery: recoveryActions.status() }
-              : state.workflowState
-                ? statusDetails(state.workflowState)
-                : statusDetails({})),
+              : statusDetails(state.workflowState ?? {}, view)),
             ...(memory ? { taskMemory: memory } : {}),
           },
         }
@@ -364,12 +365,16 @@ export function createWorkflowActions(
       }
       case 'complete': {
         const { workflow, identity, task } = requireExecutingTask('complete', params, ctx)
-        const verificationEvidenceIds = params.evidenceIds === undefined ? undefined : deps.taskMemory?.verificationSources(ctx, params.evidenceIds)
-        if (params.evidenceIds !== undefined && !verificationEvidenceIds)
+        const declared = params.receipts?.length
+          ? [...new Set([...(params.evidenceIds ?? []), ...params.receipts.map(item => item.evidenceId)])]
+          : params.evidenceIds
+        const verificationEvidenceIds = declared === undefined ? undefined : deps.taskMemory?.verificationSources(ctx, declared, params.resolutions?.map(item => item.evidenceId))
+        if (declared !== undefined && !verificationEvidenceIds)
           throw Object.assign(new Error('验证来源运行时不可用'), { code: 'TASK_MEMORY_UNAVAILABLE' })
         const transition = transitionWorkflowLifecycle(workflow, {
           type: 'task-completed',
           verificationEvidenceIds,
+          delivery: { ...collectChangeEvidence(ctx, identity), receipts: params.receipts, followUps: params.followUps, resolutions: params.resolutions },
           identity,
           completionSummary: params.completionSummary,
           implementationRationale: params.implementationRationale,

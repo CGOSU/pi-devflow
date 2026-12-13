@@ -1,4 +1,5 @@
 import type { WorkflowExecutor } from './role-types.ts'
+import type { WorkflowDeliveryRecord } from './workflow-delivery-record.ts'
 import type { WORKFLOW_VERIFICATION_STATUSES } from './workflow-protocol.ts'
 export type WorkflowGoal = { id: string, parentId: string, summary: string, constraints: string[], createdAt: number }
 export type { WorkflowExecutor } from './role-types.ts'
@@ -47,6 +48,7 @@ export type WorkflowTask = {
   implementationRationale?: string
   verification?: WorkflowVerificationRecord[]
   verificationEvidenceIds?: string[]
+  delivery?: WorkflowDeliveryRecord
   blockReason?: string
   outcomeUnknown?: boolean
   delegation?: WorkflowTaskDelegation

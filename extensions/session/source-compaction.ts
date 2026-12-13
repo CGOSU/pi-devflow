@@ -2,6 +2,7 @@ import { realpathSync, statSync } from 'node:fs'
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { RuntimeStateView } from '../runtime-state.ts'
 import { completedWorkflowBoundary } from '../role/role-context-completed.ts'
+import { historyBudget } from '../role/role-context-history.ts'
 import { groupToolMessages, type ContextMessage, isRecord } from '../role/role-context-protocol.ts'
 import { splitNativeReadOutput } from '../../src/native-read-output.ts'
 import { compactSearch } from './compaction-search.ts'
@@ -86,7 +87,7 @@ function project(messages: ContextMessage[], ids: Map<ContextMessage, string>) {
   let changed = false
   for (const group of groups) {
     const owner = messages[group.indices[0]]
-    if (group.failed || owner.role !== 'assistant' || owner.stopReason !== 'toolUse' || !ids.has(owner))
+    if (group.failed || group.uncertain || owner.role !== 'assistant' || owner.stopReason !== 'toolUse' || !ids.has(owner))
       continue
     for (const index of group.indices.slice(1)) {
       const result = messages[index]
@@ -161,10 +162,8 @@ function completedHistory(messages: ContextMessage[], omitted: Set<ContextMessag
 // Pi may compact from the previous response's usage before the next context hook.
 function reduceOversizedHistory(event: SessionBeforeCompactEvent, ctx: ExtensionContext, state: RuntimeStateView) {
   const { preparation } = event
-  const window = ctx.model?.contextWindow
   if (state.workflowState?.status !== 'completed' || (event.reason !== 'threshold' && event.reason !== 'overflow')
-    || event.customInstructions || event.signal?.aborted || ctx.model?.api === 'pi-virtual'
-    || !window || !Number.isFinite(window) || window <= 0 || !Number.isFinite(preparation?.tokensBefore) || preparation.tokensBefore <= window)
+    || event.customInstructions || event.signal?.aborted || !historyBudget(ctx.model, { tokensBefore: preparation?.tokensBefore })?.overBudget)
     return
   try {
     const leaf = ctx.sessionManager.getLeafId()

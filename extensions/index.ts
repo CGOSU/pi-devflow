@@ -127,6 +127,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   let workflowStore: WorkflowStore
   const workflowMessages = createWorkflowMessages(runtimeState, {
     pi,
+    dependencyEvidenceIds: (ctx, taskId) => sessionHandoff.dependencyEvidenceIds(ctx, taskId),
     setInternalContinuationPending: (value) => {
       runtimeState.internalContinuationPending = value
     },
@@ -334,7 +335,8 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     userControl,
     observeStatusPolling: (id, ctx, request) => statusPollingGuard.observe(id, ctx, request),
     observeRejection: (event, ctx) => rejectionGuard.observe(event, ctx),
-    prepareDelivery: id => workflowDelivery.prepare(id),
+    prepareDelivery: (id, finalTaskId) => workflowDelivery.prepare(id, finalTaskId),
+    isReportDisplayed: id => workflowDelivery.isReportDisplayed(id),
   })
 
   registerRoleTool(pi, runtimeState, {

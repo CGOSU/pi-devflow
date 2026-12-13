@@ -4,6 +4,7 @@ import { TASK_MEMORY_MESSAGE } from '../../src/task-memory-protocol.ts'
 import { validateWorkflowHandoffIdentity } from '../../src/workflow.ts'
 import { restoreSystemMessagePositions } from './context-system-messages.ts'
 import { boundContextWindow, contextByteBudget } from './role-context-budget.ts'
+import { historyBudget } from './role-context-history.ts'
 import { isWaitingWorkflowBoundary } from './role-context-waiting.ts'
 import { ROLE_RECOVERY_MESSAGE_TYPE } from './role-recovery.ts'
 import { createRoleRecoveryHistory } from './role-recovery-history.ts'
@@ -58,7 +59,14 @@ export function createRoleContextPipeline(
     const diagnostic = messages.find(message => message.role === 'custom' && message.customType === ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE)
     const code = diagnostic?.role === 'custom' ? (diagnostic.details as { code?: string } | undefined)?.code : undefined
     try {
-      state.traceHandoff?.(ctx, 'context.projected', { mode: state.workflowState?.status ?? 'recovery', reasonCode: code, ...budget })
+      state.traceHandoff?.(ctx, 'context.projected', {
+        mode: workflow?.status ?? 'recovery',
+        reasonCode: code,
+        ...budget,
+        // Estimate the verified history for diagnostics only. Follow-ups still
+        // belong to the SDK, including recent turns outside the workflow.
+        ...(workflow?.status === 'completed' ? historyBudget(ctx.model, { messages: projected }) : undefined),
+      })
     }
     catch {
       // Optional diagnostics must not replace the actual request projection with historical context.

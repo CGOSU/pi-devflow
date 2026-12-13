@@ -5,7 +5,7 @@ import { isArchitectReadOnlyTool } from '../../src/tool-classification.ts'
 import { WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import { hydrateWorkflowState } from '../../src/workflow.ts'
 import type { RuntimeStateView, WorkflowActionIdentity, WorkflowHandoffIdentity } from '../runtime-state.ts'
-import { toolResultFailed } from '../workflow/task-memory-runtime.ts'
+import { toolResultFacts } from '../../src/tool-result.ts'
 import { ARCHITECT_CODEMODE } from './architect-permissions.ts'
 import { type ContextGroup, type ContextMessage, groupToolMessages, identityMatches, isManagedHandoffMessage, isRecord, verifyPersistedWorkflowSnapshot } from './role-context-protocol.ts'
 
@@ -15,15 +15,8 @@ type Result = Extract<ContextMessage, { role: 'toolResult' }>
 type RecordedResults = Map<string, { index: number, result: Result }>
 
 function succeeded(result: Result) {
-  const { details, nestedCalls } = result
-  if (result.isError !== false || toolResultFailed(result))
-    return false
-  if (nestedCalls !== undefined && (nestedCalls.complete !== true || !nestedCalls.calls.every(call => call.status === 'ok')))
-    return false
-  if (!isRecord(details))
-    return true
-  return details.outcomeUnknown !== true && (details.calls === undefined
-    || (Array.isArray(details.calls) && details.calls.every(call => isRecord(call) && call.status === 'ok' && call.outcomeUnknown !== true)))
+  const facts = toolResultFacts(result)
+  return facts.confirmed && facts.complete
 }
 
 // A complete call writes the workflow snapshot before Pi appends the tool result.

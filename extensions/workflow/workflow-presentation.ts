@@ -1,5 +1,6 @@
 import { isObject as isRecord } from '../../src/value-guards.ts'
 import { hydrateWorkflowState } from '../../src/workflow-hydration.ts'
+import { normalizeDeliveryRecord } from '../../src/workflow-delivery-record.ts'
 import { priorTaskAttention } from './workflow-attention.ts'
 import type { WorkflowCompletionView, WorkflowTaskCompletionView } from './workflow-completion-view.ts'
 import type { WorkflowStatusView } from './workflow-status-view.ts'
@@ -38,7 +39,22 @@ function isOptionalString(value: unknown) {
 
 function isOptionalAttention(value: unknown) {
   return value === undefined || (Array.isArray(value) && value.every(item =>
-    isRecord(item) && typeof item.kind === 'string' && typeof item.text === 'string'))
+    isRecord(item) && typeof item.kind === 'string' && typeof item.text === 'string' && isOptionalString(item.id)))
+}
+
+function isOptionalLines(value: unknown) {
+  return value === undefined || (Array.isArray(value) && value.every(line => typeof line === 'string'))
+}
+
+function isOptionalDelivery(value: unknown) {
+  if (value === undefined)
+    return true
+  try {
+    return !!normalizeDeliveryRecord(value)
+  }
+  catch {
+    return false
+  }
 }
 
 function isOptionalIdentifier(value: unknown) {
@@ -67,6 +83,8 @@ function isCompletionTaskView(value: unknown): value is NonNullable<WorkflowComp
     && isOptionalString(value.completionSummary)
     && isOptionalString(value.implementationRationale)
     && isOptionalAttention(value.attention)
+    && isOptionalLines(value.resolved)
+    && isOptionalDelivery(value.delivery)
     && Array.isArray(value.verificationFailures)
     && value.verificationFailures.every(failure => typeof failure === 'string')
 }
@@ -117,6 +135,8 @@ function isWorkflowStatusView(value: unknown): value is WorkflowStatusView {
       && (elapsed.kind === 'unavailable'
         || (elapsed.kind === 'available' && typeof elapsed.milliseconds === 'number' && Number.isFinite(elapsed.milliseconds)))
       && Array.isArray(value.tasks)
+      && value.tasks.every(item => isRecord(item) && isOptionalDelivery(item.delivery)
+        && isOptionalLines(item.dependencyDetails) && isOptionalLines(item.resolved) && isOptionalAttention(item.attention))
       && isRecord(value.pause)
       && isOptionalAttention(value.pause.attention)
       && isOptionalString(value.pause.planSummary)
@@ -133,6 +153,7 @@ function isWorkflowTaskCompletionView(value: unknown): value is WorkflowTaskComp
 function isWorkflowCompletionView(value: unknown): value is WorkflowCompletionView {
   return isRecord(value)
     && value.kind === 'workflow-completion'
+    && isOptionalIdentifier(value.reportId)
     && typeof value.summary === 'string'
     && isRecord(value.progress)
     && typeof value.progress.completed === 'number'

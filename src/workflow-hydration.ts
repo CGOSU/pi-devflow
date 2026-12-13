@@ -1,4 +1,6 @@
+import { assessWorkflowTasks } from './workflow-assessment.ts'
 import { textOf } from './error-utils.ts'
+import { normalizeDeliveryRecord } from './workflow-delivery-record.ts'
 import { restoreWorkflowVerification } from './workflow-verification.ts'
 
 function unwrapSavedVerification(value: unknown) {
@@ -198,6 +200,8 @@ function normalizeHydratedTask(
   const implementationRationale = task.implementationRationale === undefined
     ? undefined
     : requireText(task.implementationRationale, `已保存的工作流任务 ${task.id ?? index + 1} 的 implementationRationale`)
+  if (task.delivery !== undefined && status !== 'completed')
+    throw new Error('只有已完成任务可携带交付记录')
   const blockReason = task.blockReason === undefined
     ? undefined
     : requireText(task.blockReason, `已保存的工作流任务 ${task.id ?? index + 1} 的 blockReason`)
@@ -225,6 +229,7 @@ function normalizeHydratedTask(
     ...(completedAt !== undefined ? { completedAt } : {}),
     ...(completionSummary !== undefined ? { completionSummary } : {}),
     ...(implementationRationale !== undefined ? { implementationRationale } : {}),
+    ...(task.delivery !== undefined ? { delivery: normalizeDeliveryRecord(task.delivery) } : {}),
     ...(blockReason !== undefined ? { blockReason } : {}),
     ...(supersededAt !== undefined ? { supersededAt } : {}),
     ...(task.supersededBy !== undefined
@@ -267,6 +272,8 @@ function hydrateWorkflowStateValue(state: WorkflowStateRecord): HydratedWorkflow
     taskIds.add(task.id)
   }
   assertAcyclic(tasks)
+  if (tasks.some(task => task.delivery?.resolutions))
+    assessWorkflowTasks(tasks)
 
   const revisions = state.revisions === undefined
     ? []

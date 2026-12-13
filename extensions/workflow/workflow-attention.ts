@@ -1,9 +1,11 @@
+import { assessWorkflowTasks, recordedIssues, type DeliveryIssue } from '../../src/workflow-assessment.ts'
 import type { WorkflowTask } from '../../src/workflow-types.ts'
 import type { ReportTheme } from '../report-theme.ts'
 import type { WorkflowCompletionTaskView } from './workflow-completion-view.ts'
 
 export type Attention = {
-  kind: 'failed' | 'pending' | 'unknown' | 'missing' | 'historical' | 'blocked' | 'imported'
+  kind: DeliveryIssue['kind']
+  id?: string
   text: string
 }
 
@@ -12,38 +14,30 @@ export function brief(text: string, limit = 72) {
   return characters.length > limit ? characters.slice(0, limit).join('') + '…' : characters.join('')
 }
 
-export function taskAttention(task: Pick<WorkflowTask, 'outcomeUnknown' | 'blockReason' | 'task' | 'verification' | 'status'>): Attention[] {
-  const items: Attention[] = []
-  if (task.outcomeUnknown)
-    items.push({ kind: 'unknown', text: `[结果未知] ${brief(task.task)}，请核对副作用，禁止重放` })
-  if (task.blockReason)
-    items.push({ kind: 'blocked', text: '[阻塞] ' + brief(task.blockReason) })
-  if (task.status !== 'completed')
-    return items
-  if (!task.verification?.length)
-    items.push({ kind: 'missing', text: '[未记录验证] ' + brief(task.task) })
-  else if (task.verification.every(check => typeof check !== 'string' && check.sourceSessionId && check.status === 'passed'))
-    items.push({ kind: 'imported', text: '[仅有历史验证] ' + brief(task.task) + '，当前会话未验证' })
-  for (const check of task.verification ?? []) {
-    if (typeof check === 'string') {
-      items.push({ kind: 'historical', text: '[历史未判定] ' + brief(check) })
-      continue
+export function formatIssue(issue: DeliveryIssue): Attention {
+  const { kind } = issue
+  switch (kind) {
+    case 'failed':
+    case 'pending': {
+      const { check, id } = issue
+      const label = (check.sourceSessionId ? '历史' : '') + (kind === 'failed' ? '失败' : '未执行')
+      return { kind, id, text: `[${label}] ${brief(check.check)} · ${brief(check.details, 40)}` }
     }
-    if (check.status === 'passed')
-      continue
-    const failed = check.status === 'failed'
-    const label = (check.sourceSessionId ? '历史' : '') + (failed ? '失败' : '未执行')
-    items.push({ kind: failed ? 'failed' : 'pending', text: `[${label}] ${brief(check.check)} · ${brief(check.details, 40)}` })
+    case 'follow-up': return { kind, id: issue.id, text: '[待处理] ' + issue.text }
+    case 'historical': return { kind, text: '[历史未判定] ' + brief(issue.text) }
+    case 'unknown': return { kind, text: `[结果未知] ${brief(issue.text)}，请核对副作用，禁止重放` }
+    case 'blocked': return { kind, text: '[阻塞] ' + brief(issue.text) }
+    case 'missing': return { kind, text: '[未记录验证] ' + brief(issue.text) }
+    case 'imported': return { kind, text: '[仅有历史验证] ' + brief(issue.text) + '，当前会话未验证' }
   }
-  return items
 }
 
 // Older tool results already grouped the records by status. Do not infer status from their wording.
 export function completionAttention(task: WorkflowCompletionTaskView): Attention[] {
-  if (task.attention?.length)
+  if (task.attention !== undefined)
     return task.attention
   return [
-    ...taskAttention({ ...task, verification: undefined }).filter(item => item.kind !== 'missing' || !task.verification.length),
+    ...recordedIssues({ ...task, verification: undefined }).map(formatIssue).filter(item => item.kind !== 'missing' || !task.verification.length),
     ...task.verificationFailures.map(text => ({ kind: 'failed' as const, text })),
     ...task.verificationPending.map(text => ({ kind: 'pending' as const, text })),
     ...task.verificationUnclassified.map(text => ({ kind: 'historical' as const, text })),
@@ -54,11 +48,15 @@ export function numberedAttention(items: Attention[], index: number) {
   return items.map(item => ({ ...item, text: `任务 ${index + 1} · ${item.text.replace(/\s+/gu, ' ').trim()}` }))
 }
 
-export function priorTaskAttention(tasks: WorkflowTask[], includeBlocked: boolean) {
+export function priorTaskAttention(tasks: WorkflowTask[], includeBlocked: boolean, assessments = assessWorkflowTasks(tasks)) {
   return tasks.flatMap((task, index) =>
     task.status === 'completed' || task.status === 'superseded' || (includeBlocked && task.status === 'blocked')
-      ? numberedAttention(taskAttention(task), index)
+      ? numberedAttention(assessments[task.id].issues.map(formatIssue), index)
       : [])
+}
+
+export function issueReference(item: Attention) {
+  return item.id ? item.text + ' · issueId=' + item.id : item.text
 }
 
 export function attentionColor(item: Attention) {
@@ -67,4 +65,20 @@ export function attentionColor(item: Attention) {
 
 export function attentionLines(items: Attention[], theme?: ReportTheme) {
   return items.map(item => theme ? theme.fg(attentionColor(item), item.text) : item.text)
+}
+
+export function attentionHeading(items: Attention[]) {
+  const count = (kind: Attention['kind']) => items.filter(item => item.kind === kind).length
+  const counts = [
+    ['项待处理', count('follow-up')],
+    ['项验证失败', count('failed')],
+    ['项验证未执行', count('pending')],
+    ['项历史验证未判定', count('historical')],
+    ['项任务仅有历史验证', count('imported')],
+    ['项任务未记录验证', count('missing')],
+    ['项阻塞记录待核对', count('blocked')],
+    ['项任务结果未知，禁止重放', count('unknown')],
+  ] as const
+  const warnings = counts.filter(([, count]) => count > 0).map(([label, count]) => `${count}${label}`)
+  return `需注意：${warnings.join('；')}`
 }

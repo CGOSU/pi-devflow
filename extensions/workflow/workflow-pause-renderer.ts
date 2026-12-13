@@ -69,7 +69,7 @@ export function pauseActionLines(view: WorkflowPauseView, theme?: ReportTheme) {
       const [question, ...context] = blockAction(task).split('\n')
       add(question, 'warning', true)
       for (const line of context) {
-        if (!theme || !line.startsWith('依据：'))
+        if (!line.trimStart().startsWith('依据：'))
           add(line, 'text')
       }
       for (const step of task.recoverySteps) {

@@ -2,6 +2,7 @@ import { StringEnum } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import { ROLE_ID_PATTERN } from '../../src/roles.ts'
 import { TASK_MEMORY_LIMITS } from '../../src/task-memory-protocol.ts'
+import { DELIVERY_LIMITS } from '../../src/workflow-delivery-record.ts'
 import { WORKFLOW_RECOMMENDED_TASKS, WORKFLOW_VERIFICATION_STATUSES } from '../../src/workflow-protocol.ts'
 
 const workflowTaskRoleSchema = Type.String({
@@ -27,7 +28,7 @@ const workflowTaskSchema = Type.Object({
 export const taskWorkflowParameters = Type.Object({
   action: StringEnum(['plan', 'status', 'checkpoint', 'complete', 'block', 'replan', 'resume', 'retry', 'cancel', 'cancel-all', 'request-replan', 'request-goal'] as const, { description: '扁平任务工作流动作；不提供正式取证、契约澄清或嵌套执行协议' }),
   orchestration: Type.Optional(StringEnum(['required'] as const, { description: '仅plan：需要持久检查点、恢复或职责调度时设为required，使auto下的一至两项计划也进入工作流；省略沿用原数量策略，off仍拒绝规划，不授予恢复或执行权限' })),
-  detail: Type.Optional(StringEnum(['summary', 'full'] as const, { description: 'status默认summary返回当前进度、阻塞与下一步；full按需查看完整规划、任务历史、身份和任务记忆' })),
+  detail: Type.Optional(StringEnum(['summary', 'full'] as const, { description: 'status默认summary返回当前进度、遗留分类计数、阻塞与下一步；full按需查看完整规划、任务历史、身份和任务记忆' })),
   checkpoint: Type.Optional(Type.Object({
     step: Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.stepLength }),
     accomplished: Type.Array(Type.Object({ summary: Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.textLength }), evidenceIds: Type.Array(Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.evidenceIdLength }), { minItems: 1, maxItems: TASK_MEMORY_LIMITS.evidencePerAccomplishment, description: '本任务真实工具结果的来源ID；缺少已知有效ID时按需一次status(detail=full)，取任务记忆observations[].id并核对outcome，不用toolCallId、messageEntryId或外部观测归档ID替代；已有可核验来源可复用' }) }), { maxItems: TASK_MEMORY_LIMITS.accomplishments, description: '每项成果至少引用一个真实来源；没有成果条目时可传[]，不为凑来源执行额外工具' }),
@@ -53,8 +54,18 @@ export const taskWorkflowParameters = Type.Object({
   attemptId: Type.Optional(Type.String()),
   handoffId: Type.Optional(Type.String()),
   confirmUnknownOutcome: Type.Optional(Type.Boolean({ description: '模型布尔值不构成未知结果重放授权，必须由用户命令或面板确认' })),
-  completionSummary: Type.Optional(Type.String()),
-  implementationRationale: Type.Optional(Type.String()),
+  completionSummary: Type.Optional(Type.String({ description: 'complete 记录实际交付、关键位置和行为变化，包含不能从编辑记录恢复的结果' })),
+  implementationRationale: Type.Optional(Type.String({ description: '关键决定、原因和适用条件' })),
+  receipts: Type.Optional(Type.Array(Type.Object({
+    summary: Type.String({ minLength: 1, maxLength: DELIVERY_LIMITS.text }),
+    evidenceId: Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.evidenceIdLength }),
+  }, { additionalProperties: false }), { maxItems: DELIVERY_LIMITS.receipts, description: 'complete 可选，关键回执写脱敏单行摘要及本任务成功来源 observations[].id。与 evidenceIds 合计最多 8 个不同来源。仅选允许后续直接依赖查原文的来源，不贴日志、密钥或签名链接。' })),
+  followUps: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: DELIVERY_LIMITS.text }), { maxItems: DELIVERY_LIMITS.followUps, description: 'complete 时仍需处理或用户确认的非验证事项，每项一行。失败及未执行检查写 verification，未满足当前必要验收时用 block。' })),
+  resolutions: Type.Optional(Type.Array(Type.Object({
+    issueId: Type.String({ minLength: 1, maxLength: DELIVERY_LIMITS.text }),
+    verificationIndex: Type.Integer({ minimum: 1 }),
+    evidenceId: Type.String({ minLength: 1, maxLength: TASK_MEMORY_LIMITS.evidenceIdLength }),
+  }, { additionalProperties: false }), { maxItems: DELIVERY_LIMITS.resolutions, description: 'complete 时仅关闭确已解决的直接依赖事项。照抄派单中的 issueId，指向本次 verification 的通过项序号（从 1 开始）及 evidenceIds 或 receipts 中已声明的当前执行尝试成功来源。明确写出核对结果，不以同名或历史记录代替。' })),
   verification: Type.Optional(Type.Array(Type.Object({
     check: Type.String({ minLength: 1, description: '可识别的实际检查项或完整验证命令' }),
     status: StringEnum(WORKFLOW_VERIFICATION_STATUSES),

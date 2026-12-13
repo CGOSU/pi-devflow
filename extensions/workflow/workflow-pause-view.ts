@@ -1,3 +1,4 @@
+import { assessWorkflowTasks } from '../../src/workflow-assessment.ts'
 import { workflowProgress } from '../../src/workflow.ts'
 import type { WorkflowState } from '../runtime-state.ts'
 import { displayTaskPauseReason, workflowPauseReasonLabel } from './workflow-pause-labels.ts'
@@ -72,7 +73,7 @@ function recoveryStepsForTask(task: WorkflowState['tasks'][number]): WorkflowPau
       ]
 }
 
-export function createWorkflowPauseView(state: WorkflowState): WorkflowPauseView {
+export function createWorkflowPauseView(state: WorkflowState, assessments = assessWorkflowTasks(state.tasks)): WorkflowPauseView {
   const blockedTasks = state.tasks
     .filter(task => task.status === 'blocked')
     .map(task => ({
@@ -96,7 +97,7 @@ export function createWorkflowPauseView(state: WorkflowState): WorkflowPauseView
   const progress = workflowProgress(state)
   return {
     ...(reason.kind === 'architecture-review' ? { planSummary: state.plan.summary } : {}),
-    attention: priorTaskAttention(state.tasks, reason.kind === 'session-handoff'),
+    attention: priorTaskAttention(state.tasks, reason.kind === 'session-handoff', assessments),
     progress: {
       completed: progress.completed,
       total: progress.total,

@@ -25,10 +25,11 @@ import { cloneState } from '../../src/workflow.ts'
 import type { WorkflowState } from '../../src/workflow-types.ts'
 import { hydrateWorkflowState } from '../../src/workflow-hydration.ts'
 import { buildSessionHandoff, sessionHandoffPreview, handoffBoundary, handoffHash, handoffEnvelope, resolveHandoffSnapshot, sessionHandoffSeed, importedWorkflow, workflowContentHash, SESSION_HANDOFF_ENTRY, SESSION_HANDOFF_ACTIVATE, SESSION_HANDOFF_REVIEW, SESSION_HANDOFF_PENDING, SESSION_HANDOFF_IMPORTED, type SessionHandoffPacket, type SessionHandoffSnapshot } from '../../src/session-handoff.ts'
-import { firstPolicyMatch, isWorkflowUnfinished, type ExtensionRuntimeState } from '../runtime-state.ts'
+import { firstPolicyMatch, isExecutionBlockedState, isWorkflowUnfinished, type ExtensionRuntimeState } from '../runtime-state.ts'
 import { isRecord } from '../role/role-context-protocol.ts'
-import { bounded, readTaskSourceObservation, contentText } from '../workflow/task-memory-runtime.ts'
+import { bounded, isSuccessfulTaskSource, contentText } from '../workflow/task-memory-runtime.ts'
 import { parseTaskMemoryIdentity } from '../../src/task-memory.ts'
+import { TASK_MEMORY_LIMITS } from '../../src/task-memory-protocol.ts'
 import type { TaskEvidence } from '../workflow/task-memory-runtime.ts'
 import { showCapacityHandoffHint } from '../role/role-context-capacity.ts'
 import { getSessionEntries } from './session-entries.ts'
@@ -655,15 +656,44 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
     }
     ctx.ui.notify(restored.taskPauseReason, 'info')
   }
-  function readEvidence(ctx: ExtensionContext, id: string, dependencies: string[]): TaskEvidence | undefined {
-    const record = incomingTransfer(ctx)
+  function incomingEvidence(ctx: ExtensionContext, dependencies: string[]) {
     const workflow = state.workflowState
-    if (!record || !workflow || record.workflowId !== workflow.workflowId)
+    if (!workflow || !dependencies.length || !ctx.isProjectTrusted() || workflow.sessionId !== ctx.sessionManager.getSessionId())
       return
+    const record = incomingTransfer(ctx)
+    if (!record || record.workflowId !== workflow.workflowId)
+      return
+    const { packet } = sourceManager(record, ctx, readArchiveCached)
+    const sources = packet.sources.filter(source => dependencies.includes(source.taskId)
+      && workflow.tasks.some(task => task.id === source.taskId && task.status === 'completed'))
+    return { record, workflow, sources }
+  }
+  function dependencyEvidenceIds(ctx: ExtensionContext, taskId: string): string[] {
     try {
-      const { packet } = sourceManager(record, ctx, readArchiveCached)
-      const source = packet.sources.find(source => dependencies.includes(source.taskId) && source.evidenceIds.includes(id)
-        && workflow.tasks.some(task => task.id === source.taskId && task.status === 'completed'))
+      const workflow = state.workflowState
+      const current = workflow?.tasks.find(task => task.id === workflow.currentTaskId)
+      if (isExecutionBlockedState(state) || workflow?.status !== 'running' || current?.status !== 'in_progress'
+        || current.outcomeUnknown || current.role !== state.activeRole?.role || !current.dependsOn.includes(taskId))
+        return []
+      // Only advertise declared pointers. The actual read still checks the original branch and receipt.
+      const source = incomingEvidence(ctx, [taskId])?.sources[0]
+      if (!source?.sourceFile || !source.sourceSessionId)
+        return []
+      return [...new Set(source.evidenceIds)]
+        .filter(id => id.length > 0 && id.length <= TASK_MEMORY_LIMITS.evidenceIdLength && !/[\s/\\]/u.test(id))
+        .slice(0, TASK_MEMORY_LIMITS.evidencePerRequest)
+    }
+    catch {
+      return []
+    }
+  }
+  function readEvidence(ctx: ExtensionContext, id: string, dependencies: string[]): TaskEvidence | undefined {
+    try {
+      const incoming = incomingEvidence(ctx, dependencies)
+      if (!incoming)
+        return
+      const { record, workflow, sources } = incoming
+      const source = sources.find(source => source.evidenceIds.includes(id))
       if (!source?.sourceFile)
         return
       const archive = readArchiveCached(source.sourceFile, record.projectRoot, source.sourceSessionId)
@@ -681,9 +711,8 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
       if (identity.workflowId !== record.workflowId || identity.sessionId !== source.sourceSessionId
         || identity.taskId !== source.taskId || identity.planVersion > workflow.planVersion)
         return
-      const observation = readTaskSourceObservation(branch, id, identity)
       const entry = manager.getEntry(id)
-      if (observation?.outcome !== 'tool-ok' || entry?.type !== 'message' || entry.message.role !== 'toolResult')
+      if (!isSuccessfulTaskSource(branch, id, identity) || entry?.type !== 'message' || entry.message.role !== 'toolResult')
         return
       const text = contentText(entry.message.content)
       // Same head-and-tail bound as current-session evidence: failures are usually at the end.
@@ -693,5 +722,5 @@ export function createSessionHandoff(pi: ExtensionAPI, state: ExtensionRuntimeSt
       return
     }
   }
-  return { beforeDispatch, fresh, readEvidence, generalHandoff }
+  return { beforeDispatch, fresh, dependencyEvidenceIds, readEvidence, generalHandoff }
 }

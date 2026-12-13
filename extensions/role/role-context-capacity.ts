@@ -1,14 +1,14 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
+import { physicalContextWindow } from './role-context-history.ts'
 
 type CapacityModel = { provider: string, id: string, api?: string, contextWindow?: number }
-const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 
 type CapacityUsage = ReturnType<ExtensionContext['getContextUsage']>
 
 // Use the same host observation as the footer; never tokenize serialized messages.
 export function evaluateContextCapacity(usage: CapacityUsage, model: CapacityModel | undefined) {
-  const window = model?.api !== 'pi-virtual' && positive(model?.contextWindow) ? model.contextWindow : null
+  const window = physicalContextWindow(model)
   const reportedPercent = usage?.percent
   const percent = window !== null && usage?.contextWindow === window
     && typeof reportedPercent === 'number' && Number.isFinite(reportedPercent) && reportedPercent >= 0

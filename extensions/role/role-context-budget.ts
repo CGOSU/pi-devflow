@@ -46,7 +46,7 @@ export function boundContextWindow(messages: Message[], budgetBytes: number | nu
   for (const unit of anchors.values()) pinned.add(unit)
   for (const unit of units) {
     const summarized = unit.calls.length > 0 && unit.calls.every(call => summarizedToolCallIds.has(call.id))
-    if ((unit.failed && !summarized) || unit.indices.includes(messages.length - 1))
+    if (unit.uncertain || (unit.failed && !summarized) || unit.indices.includes(messages.length - 1))
       pinned.add(unit)
   }
   const archiveLimit = Math.max(1_600, Math.min(12_000, Math.floor(budgetBytes / 3)))

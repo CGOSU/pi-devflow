@@ -2,11 +2,12 @@ import { DynamicBorder, type ExtensionCommandContext } from '@earendil-works/pi-
 import { formatWorkflowVerification } from '../../src/workflow-verification.ts'
 import { Box, Key, matchesKey, SelectList, Text, truncateToWidth, type SelectItem } from '@earendil-works/pi-tui'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
-import { attentionColor, taskAttention } from './workflow-attention.ts'
+import { attentionColor } from './workflow-attention.ts'
+import { deliveryDetails } from './workflow-task-record.ts'
 import { pauseActionLine } from './workflow-pause-renderer.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import { hasStoppedTerminalWorkflow } from './workflow-action-policy.ts'
-import { formatWorkflowStatusText, workflowStatusActivityLabel, workflowStatusTaskItems } from './workflow-status-renderer.ts'
+import { formatWorkflowStatusText, workflowStatusActivityLabel } from './workflow-status-renderer.ts'
 import { workflowPanelChoices, type WorkflowPanelRequest } from './workflow-panel-actions.ts'
 import { SESSION_HANDOFF_IMPORTED, SESSION_HANDOFF_REVIEW } from '../../src/session-handoff.ts'
 
@@ -71,8 +72,7 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
           ? choices.map(choice => ({ value: choice.value, label: (choice.disabledReason ? '不可用 · ' : '› ') + choice.label, description: choice.disabledReason ?? choice.description }))
           : view.kind === 'workflow'
             ? view.tasks.map((task, index) => {
-                const raw = state.workflowState?.tasks[index]
-                const attention = task.status === 'completed' && raw && taskAttention(raw).length > 0
+                const attention = task.status === 'completed' && task.attention?.length
                 const [glyph, color] = taskMarkers[attention ? 'attention' : task.status]
                 const branch = index === view.tasks.length - 1 ? '└─' : '├─'
                 const label = theme.fg(color, compactList
@@ -84,7 +84,7 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
                   : theme.fg(color === 'muted' ? 'text' : color, task.task)
                 return { value: task.id, label, description: subject + theme.fg('muted', activity) }
               })
-            : workflowStatusTaskItems(view)
+            : [{ value: 'close', label: view.kind === 'restore-error' ? '工作流恢复失败' : '当前没有活动工作流', description: formatWorkflowStatusText(view) }]
         if (!items.length)
           items.push({ value: 'none', label: '○', description: '当前没有可执行操作' })
         const key = JSON.stringify([page === 'actions', capacity, items])
@@ -135,12 +135,14 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
         }
         return view
       }
-      const detailText = () => {
+      const detailText = (view: ReturnType<typeof refresh>) => {
+        const assessment = view.kind === 'workflow' ? view.tasks.find(item => item.id === detailId) : undefined
         const task = state.workflowState?.tasks.find(item => item.id === detailId)
         if (!task)
           return '当前没有任务详情。'
         return [
-          ...taskAttention(task).map(item => theme.fg(attentionColor(item), item.kind === 'blocked' ? '阻塞原因：' + task.blockReason : item.text)),
+          ...(assessment?.attention ?? []).map(item => theme.fg(attentionColor(item), item.kind === 'blocked' ? '阻塞原因：' + task.blockReason : item.text)),
+          ...assessment?.resolved ?? [],
           '任务 ID：' + task.id,
           '任务：' + task.task,
           '状态：' + ({ pending: '待处理', in_progress: '进行中', completed: '已完成', blocked: '已阻塞', superseded: '已替换' }[task.status]),
@@ -150,6 +152,7 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
           ...task.acceptanceCriteria.map(item => '- ' + item),
           task.completionSummary ? '完成结果：' + task.completionSummary : '',
           task.implementationRationale ? '实现原因：' + task.implementationRationale : '',
+          ...deliveryDetails(task.delivery),
           '实际验证：',
           ...(task.verification?.length ? task.verification.map(formatWorkflowVerification) : ['尚未记录实际验证']),
         ].filter(Boolean).join('\n')
@@ -193,8 +196,7 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
             if (view.activity === 'paused' && (page === 'tasks' || page === 'actions'))
               priority = theme.fg('warning', pauseActionLine(view.pause))
             else if (page === 'tasks') {
-              const selected = state.workflowState?.tasks.find(task => task.id === selectedTaskId)
-              const issue = selected && taskAttention(selected)[0]
+              const issue = view.tasks.find(task => task.id === selectedTaskId)?.attention?.[0]
               if (issue)
                 priority = theme.fg(attentionColor(issue), '! ' + issue.text)
             }
@@ -216,7 +218,7 @@ export async function showWorkflowPanel(ctx: ExtensionCommandContext, state: Ext
             headerContent.splice(headerLimit > 1 ? 1 : 0, 0, priority)
           const body = headerContent.slice(0, headerLimit).map(line => line.replace(/\s+/gu, ' '))
           if (page === 'detail' || page === 'technical') {
-            const lines = new Text(page === 'detail' ? detailText() : formatWorkflowStatusText(view), 0, 0).render(inner)
+            const lines = new Text(page === 'detail' ? detailText(view) : formatWorkflowStatusText(view), 0, 0).render(inner)
             if (body.length + 1 < budget)
               body.push(theme.fg('accent', theme.bold(page === 'detail' ? '任务详情' : '技术详情 · 只读')))
             pageSize = budget - body.length

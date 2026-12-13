@@ -1,6 +1,8 @@
 import { workflowHandoffMessageOnBranch } from './workflow-session-adapter.ts'
-import { WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
-import { isRecord, recordOrEmpty } from '../../src/value-guards.ts'
+import { WORKFLOW_REPLAN_MESSAGE_TYPE, WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
+import { nestedToolSettlement } from '../session/general-tool-settlement.ts'
+import { isRecord } from '../../src/value-guards.ts'
+import { toolResultFacts } from '../../src/tool-result.ts'
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
@@ -26,23 +28,10 @@ export function bounded(text: string, maximum: number) {
 export function contentText(content: unknown) {
   return Array.isArray(content) ? content.filter(item => item && typeof item === 'object' && item.type === 'text' && typeof item.text === 'string').map(item => item.text).join('\n') : ''
 }
-function failedReceipt(value: unknown) {
-  if (!isRecord(value))
-    return false
-  return value.status === 'error' || value.status === 'unfinished' || value.isError === true || value.ok === false
-    || ['exitCode', 'exit_code'].some(key => typeof value[key] === 'number' && value[key] !== 0)
-}
-/** The one failure rule for observation outcome, checkpoint progress and verification sources. */
-export function toolResultFailed(message: { isError?: unknown, details?: unknown, nestedCalls?: unknown }) {
-  const details = recordOrEmpty(message.details)
-  const nestedCalls = message.nestedCalls
-  const calls = [...(isRecord(nestedCalls) && Array.isArray(nestedCalls.calls) ? nestedCalls.calls : []), ...(Array.isArray(details.calls) ? details.calls : [])]
-  return message.isError === true || failedReceipt(details) || calls.some(failedReceipt)
-}
 function excludedProgressSources(branch: Entry[]) {
   const excluded = new Set<string>()
   for (const entry of branch) {
-    if (entry.type === 'message' && entry.message.role === 'toolResult' && toolResultFailed(entry.message))
+    if (entry.type === 'message' && entry.message.role === 'toolResult' && toolResultFacts(entry.message).failed)
       excluded.add(entry.id)
   }
   return excluded
@@ -215,12 +204,12 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
         if (
           sourceTaskId === undefined
           && dependency
-          && sourceObservation(branch, id, { ...current, taskId: dependency.id }, true)
+          && isSuccessfulTaskSource(branch, id, { ...current, taskId: dependency.id }, 'dependency')
         ) {
           sourceTaskId = dependency.id
         }
         if (sourceTaskId === undefined) {
-          const historical = historicalEvidence?.(ctx, id, task?.dependsOn ?? [])
+          const historical = dependency ? undefined : historicalEvidence?.(ctx, id, task?.dependsOn ?? [])
           if (historical)
             return historical
           return taskMemoryError('TASK_MEMORY_SOURCE_MISSING', '只能读取当前任务或已完成直接依赖声明的真实验证来源；旧结果不构成当前执行授权')
@@ -371,18 +360,22 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
         suspend(ctx, code)
     }
   })
-  function verificationSources(ctx: ExtensionContext, ids: string[]) {
+  function verificationSources(ctx: ExtensionContext, ids: string[], currentAttemptIds: readonly string[] = []) {
     const resolved = identity(ctx)
     if (!resolved.ok)
       return taskMemoryError(resolved.code, resolved.message)
     const current = resolved.value
     if (!current || !Array.isArray(ids) || ids.length < 1 || ids.length > TASK_MEMORY_LIMITS.evidencePerRequest || ids.some(id => typeof id !== 'string' || !id.trim()))
       return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', '验证来源须为1至8个真实工具结果ID')
+    if (currentAttemptIds.some(id => !ids.includes(id)))
+      return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', '补验来源必须包含在本任务声明的验证来源中')
     const branch = ctx.sessionManager.getBranch()
     for (const id of ids) {
-      const source = sourceObservation(branch, id, current)
-      if (!source || source.outcome !== 'tool-ok')
-        return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', '验证来源不存在、不属于当前任务或工具报告失败；不能将其记录为本任务成功验证')
+      const scope = currentAttemptIds.includes(id) ? 'attempt' : 'task'
+      if (!isSuccessfulTaskSource(branch, id, current, scope))
+        return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', scope === 'attempt'
+          ? '补验必须引用当前尝试中可核验的成功工具结果'
+          : '验证来源不存在、不属于当前任务或工具报告失败；不能将其记录为本任务成功验证')
     }
     return [...new Set(ids)]
   }
@@ -428,10 +421,12 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
   return { read, checkpoint, verificationSources, suspend }
 }
 export type TaskMemoryRuntime = ReturnType<typeof createTaskMemoryRuntime>
-export function taskMemoryText(view: TaskMemoryView) {
+export function taskMemoryText(view: TaskMemoryView, evidenceOnly = false) {
   if (view.status === 'unavailable')
     return '[任务记忆不可用] ' + view.reason + '；不能据此重跑副作用或声称成果已保存。'
-  if (!view.memory || (!view.memory.observations.length && !view.memory.checkpoint))
+  if (evidenceOnly && view.evidence?.length)
+    return '[历史工具结果，仅供核对，不代表当前验证或执行授权]\n' + JSON.stringify({ evidence: view.evidence })
+  if (!view.memory || (!view.memory.observations.length && !view.memory.checkpoint && !view.evidence?.length))
     return ''
   const memory = view.memory
   return '[任务工作记忆；历史观察不是当前执行授权]\n' + JSON.stringify({ revision: memory.revision, progressRevision: memory.progressRevision, taskId: memory.identity.taskId, checkpoint: memory.checkpoint, observations: memory.observations, omittedObservations: memory.omittedObservations, applicability: view.applicability, evidence: view.evidence }) + '\n来源ID取observations[].id（工具结果的session entry ID），不使用toolCallId或messageEntryId；已有可核验来源可复用。原结果可用 task_workflow(status, evidenceIds=[来源ID]) 定向读取，不必重跑。需要保留阶段进展时按需checkpoint，提交expectedMemoryRevision=' + memory.revision + '，不是complete、block或交接的新增前置条件；工具成功不等于测试或需求验收。matches-checkpoint-files仅表示声明文件与登记时一致，不证明完整依赖或测试当时版本。'
@@ -442,6 +437,8 @@ type BranchSourceIndex = {
   indexById: Map<string, number>
   ownerByCallId: Map<string, { ownerIndex: number, call: { type: 'toolCall', id: string, name: string, arguments: unknown } }>
   anchorAtOrBefore: Int32Array
+  duplicateEntries: Set<string>
+  invalidPairs: Set<string>
 }
 const branchSourceIndexCache = new WeakMap<Entry[], BranchSourceIndex>()
 
@@ -453,29 +450,50 @@ function getBranchSourceIndex(branch: Entry[]): BranchSourceIndex {
   const indexById = new Map<string, number>()
   const ownerByCallId = new Map<string, { ownerIndex: number, call: { type: 'toolCall', id: string, name: string, arguments: unknown } }>()
   const anchorAtOrBefore = new Int32Array(branch.length)
+  const duplicateEntries = new Set<string>()
+  const invalidPairs = new Set<string>()
+  const results = new Set<string>()
   let latestAnchor = -1
+  let latestHandoff = -1
   for (let i = 0; i < branch.length; i++) {
     const entry = branch[i]
-    if (entry.id !== undefined && !indexById.has(entry.id))
-      indexById.set(entry.id, i)
+    if (entry.id !== undefined) {
+      if (indexById.has(entry.id))
+        duplicateEntries.add(entry.id)
+      else
+        indexById.set(entry.id, i)
+    }
     anchorAtOrBefore[i] = latestAnchor
-    if (entry.type === 'custom_message' && entry.customType === WORKFLOW_TASK_MESSAGE_TYPE) {
-      latestAnchor = i
+    if (entry.type === 'custom_message') {
+      if (entry.customType === WORKFLOW_TASK_MESSAGE_TYPE)
+        latestAnchor = i
+      if (entry.customType === WORKFLOW_TASK_MESSAGE_TYPE || entry.customType === WORKFLOW_REPLAN_MESSAGE_TYPE)
+        latestHandoff = i
+    }
+    else if (entry.type === 'message' && entry.message.role === 'toolResult') {
+      const id = entry.message.toolCallId
+      const owner = ownerByCallId.get(id)
+      if (!owner || owner.ownerIndex < latestHandoff || results.has(id))
+        invalidPairs.add(id)
+      results.add(id)
     }
     else if (entry.type === 'message' && entry.message.role === 'assistant' && Array.isArray(entry.message.content)) {
       for (const part of entry.message.content) {
         if (part && part.type === 'toolCall' && typeof part.id === 'string') {
+          if (ownerByCallId.has(part.id) || latestHandoff !== latestAnchor)
+            invalidPairs.add(part.id)
           ownerByCallId.set(part.id, { ownerIndex: i, call: part as { type: 'toolCall', id: string, name: string, arguments: unknown } })
         }
       }
     }
   }
-  const index: BranchSourceIndex = { length: branch.length, lastEntry, indexById, ownerByCallId, anchorAtOrBefore }
+  const index: BranchSourceIndex = { length: branch.length, lastEntry, indexById, ownerByCallId, anchorAtOrBefore, duplicateEntries, invalidPairs }
   branchSourceIndexCache.set(branch, index)
   return index
 }
 
-export function readTaskSourceObservation(branch: Entry[], id: string, current: WorkflowHandoffIdentity, dependency = false): TaskObservation | undefined {
+type SourceScope = 'task' | 'dependency' | 'attempt'
+export function readTaskSourceObservation(branch: Entry[], id: string, current: WorkflowHandoffIdentity, scope: SourceScope = 'task'): TaskObservation | undefined {
   const indexed = getBranchSourceIndex(branch)
   let resultIndex = indexed.indexById.get(id) ?? -1
   if (resultIndex < 0 || branch[resultIndex]?.id !== id)
@@ -515,7 +533,9 @@ export function readTaskSourceObservation(branch: Entry[], id: string, current: 
   if (!parsed.ok)
     return undefined
   const details = parsed.value
-  if (taskMemoryScope(details) !== taskMemoryScope(current) && !(dependency
+  if (scope === 'attempt' && !sameWorkflowHandoffIdentity(details, current))
+    return undefined
+  if (taskMemoryScope(details) !== taskMemoryScope(current) && !(scope === 'dependency'
     && details.sessionId === current.sessionId && details.workflowId === current.workflowId && details.taskId === current.taskId
     && details.planVersion <= current.planVersion))
     return undefined
@@ -525,7 +545,28 @@ export function readTaskSourceObservation(branch: Entry[], id: string, current: 
   if (!inputHash || !outputHash)
     return undefined
   const text = contentText(message.content)
-  const failed = toolResultFailed(message)
+  const { failed } = toolResultFacts(message)
   return { id, messageEntryId: owner.id, toolCallId: message.toolCallId, toolName: message.toolName, inputHash, outputHash, outcome: failed ? 'tool-error' : 'tool-ok', summary: bounded(text, TASK_MEMORY_LIMITS.observationSummary), truncated: text.length > TASK_MEMORY_LIMITS.observationSummary }
 }
 export type TaskEvidence = { id: string, text: string, truncated: boolean, sourceTaskId: string, historical: true, sourceSessionId?: string }
+
+// A recorded observation can be inspected locally even when it cannot back a shared receipt.
+export function isSuccessfulTaskSource(branch: Entry[], id: string, identity: WorkflowHandoffIdentity, scope: SourceScope = 'task') {
+  const source = readTaskSourceObservation(branch, id, identity, scope)
+  if (source?.outcome !== 'tool-ok' || [id, source.messageEntryId, source.toolCallId, source.toolName].some(value => typeof value !== 'string' || !value.trim()))
+    return false
+  const index = getBranchSourceIndex(branch)
+  const pair = index.ownerByCallId.get(source.toolCallId)
+  if (!pair || index.invalidPairs.has(source.toolCallId) || index.duplicateEntries.has(id)
+    || index.duplicateEntries.has(source.messageEntryId) || pair.call.name !== source.toolName)
+    return false
+  const owner = branch[pair.ownerIndex]
+  if (owner?.id !== source.messageEntryId || owner.type !== 'message' || owner.message.role !== 'assistant'
+    || owner.message.stopReason !== 'toolUse' || owner.message.errorMessage)
+    return false
+  const entry = branch[index.indexById.get(id) ?? -1]
+  if (entry?.type !== 'message' || entry.message.role !== 'toolResult' || !toolResultFacts(entry.message).confirmed)
+    return false
+  const { nestedCalls } = entry.message
+  return nestedCalls === undefined || nestedToolSettlement(nestedCalls, source.toolCallId).ok
+}

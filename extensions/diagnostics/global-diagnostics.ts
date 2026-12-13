@@ -15,7 +15,7 @@ const categories = new Map([
   ['runtime.failure', 'runtime-recovery'],
   ['workflow.action_rejected', 'workflow-rejection'],
   ['role.handoff_dispatch_unknown', 'outcome-unknown'],
-  ['workflow.delivery.fallback_failed', 'delivery'],
+  ['workflow.delivery.report_failed', 'delivery'],
 ])
 export function isGlobalDiagnosticEvent(event: string) {
   return categories.has(event)
