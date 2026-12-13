@@ -106,10 +106,36 @@ scriptTest('沙箱只看见可调用的本地查询，不向脚本提供模型�
 scriptTest('脚本存储仅本次有效，大输出截断且不写入会话或临时文件', async ({ h, run }) => {
   const result = await run('store("saved", 42); text("a".repeat(100000))')
   assert.match(result.content[0].text, /截断/)
-  assert.ok(result.content[0].text.length < 50000)
+  assert.equal(Buffer.byteLength(result.content[0].text), 8 * 1024)
   assert.equal(result.details.fullOutputPath, undefined)
   assert.equal((await run('return typeof load("saved")')).content[0].text, 'undefined')
   assert.ok(!h.entries.some(entry => entry.type === 'codemode-store'))
+})
+
+scriptTest('默认 8 KiB 预算合并 text 和返回值，保留完整的 UTF-8 字符和截断提示', async ({ run }) => {
+  const exact = await run('text("中".repeat(2729)); return "🚀"')
+  assert.equal(exact.content[0].text, '中'.repeat(2729) + '\n🚀')
+
+  const over = await run('// @options: {"timeout_ms":5000}\ntext("中".repeat(1000)); return "🚀".repeat(2000)')
+  assert.equal(over.isError, false)
+  const text = over.content[0].text
+  assert.match(text, /^中{1000}\n🚀+\n\[输出已截断\]$/u)
+  assert.ok(Buffer.byteLength(text) <= 8192 && Buffer.byteLength(text) > 8192 - 4)
+})
+
+scriptTest('显式 max_output_tokens 可放大或收紧输出，仍受原有上限约束', async ({ run }) => {
+  const output = async (tokens, code) => (await run(`// @options: {"max_output_tokens":${tokens}}\n${code}`)).content[0].text
+  assert.equal(await output(3000, 'return "a".repeat(12000)'), 'a'.repeat(12000))
+  assert.equal(await output(0, 'return "hidden"'), '\n[输出已截断]')
+  assert.equal(await output(1, 'return "abc🚀"'), 'abc\n[输出已截断]')
+  assert.equal(await output(20000, 'return "a".repeat(50000)'), 'a'.repeat(40000) + '\n[输出已截断]')
+})
+
+scriptTest('大段脚本错误也受默认字节预算限制且保留失败状态', async ({ run }) => {
+  const result = await run('throw new Error("故障".repeat(3000))')
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /故障.*截断/s)
+  assert.ok(Buffer.byteLength(result.content[0].text) <= 8192)
 })
 
 scriptTest('脚本失败、子调用错误、超时与取消不会报告为成功', async ({ calls, run }) => {

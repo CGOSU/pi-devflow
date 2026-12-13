@@ -8,13 +8,26 @@ import { ARCHITECT_CODEMODE, type ArchitectToolRegistry, architectInspectionTool
 
 const MAX_TIMEOUT_MS = 60_000
 const MAX_MEMORY_BYTES = 64 * 1024 * 1024
+const DEFAULT_OUTPUT_BYTES = 8 * 1024
 const MAX_OUTPUT_TOKENS = 10_000
+const TRUNCATION_NOTICE = '\n[输出已截断]'
 const MAX_QUERIES = 256 // Pi's nested call receipt limit.
 
-function output(text: string, isError: boolean, tokens = MAX_OUTPUT_TOKENS) {
-  const limit = Math.min(tokens, MAX_OUTPUT_TOKENS) * 4
-  const bounded = text.length > limit ? text.slice(0, limit) + '\n[输出已截断]' : text
-  return { content: [{ type: 'text' as const, text: bounded }], isError, details: {} }
+function boundedOutput(text: string, tokens?: number) {
+  if (tokens !== undefined) {
+    // Keep the existing four-code-unit estimate for explicit max_output_tokens.
+    const limit = Math.min(tokens, MAX_OUTPUT_TOKENS) * 4
+    return text.length <= limit ? text : text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '') + TRUNCATION_NOTICE
+  }
+  if (text.length <= DEFAULT_OUTPUT_BYTES && Buffer.byteLength(text) <= DEFAULT_OUTPUT_BYTES)
+    return text
+  const prefix = Buffer.alloc(DEFAULT_OUTPUT_BYTES - Buffer.byteLength(TRUNCATION_NOTICE))
+  const written = prefix.write(text)
+  return prefix.toString('utf8', 0, written) + TRUNCATION_NOTICE
+}
+
+function output(text: string, isError: boolean, tokens?: number) {
+  return { content: [{ type: 'text' as const, text: boundedOutput(text, tokens) }], isError, details: {} }
 }
 
 function scriptOutput(result: CodemodeResult, tokens?: number) {
@@ -73,7 +86,7 @@ export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateV
     exposure: 'model-only',
     prepareLoadout,
     executionMode: 'sequential',
-    description: 'Combine local queries in one read-only QuickJS async body. Use ALL_TOOLS, await tools.read({path}), and text(value) or return.',
+    description: 'Combine local queries in one read-only QuickJS async body. Use ALL_TOOLS and await tools.read({path}). Filter in the script. Emit only relevant paths, line numbers and excerpts via text(value) or return. Default total output is 8 KiB UTF-8.',
     parameters: Type.Object({ code: Type.String({ minLength: 1, maxLength: 65536 }) }),
     async execute(_id, { code }, signal, _onUpdate, ctx) {
       try {
