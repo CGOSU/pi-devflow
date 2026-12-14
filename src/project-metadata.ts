@@ -46,6 +46,9 @@ export async function readProjectMetadata(absoluteTarget: string) {
     const runner = packageManager === 'npm' && name !== 'test' ? 'npm run' : packageManager
     return `${runner} ${name}`
   }
+  function commands(names: string[]) {
+    return names.map(command).filter(value => value !== undefined)
+  }
   const inferredName = basename(absoluteTarget)
   return {
     projectName: typeof packageJson.name === 'string' && packageJson.name.trim()
@@ -55,7 +58,9 @@ export async function readProjectMetadata(absoluteTarget: string) {
       typeof packageJson.description === 'string' && packageJson.description.trim()
         ? packageJson.description.trim()
         : undefined,
+    dailyCommands: commands(['dev', 'build'].filter(name => !miseTasks?.hidden.includes(name))),
+    formatCommands: commands(['fmt', 'fix']),
     testCommand: command('test'),
-    checkCommands: ['lint', 'typecheck', 'check'].map(command).filter(value => value !== undefined),
+    checkCommands: commands(['lint', 'typecheck', 'check:changed', 'check']),
   }
 }

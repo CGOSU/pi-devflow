@@ -153,6 +153,54 @@ test('已声明的 mise 测试和检查优先于包脚本，不复制任务源�
   })
 })
 
+test('脚手架区分日常命令和隐藏的 AI 工程任务，保留明确留空的测试选择', async () => {
+  const scripts = { dev: 'private-entry', lint: 'private-lint', test: 'private-test', typecheck: 'tsc' }
+  await withProject({ manifest: { scripts, packageManager: 'npm@10' } }, async (directory) => {
+    await writeFile(path.join(directory, 'mise.toml'), [
+      '[task_config]',
+      'includes = ["internal.toml"]',
+      '[tasks]',
+      'dev = "private-dev"',
+      'build = "private-build"',
+    ].join('\n'))
+    const tasks = ['fmt', 'lint', 'fix', 'test', 'check:changed', 'check']
+    await writeFile(path.join(directory, 'internal.toml'), tasks.map(name =>
+      `["${name}"]\nhide = true\nrun = "private-script"\n`).join('\n'))
+    await createScaffold(directory, { testCommand: '' })
+    const agents = await readFile(path.join(directory, 'AGENTS.md'), 'utf8')
+    const [daily, checks] = agents.split('### AI 验证')
+    assert.match(daily, /日常.*`mise run dev`.*`mise run build`/)
+    assert.doesNotMatch(daily, /mise run (fmt|lint|fix|test|check)/)
+    assert.match(checks, /格式化.*`mise run fmt`.*`mise run fix`/)
+    assert.match(checks, /检查.*`mise run lint`.*`npm run typecheck`.*`mise run check:changed`.*`mise run check`/)
+    assert.doesNotMatch(agents, /private-|internal\.toml|npm run dev|npm run lint|npm test|mise run test/)
+    assert.equal(await generatedTestCommand(directory), '待项目维护者补充。')
+  })
+})
+
+test('仅列可用日常命令，显式隐藏时不改推同名包命令', async () => {
+  const manifest = { scripts: { dev: 'private-dev', build: 'private-build' } }
+  await withProject({ manifest, locks: ['package-lock.json'] }, async (directory) => {
+    await writeFile(path.join(directory, 'mise.toml'), '[tasks.dev]\nhide = true\nrun = "private-entry"')
+    await createScaffold(directory, { language: 'en', testCommand: 'custom verify' })
+    const agents = await readFile(path.join(directory, 'AGENTS.md'), 'utf8')
+    assert.match(agents, /Daily.*`npm run build`/)
+    assert.doesNotMatch(agents, /private-|run dev|run (fmt|fix|check|lint)/)
+    assert.match(agents, /### AI verification[\s\S]*Test: `custom verify`/)
+  })
+})
+
+test('快速初始化只有隐藏测试的项目时省略其余命令行', async () => {
+  await withTempDirectory(async (directory) => {
+    await writeFile(path.join(directory, 'mise.toml'), '[task_config]\nincludes = ["internal.toml"]')
+    await writeFile(path.join(directory, 'internal.toml'), '[test]\nhide = true\nrun = "private-test"')
+    await quickInit('.', scaffoldContext(directory))
+    assert.equal(await generatedTestCommand(directory), 'mise run test')
+    const agents = await readFile(path.join(directory, 'AGENTS.md'), 'utf8')
+    assert.doesNotMatch(agents, /日常使用|格式化与修复|检查入口|run (dev|build)|private-test/)
+  })
+})
+
 test('只有 mise 文件任务线索时不猜测试命令', async () => {
   await withTempDirectory(async (directory) => {
     const tasks = path.join(directory, 'mise-tasks')

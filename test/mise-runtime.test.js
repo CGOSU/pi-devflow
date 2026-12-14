@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { lstat, mkdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, symlink, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fauxAssistantMessage, fauxProvider, getCurrentSystemMessage } from '@earendil-works/pi-ai'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { projectTaskContext } from '../extensions/project-task-context.ts'
+import { findProjectTasks } from '../src/project-tasks.ts'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
 
@@ -69,6 +70,148 @@ test('识别文件任务和自定义 includes，跳过空目录、伪任务文�
     const hint = await refresh()
     assert.match(hint, /mise.toml/)
     assert.doesNotMatch(hint, /private-directory/)
+  })
+})
+
+test('公开 dev、build 与独立 TOML 的隐藏检查共同可见，提示只包含白名单任务', async () => {
+  await withTempDirectory(async (cwd) => {
+    const folder = join(cwd, 'private-scripts', 'mise')
+    await mkdir(folder, { recursive: true })
+    await mkdir(join(cwd, '.git'))
+    await writeFile(join(cwd, 'mise.toml'), `[tasks]
+dev = "echo private-launch"
+build = "echo private-release"
+[task_config]
+includes = ["private-scripts/mise/tasks.toml", "./more.toml", "./more.toml"]`)
+    const names = [
+      'fmt',
+      'lint',
+      'fix',
+      'test',
+      'check',
+      'check:changed',
+      'fmt:api',
+      'lint:api',
+      'fix:api',
+      'test:api',
+      'check:api',
+      'check:frontend',
+      'test:contract',
+      'test:integration',
+      'test:e2e',
+    ]
+    const include = join(folder, 'tasks.toml')
+    await writeFile(include, [...names, 'private-name'].map(name => `["${name}"]\nhide = true\nrun = "echo private-command"`).join('\n'))
+    await writeFile(join(cwd, 'more.toml'), 'typecheck = "echo private-type"')
+    const found = await findProjectTasks(folder)
+    assert.equal(found.source, '../../mise.toml')
+    assert.deepEqual(found.names.toSorted(), [...names, 'dev', 'build', 'typecheck'].toSorted())
+    assert.deepEqual(found.hidden.toSorted(), names.toSorted())
+
+    const sections = {}
+    await projectTaskContext({ systemPromptOptions: { sections } }, { cwd, isProjectTrusted: () => true })
+    const hint = sections.pi_init_project_tasks
+    assert.match(hint, /mise tasks --hidden/)
+    assert.match(hint, /声明了 dev、build、typecheck。/)
+    assert.match(hint, /隐藏任务有 fmt、lint、fix、test、check、check:changed/)
+    assert.match(hint, /check:changed.*预览/)
+    assert.doesNotMatch(hint, /private-|more\.toml/)
+    await unlink(include)
+    assert.deepEqual((await findProjectTasks(cwd)).names.toSorted(), ['build', 'dev', 'typecheck'])
+  })
+})
+
+test('包含路径只读取项目内的普通任务文件，跳过越界、嵌套仓库、符号链接、模板和超限内容', async () => {
+  await withTempDirectory(async (root) => {
+    const cwd = join(root, 'app')
+    const nested = join(cwd, 'other')
+    await mkdir(join(cwd, '.git'), { recursive: true })
+    await mkdir(join(nested, '.git'), { recursive: true })
+    const outside = join(root, 'outside.toml')
+    const task = '[test]\nrun = "true"'
+    await writeFile(outside, task)
+    await writeFile(join(nested, 'nested.toml'), task)
+    await writeFile(join(cwd, '{{env}}.toml'), task)
+    await writeFile(join(cwd, 'large.toml'), task + '\n#' + 'x'.repeat(256 * 1024))
+    await writeFile(join(cwd, 'broken.toml'), '[test')
+    await writeFile(join(cwd, 'valid.toml'), '[lint]\nhide = true\nrun = "true"')
+    await symlink(outside, join(cwd, 'link.toml'), 'file')
+    await symlink(root, join(cwd, 'linked'), 'junction')
+    const includes = [
+      '../outside.toml',
+      outside,
+      'link.toml',
+      'linked/outside.toml',
+      'other/nested.toml',
+      'large.toml',
+      'broken.toml',
+      '{{env}}.toml',
+      'valid.toml',
+    ]
+    await writeFile(join(cwd, 'mise.toml'), `[task_config]\nincludes = ${JSON.stringify(includes)}`)
+    assert.deepEqual(await findProjectTasks(cwd), { source: 'mise.toml', names: ['lint'], hidden: ['lint'] })
+  })
+})
+
+test('任务扫描限制 includes 的数量与深度，不递归读取独立任务文件的配置', async () => {
+  await withTempDirectory(async (cwd) => {
+    const deep = 'a/b/c/d/e/f/g/h'
+    await mkdir(join(cwd, deep), { recursive: true })
+    await writeFile(join(cwd, deep, 'ignored.toml'), 'fix = "false"')
+    await writeFile(join(cwd, 'first.toml'), '[task_config]\nincludes = ["ignored.toml"]\n[lint]\nrun="true"')
+    await writeFile(join(cwd, 'ignored.toml'), 'test = "false"')
+    const middle = Array.from({ length: 14 }, (_, i) => `${i}.toml`)
+    const includes = ['first.toml', `${deep}/ignored.toml`, ...middle, 'ignored.toml']
+    await writeFile(join(cwd, 'mise.toml'), `[task_config]\nincludes = ${JSON.stringify(includes)}`)
+    assert.deepEqual((await findProjectTasks(cwd)).names, ['lint'])
+  })
+})
+
+test('包含的文件任务目录只收集可执行的已知文件名，不跟随链接', async () => {
+  await withTempDirectory(async (cwd) => {
+    const folder = join(cwd, 'tools')
+    await mkdir(folder)
+    await writeFile(join(cwd, 'mise.toml'), '[task_config]\nincludes = ["tools"]\n[tasks.build]\nhide=true\nrun="true"')
+    await writeFile(join(folder, 'fmt'), 'exit 1', { mode: 0o755 })
+    await writeFile(join(folder, 'lint'), 'exit 1', { mode: 0o644 })
+    await symlink(join(folder, 'fmt'), join(folder, 'test'), 'file')
+    const found = await findProjectTasks(cwd)
+    assert.deepEqual(found.names.toSorted(), ['build', 'fmt'])
+    assert.deepEqual(found.hidden, ['build'])
+  })
+})
+
+test('默认文件任务与根任务合并，显式 includes 替代默认目录', async () => {
+  await withTempDirectory(async (cwd) => {
+    const folder = join(cwd, '.mise', 'tasks')
+    await mkdir(folder, { recursive: true })
+    await writeFile(join(folder, 'lint'), 'exit 1', { mode: 0o755 })
+    const config = join(cwd, 'mise.toml')
+    const base = '[tasks]\ndev = "true"\n'
+    await writeFile(config, base)
+    assert.deepEqual((await findProjectTasks(cwd)).names, ['dev', 'lint'])
+    await writeFile(config, base + '[task_config]\nincludes = []')
+    assert.deepEqual((await findProjectTasks(cwd)).names, ['dev'])
+    await writeFile(config, '[task_config]\nincludes = []')
+    assert.equal(await findProjectTasks(cwd), undefined)
+    await writeFile(config, base + '[task_config]\nincludes = ["tasks.toml"]')
+    await writeFile(join(cwd, 'tasks.toml'), '[fmt]\nhide = true\nrun = "true"')
+    assert.deepEqual((await findProjectTasks(cwd)).names, ['dev', 'fmt'])
+  })
+})
+
+test('不同 mise 配置布局按实际项目根定位独立任务文件', async () => {
+  await withTempDirectory(async (cwd) => {
+    const folder = join(cwd, '.config', 'mise')
+    await mkdir(folder, { recursive: true })
+    await writeFile(join(cwd, 'internal.toml'), 'fmt = "true"')
+    await writeFile(join(folder, 'internal.toml'), 'lint = "true"')
+    const config = '[task_config]\nincludes = ["internal.toml"]'
+    await writeFile(join(folder, 'config.toml'), config)
+    assert.deepEqual((await findProjectTasks(cwd)).names, ['fmt'])
+    await unlink(join(folder, 'config.toml'))
+    await writeFile(join(folder, 'mise.toml'), config)
+    assert.deepEqual((await findProjectTasks(cwd)).names, ['lint'])
   })
 })
 
