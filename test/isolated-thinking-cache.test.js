@@ -67,7 +67,7 @@ function createRunnerForHarness(harness) {
   return runner
 }
 
-test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effort 基线并衔接任务内调档 WebSocket 增量', async () => {
+test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和任务内调档 WebSocket 增量', async () => {
   await withTempDirectory(async (cwd) => {
     const model = MODELS['openai-codex']['gpt-6.2-astra']
     assert.ok(model)
@@ -109,7 +109,7 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
         toolsAdded: [{ name: 'read', description: 'Read file', parameters: { type: 'object', properties: {} } }],
         timestamp: 1,
       },
-      { role: 'user', content: 'Implement two isolated tasks', timestamp: 2 },
+      { role: 'user', content: 'Implement two sequential tasks', timestamp: 2 },
     ]
     const pushTranscript = (message) => {
       transcript.push(message)
@@ -168,7 +168,7 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
     const archToTask1Delta = webSocketDelta(model, archBody, archAssistant, task1Turn1Body)
     assert.equal(archToTask1Delta.matched, true, `expected planning -> first task WS continuation, got ${archToTask1Delta.reason}`)
 
-    // Finish Task 1 at medium without extra read groups so Task 2 physically isolates all earlier assistant messages
+    // Finish Task 1 at medium. Its full exchange should survive the next dispatch.
     const complete1 = await workflowTool.execute('call_c1|fc_c1', {
       ...task1Handoff.details,
       action: 'complete',
@@ -196,7 +196,7 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
       timestamp: 7,
     })
 
-    // Dispatch Task 2 (physically isolated: 0 surviving assistant messages on Turn 1, thinkingLevel = medium)
+    // Dispatch Task 2 to the same role at medium.
     await emitExtensionEvent(harness, 'agent_end')
     await emitExtensionEvent(harness, 'agent_settled', { aborted: false })
     const task2Handoff = harness.sentMessages.at(-1).message
@@ -206,13 +206,14 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
     await emitExtensionEvent(harness, 'message_start', { message: { role: 'custom', ...task2Handoff } })
 
     const task2Turn1Context = await runner.emitContext(transcript)
-    assert.equal(task2Turn1Context.some(m => m === archAssistant || m === task1Assistant), false, 'Task 2 must remain physically isolated from Task 1 and planning')
     const task2Turn1Body = await runner.emitBeforeProviderRequest(buildCodexBody(model, task2Turn1Context, harness.getThinkingLevel()))
-    assert.equal(task2Turn1Body.reasoning.effort, 'max', 'top-level effort must stay pinned to branch initial effort across task isolation')
-    assert.deepEqual(task2Turn1Body.input.at(-1), { type: 'configuration_update', reasoning: { effort: 'medium' } })
-    assert.deepEqual(task2Turn1Body.input.slice(0, archBody.input.length), archBody.input, 'leading tools/system/user prefix must remain byte-identical')
+    assert.equal(task2Turn1Body.reasoning.effort, 'max', 'top-level effort must stay pinned to branch initial effort across same-role handoffs')
+    const taskDelta = webSocketDelta(model, task1Turn1Body, task1Assistant, task2Turn1Body)
+    assert.equal(taskDelta.matched, true, `expected same-role WS continuation, got ${taskDelta.reason}`)
+    assert.ok(taskDelta.delta.some(item => item.type === 'function_call_output' && item.call_id === 'call_c1'))
+    assert.deepEqual(task2Turn1Body.input.filter(item => item.type === 'configuration_update'), [{ type: 'configuration_update', reasoning: { effort: 'medium' } }])
 
-    // Inside isolated Task 2: switch thinkingLevel from medium -> high via switch_role
+    // Inside Task 2: switch thinkingLevel from medium -> high via switch_role
     const assessHigh = await switchRole.execute('call_high|fc_high', {
       role: 'developer-test',
       thinkingLevel: 'high',
@@ -246,7 +247,7 @@ test('隔离裁剪早期助手消息后，Codex 请求仍保持分支初始 effo
     const task2Turn2Body = await runner.emitBeforeProviderRequest(buildCodexBody(model, task2Turn2Context, harness.getThinkingLevel()))
     assert.equal(task2Turn2Body.reasoning.effort, 'max')
     const inTaskDelta = webSocketDelta(model, task2Turn1Body, task2Reply1, task2Turn2Body)
-    assert.equal(inTaskDelta.matched, true, `expected isolated in-task thinking switch WS continuation, got ${inTaskDelta.reason}`)
+    assert.equal(inTaskDelta.matched, true, `expected in-task thinking switch WS continuation, got ${inTaskDelta.reason}`)
     assert.deepEqual(inTaskDelta.delta.at(-1), { type: 'configuration_update', reasoning: { effort: 'high' } })
 
     // The report and follow-up share the completed view through the last receipt.

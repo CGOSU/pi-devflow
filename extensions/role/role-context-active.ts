@@ -1,10 +1,10 @@
 import { WORKFLOW_TASK_MESSAGE_TYPE, WORKFLOW_REPLAN_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
-import type { ContextEvent, ContextEventResult, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ContextEvent, ContextEventResult, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } from '../../src/workflow.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
-import { reusableToolContext } from './role-context-reuse.ts'
+import { ordinaryToolGroup, planningToolContext, roleHistoryWindows, sharedHistoryGroup } from './role-context-reuse.ts'
 import { waitingContextView } from './role-context-waiting.ts'
-import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, protectedHistoryGroup, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
+import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
 type ContextAnchor = {
   customType: string
@@ -28,47 +28,22 @@ function currentAnchor(state: ExtensionRuntimeState, sessionId: string): Context
     return { customType: WORKFLOW_TASK_MESSAGE_TYPE, identity, role: task.role }
 }
 
-function priorHandoffBoundary(
-  messages: readonly ContextMessage[],
-  anchorIndex: number,
-  branch: unknown,
-  sessionId: string,
-): { ok: true, index: number } | { ok: false } {
-  for (let index = anchorIndex - 1; index >= 0; index -= 1) {
-    if (!isManagedHandoffMessage(messages[index]))
-      continue
-    const message = messageRecord(messages[index])
-    if (!message || typeof message.customType !== 'string' || !isRecord(message.details)
-      || message.details.sessionId !== sessionId)
-      return { ok: false }
-    return branchContainsExactlyOneAnchor(branch, message.customType, message.details)
-      ? { ok: true, index }
-      : { ok: false }
-  }
-  return { ok: true, index: -1 }
-}
-
 function hasManagedWork(state: ExtensionRuntimeState) {
   return Boolean(state.workflowRestoreError || (state.workflowState && ['running', 'replanning'].includes(state.workflowState.status)))
 }
 
 function canRetainInitialPlanningPrefix(
-  workflow: NonNullable<ExtensionRuntimeState['workflowState']>,
   messages: readonly ContextMessage[],
   anchorIndex: number,
-  previousIndex: number,
   ctx: ExtensionContext,
 ) {
-  if (previousIndex >= 0 || !isWorkflowRunning(workflow) || workflow.planVersion !== 0 || workflow.recoveryGeneration !== 0 || workflow.revisions.length > 0)
+  const first = messages[anchorIndex]
+  if (first.role !== 'custom' || first.customType !== WORKFLOW_TASK_MESSAGE_TYPE || !isRecord(first.details)
+    || first.details.planVersion !== 0 || first.details.recoveryGeneration !== 0)
     return false
   const provider = ctx.model?.provider
   const modelId = ctx.model?.id
   if (typeof provider !== 'string' || !provider || typeof modelId !== 'string' || !modelId)
-    return false
-  const currentTask = workflow.tasks.find(item => item.id === workflow.currentTaskId)
-  if (!currentTask)
-    return false
-  if (!workflow.tasks.every(item => item.id === currentTask.id || item.status === 'pending'))
     return false
   let lastPlanningAssistant: Record<string, unknown> | undefined
   for (let index = anchorIndex - 1; index >= 0; index -= 1) {
@@ -81,8 +56,7 @@ function canRetainInitialPlanningPrefix(
   return Boolean(
     lastPlanningAssistant
     && lastPlanningAssistant.provider === provider
-    && lastPlanningAssistant.model === modelId
-    && hasCompleteToolPairs(messages),
+    && lastPlanningAssistant.model === modelId,
   )
 }
 
@@ -101,7 +75,7 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
   }
 
   let sessionId: string
-  let branch: unknown
+  let branch: SessionEntry[]
   try {
     sessionId = ctx.sessionManager.getSessionId()
     branch = ctx.sessionManager.getBranch()
@@ -130,7 +104,7 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
   catch {
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_STATE_INVALID', '当前任务/request 身份结构损坏；完整输入保留且不隔离')
   }
-  if (!anchor) {
+  if (!anchor || !state.workflowState) {
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_HANDOFF_UNAVAILABLE', '当前任务/request/role handoff 身份无法可靠映射到 branch')
   }
   let branchMatches: boolean
@@ -156,46 +130,72 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_MESSAGE_BOUNDARY_UNAVAILABLE', '当前 handoff 消息在 Pi context 中缺失或重复；完整输入未裁剪')
   }
   const anchorIndex = anchorIndices[0]
-  const suffix = event.messages.slice(anchorIndex)
-  let previousBoundary: { ok: true, index: number } | { ok: false }
+  let windows: ReturnType<typeof roleHistoryWindows>
   try {
-    previousBoundary = priorHandoffBoundary(event.messages, anchorIndex, branch, sessionId)
+    windows = roleHistoryWindows(state.workflowState, anchor.role, event.messages, anchorIndex, branch)
   }
   catch {
-    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_PREVIOUS_BOUNDARY_INVALID', '上一交接边界结构损坏；完整输入保留且不隔离')
+    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_PREVIOUS_BOUNDARY_INVALID', '历史交接边界结构损坏；完整输入保留且不隔离')
   }
-  if (!previousBoundary.ok) {
-    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_PREVIOUS_BOUNDARY_UNAVAILABLE', '上一交接消息无法核对当前 branch；完整输入保留且不隔离')
-  }
-  const previousIndex = previousBoundary.index
+  if (!windows)
+    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_PREVIOUS_BOUNDARY_UNAVAILABLE', '历史交接顺序或身份无法核对当前 branch；完整输入保留且不隔离')
   const groups = groupToolMessages(event.messages, 0, anchorIndex)
   if (!groups)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '历史前缀工具观察配对不完整，未尝试复用裁剪')
-  if (state.activeRole?.role !== anchor.role) {
+  if (state.activeRole?.role !== anchor.role)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_ROLE_MISMATCH', '当前 active role 与 handoff 目标不一致')
-  }
-  if (anchor.customType === WORKFLOW_TASK_MESSAGE_TYPE
-    && state.workflowState
-    && canRetainInitialPlanningPrefix(state.workflowState, event.messages, anchorIndex, previousIndex, ctx)) {
-    state.traceHandoff?.(ctx, 'context.planning_prefix_retained', { prefixMessages: anchorIndex })
-    return undefined
-  }
-  const protectedIndices = groups.filter(group => protectedHistoryGroup(group, event.messages)).flatMap(group => group.indices)
-  const latestUser = groups.findLast(group => event.messages[group.indices[0]].role === 'user')
-  const reuseStart = previousIndex >= 0 ? previousIndex + 1 : (latestUser?.indices[0] ?? anchorIndex)
-  const adjacentGroups = groups.filter(group => group.indices[0] >= reuseStart)
-  const reused = reusableToolContext(event.messages, adjacentGroups)
+
+  // Reconstruct the same planning prefix on every return to the first role.
+  const { first, retained, hasEarlierHandoff } = windows
+  const includePlanning = !hasEarlierHandoff && (retained.has(first) || anchor.role === 'architect')
+  const fullPlanning = includePlanning && canRetainInitialPlanningPrefix(event.messages, first, ctx)
+  const planning = includePlanning && !fullPlanning ? groups.filter(group => group.indices[0] < first) : []
+  const reused = planningToolContext(event.messages, planning)
   if (!reused)
-    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '上一窗口工具观察配对不完整，未尝试复用裁剪')
-  const prefixIndices = [...new Set([...protectedIndices, ...reused.indices])].sort((left, right) => left - right)
-  const messages = [...prefixIndices.map(index => event.messages[index]), ...suffix]
-  if (!hasCompleteToolPairs(messages)) {
+    return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '规划工具观察无法核对，未尝试复用裁剪')
+
+  let keepWindow = fullPlanning
+  const kept = reused.indices
+  let lastResult = -1
+  let roleToolGroups = 0
+  for (const group of groups) {
+    const index = group.indices[0]
+    if (isManagedHandoffMessage(event.messages[index])) {
+      if (lastResult >= index)
+        return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '工具调用与结果跨越交接边界')
+      keepWindow = retained.has(index)
+    }
+    lastResult = Math.max(lastResult, group.lastIndex)
+    if (keepWindow && ordinaryToolGroup(group))
+      roleToolGroups++
+    if (keepWindow || sharedHistoryGroup(group, event.messages)) {
+      for (const position of group.indices) kept.add(position)
+    }
+  }
+  const messages: ContextMessage[] = []
+  for (const [index, message] of event.messages.entries()) {
+    if (index === first && reused.retainedGroups > 0) {
+      messages.push({
+        role: 'custom',
+        customType: 'pi-init-prior-tool-observations',
+        display: false,
+        content: '以上为规划阶段的历史工具观察，供复用调查和验证。来源变化、关键缺口或必要安全复核时定向补查。历史记录不代表当前文件版本、验证结果或执行授权。',
+        timestamp: message.timestamp,
+      })
+    }
+    if (index >= anchorIndex || kept.has(index))
+      messages.push(message)
+  }
+  if (!hasCompleteToolPairs(messages))
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_TOOL_PAIR_UNSAFE', '裁剪后检测到不完整或重复的工具调用/结果配对')
-  }
-  if (reused.retainedGroups > 0) {
-    messages.splice(prefixIndices.length, 0, { role: 'custom', customType: 'pi-init-prior-tool-observations', display: false, content: '以上为当前 branch 相邻交接窗口内的历史工具观察，供复用调查和验证；并非当前文件版本、测试结果或执行授权。来源变化、关键缺口或必要安全复核时定向补查，不复用旧角色/attempt/handoff 身份。', timestamp: event.messages[anchorIndex].timestamp } as ContextMessage)
-  }
-  state.traceHandoff?.(ctx, 'context.reused', { retainedGroups: reused.retainedGroups, retainedChars: reused.retainedChars, omittedGroups: reused.omittedGroups })
+  if (fullPlanning)
+    state.traceHandoff?.(ctx, 'context.planning_prefix_retained', { prefixMessages: first })
+  state.traceHandoff?.(ctx, 'context.reused', {
+    retainedGroups: roleToolGroups + reused.retainedGroups,
+    // Only the bounded planning fallback measures serialized character counts.
+    ...(roleToolGroups === 0 ? { retainedChars: reused.retainedChars } : {}),
+    omittedGroups: reused.omittedGroups,
+  })
   // A no-op must not ask the host to remap its system-message history.
   if (messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index]))
     return undefined

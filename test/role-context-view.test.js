@@ -8,8 +8,10 @@ import { createWorkflowMessages } from '../extensions/workflow/workflow-messages
 import { createWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
 import { formatWorkflowStatusText } from '../extensions/workflow/workflow-status-renderer.ts'
 import {
+  applyWorkflowReplan,
   completeWorkflowTask,
   createWorkflowState,
+  retryWorkflowTask,
   startWorkflowTask,
   workflowHandoffIdentity,
   workflowReplanIdentity,
@@ -249,6 +251,164 @@ function callContextHandler(state, harness, messages) {
   createRoleContextPipeline(pi, state, { contextView: roleContextView.context })
   return handlers.get('context_with_system')({ type: 'context_with_system', messages }, harness.context)
 }
+
+function roleSequence(roles) {
+  const harness = createExtensionHarness([], { sessionId })
+  const state = createExtensionRuntimeState()
+  state.workflowState = createWorkflowState({
+    summary: 'Reuse earlier investigations',
+    sessionId,
+    tasks: roles.map((role, i) => ({ id: 'task-' + i, role, task: 'Step ' + i, files: ['shared.ts'], acceptanceCriteria: ['Done'] })),
+  }, 1)
+  const history = [{ role: 'user', content: 'Keep the public API', timestamp: 1 }]
+  const project = () => callContextHandler(state, harness, history)?.messages ?? history
+  function finish() {
+    state.workflowState = completeWorkflowTask(state.workflowState, {
+      taskId: state.workflowState.currentTaskId,
+      completionSummary: 'Step done',
+      implementationRationale: 'Review shared source',
+      verification: [{ check: 'source', status: 'passed', details: 'Checked' }],
+    }, history.length)
+  }
+  function dispatch(i) {
+    if (state.workflowState.currentTaskId)
+      finish()
+    state.workflowState = startWorkflowTask(state.workflowState, 'task-' + i, i * 10 + 1)
+    state.workflowState.handoff.phase = 'executing'
+    state.activeRole = { role: roles[i], provider, model }
+    const details = workflowHandoffIdentity(state.workflowState)
+    const message = { role: 'custom', customType: 'pi-init-workflow-task', content: 'Step ' + i, details, timestamp: i * 10 + 2 }
+    harness.branch.push({ ...message, type: 'custom_message' })
+    history.push(message)
+    return message
+  }
+  function read(id, text, isError = false) {
+    const call = { role: 'assistant', content: [{ type: 'toolCall', id, name: 'read', arguments: { path: 'shared.ts' } }], timestamp: history.length }
+    const result = { role: 'toolResult', toolName: 'read', toolCallId: id, content: [{ type: 'text', text }], isError, timestamp: history.length + 1 }
+    history.push(call, result)
+    return [call, result]
+  }
+  return { state, harness, history, project, dispatch, finish, read }
+}
+
+test('same-role tasks append to the complete prior view including old and large file reads', () => {
+  const { history, project, dispatch, read } = roleSequence(['developer-test', 'developer-test', 'developer-test'])
+  dispatch(0)
+  read('large', 'x'.repeat(40000))
+  for (let i = 0; i < 10; i++) read('read-' + i, 'Part ' + i)
+  const first = [...project()]
+  const second = dispatch(1)
+  assert.ok(project().some(message => message.toolCallId === 'large'))
+  assert.deepEqual(project(), [...first, second])
+  read('next', 'Another file')
+  dispatch(2)
+  assert.deepEqual(project(), history)
+})
+
+test('returning to a role restores its own history and shared constraints and failures in order', () => {
+  const { history, project, dispatch, read } = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
+  dispatch(0)
+  read('dev', 'Developer investigation')
+  const first = [...project()]
+  const docs = dispatch(1)
+  read('docs', 'Private docs investigation')
+  history.push({ role: 'custom', customType: 'pi-init-task-memory-view', content: 'Docs checkpoint', timestamp: 14 })
+  history.push({ ...docs, customType: 'pi-init-workflow-continuation' })
+  const constraint = { role: 'user', content: 'No changes to generated files', timestamp: 15 }
+  history.push(constraint)
+  const failed = read('failed', 'Missing file', true)
+  assert.deepEqual(project(), [history[0], docs, ...history.slice(history.indexOf(docs) + 1)])
+  const last = dispatch(2)
+  const original = structuredClone(history)
+  assert.deepEqual(project(), [...first, constraint, ...failed, last])
+  assert.ok(hasCompleteToolPairs(project()))
+  assert.deepEqual(history, original)
+})
+
+test('retry keeps the previous attempt isolated even after the task completes', () => {
+  const { state, history, dispatch, project, read } = roleSequence(['developer-test', 'developer-test'])
+  dispatch(0)
+  read('obsolete', 'Old file')
+  const failure = read('failed', 'Failed read', true)
+  state.workflowState = blockWorkflowTask(state.workflowState, { taskId: 'task-0', reason: 'Check source' }, 8)
+  state.workflowState = retryWorkflowTask(state.workflowState, 'task-0', 9)
+  const retry = dispatch(0)
+  const current = read('fresh', 'Updated file')
+  const expected = [history[0], ...failure, retry, ...current]
+  assert.deepEqual(project(), expected)
+  const next = dispatch(1)
+  assert.deepEqual(project(), [...expected, next])
+})
+
+test('replanning and execution each recover their own earlier observations across plan versions', () => {
+  const { state, harness, history, dispatch, finish, project, read } = roleSequence(['developer-test', 'developer-test', 'developer-test'])
+  function replan() {
+    state.workflowState = requestWorkflowReplan(state.workflowState, { direction: 'Review remaining work' })
+    finish()
+    state.workflowState = ensureWorkflowReplanHandoff(state.workflowState)
+    state.workflowState.continuation.phase = 'queued'
+    state.activeRole = { role: 'architect', provider, model }
+    const details = workflowReplanIdentity(state.workflowState)
+    const message = { role: 'custom', customType: 'pi-init-workflow-replan', content: 'Review', details, timestamp: history.length }
+    harness.branch.push({ ...message, type: 'custom_message' })
+    history.push(message)
+    return message
+  }
+  read('planning', 'Shared initial investigation')
+  dispatch(0)
+  read('dev', 'Developer file')
+  const dev = [...project()]
+  const review = replan()
+  const architect = [...project()]
+  assert.equal(architect.at(-1), review)
+  assert.ok(architect.some(message => message.toolCallId === 'planning'))
+  assert.ok(!architect.some(message => message.toolCallId === 'dev'))
+  const investigation = read('architect', 'Architect file')
+  state.workflowState = applyWorkflowReplan(state.workflowState, {
+    revisionId: review.details.revisionId,
+    summary: 'Revised',
+    tasks: [],
+    retainTaskIds: ['task-1', 'task-2'],
+  })
+  const next = dispatch(1)
+  assert.deepEqual(project(), [...dev, next])
+  read('dev-2', 'Another developer file')
+  const secondReview = replan()
+  assert.deepEqual(project(), [...architect, ...investigation, secondReview])
+})
+
+test('identical role and task names cannot import a previous workflow or restore compacted history', () => {
+  const previous = roleSequence(['developer-test'])
+  previous.dispatch(0)
+  previous.read('previous', 'Unrelated file')
+  const { harness, history, project, dispatch, read } = roleSequence(['developer-test', 'developer-test', 'developer-test'])
+  const constraints = [previous.history[0], history[0]]
+  history.unshift(...previous.history)
+  harness.branch.push(...previous.harness.branch)
+  const first = dispatch(0)
+  const initial = read('initial', 'Current workflow')
+  const next = dispatch(1)
+  assert.deepEqual(project(), [...constraints, first, ...initial, next])
+  const summary = { role: 'compactionSummary', summary: 'Earlier work', tokensBefore: 1000, timestamp: 10 }
+  history.splice(0, history.indexOf(next), summary)
+  const visible = read('visible', 'After compaction')
+  const last = dispatch(2)
+  assert.deepEqual(project(), [summary, next, ...visible, last])
+})
+
+test('a missing intervening role boundary or a split tool group prevents role attribution', () => {
+  const { history, dispatch, project, read } = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
+  dispatch(0)
+  const [, result] = read('file', 'source')
+  const middle = dispatch(1)
+  read('docs', 'notes')
+  dispatch(2)
+  history.splice(history.indexOf(result), 2, middle, result)
+  assert.equal(project().at(-1).details.code, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE')
+  history.splice(history.indexOf(middle), 1)
+  assert.deepEqual(project().slice(0, -1), history)
+  assert.equal(project().at(-1).details.code, 'ROLE_CONTEXT_VIEW_PREVIOUS_BOUNDARY_UNAVAILABLE')
+})
 
 test('after native compaction the workflow preserves the summary and extends the previous request', () => {
   const { state, harness, handoffMessage } = makeWorkflowContextFixture()

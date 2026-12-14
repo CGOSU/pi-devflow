@@ -89,7 +89,7 @@ export function createWorkflowMessages(
       task.goalId ? `目标归属与约束（同一执行队列）：${JSON.stringify(workflowState.goals?.find(goal => goal.id === task.goalId))}` : '',
       `队列优先级：${task.priority ?? 0}；先满足依赖，再比较优先级。`,
       `当前任务（${task.id}，角色 ${task.role}）：${task.task}`,
-      '派发身份由运行时绑定，不手填身份或套用旧回合结果。',
+      '以本次派发为准，身份由运行时绑定，不手填。优先复用同角色已有的文件内容和调查结论，来源变化或有缺口时定向补查。旧任务记录不授予执行权限，也不能直接作为本次验收结果。',
       `定位与预估涉及的文件或目录：${task.files.join(', ')}`,
       `验收标准：\n${task.acceptanceCriteria.map(item => `- ${item}`).join('\n')}`,
       '仅改当前任务范围。files 供定位，可补齐直接关联的文件。遵守明确的范围、隔离和权限限制。需改变目标、验收、公共契约或硬边界时先重规划并确认。',
