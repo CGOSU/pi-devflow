@@ -6,7 +6,7 @@ const firstUse = 'Pi 当前未发现 skill-config。先核对已有安装、排�
 const syncRequest = '请使用 skill-config 和 references/sync.md 核对以下本地差异。只读检查项目的 mise 任务，确认没有适用配置或文件任务时才提议创建配置。复用现有资源，只处理必需或与当前任务相关的条目。先核实版本、启用状态和归属，列出计划。此请求不授权修改项目、安装、更新、启用扩展或卸载。需要变更时先取得对应授权，验证后再记录本次实际安装的项目项。清单删除默认保留原件。'
 
 export const skillSetupItems = [
-  { value: 'project', label: '配置项目', description: '安装或更新匹配的 Skill，补齐 mise 任务，保留已有工具和增量测试规则' },
+  { value: 'project', label: '配置项目', description: '整理 dev、build 和手填配置，补齐 AI 检查任务，安装或更新适用的 Skill' },
   { value: 'machine', label: '配置本机', description: '为当前用户安装、更新并启用通用 Skill 和扩展。扩展可执行代码' },
 ] as const
 

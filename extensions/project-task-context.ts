@@ -11,10 +11,13 @@ export async function projectTaskContext(event: BeforeAgentStartEvent, ctx: Exte
   const found = await findProjectTasks(ctx.cwd)
   if (!found || !ctx.isProjectTrusted())
     return
-  // Only paths assembled from fixed layouts and allowlisted names reach the model.
-  const names = found.names.length ? '其中声明了 ' + found.names.join('、') + '。' : ''
-  sections.pi_init_project_tasks = `在 ${found.source} 发现 mise 任务配置。${names}用户指令和项目明确约定优先。`
-    + '需要执行工程任务时，先核对配置，必要且获准时用 mise tasks 查看可用任务，优先用 mise run <任务名>。'
-    + '按定义核对副作用，缺少任务时沿用项目原命令。不要自动信任配置、安装工具或绕过权限限制。'
-    + '增量验证不得调用会跑全量的 test 或 check。确认筛选参数能传给运行器，否则改用项目允许的定向命令。无法限定范围就说明限制，不自动改跑全量。'
+  // 只向模型提供预设布局和常用任务名，省略自定义引用路径、脚本和变量。
+  const visible = found.names.filter(name => !found.hidden.includes(name))
+  const names = visible.length ? '其中声明了 ' + visible.join('、') + '。' : ''
+  const hidden = found.hidden.length ? '隐藏任务有 ' + found.hidden.join('、') + '。' : ''
+  const changed = found.names.includes('check:changed') ? '优先核对 check:changed 的范围，支持预览时先预览。' : ''
+  sections.pi_init_project_tasks = `在 ${found.source} 发现 mise 任务配置。${names}${hidden}用户指令和项目明确约定优先。`
+    + '先核对任务定义与副作用。确认配置受信任且获准执行时，用 mise tasks --hidden 核对清单，优先用 mise run <任务名>，缺项沿用项目原命令。不要自动授信或安装工具。'
+    + '代码改动后由 AI 主动按范围格式化、运行适用的 lint、类型检查和受影响测试，修复后复验。fmt 和 fix 只传本次可写路径，提交前核对结果。'
+    + changed + '增量验证不得调用会跑全量的 test 或 check。确保筛选传到运行器，不能限定时改用项目允许的定向命令或说明缺口，不自动扩大范围。'
 }

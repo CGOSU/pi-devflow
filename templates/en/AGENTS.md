@@ -15,11 +15,12 @@ Maintainers describe important directories, module responsibilities and project-
 {{ENVIRONMENT_CONTEXT}}
 
 ## Common Commands
+{{DAILY_COMMANDS}}
+### AI verification
 
 - Test: `{{TEST_COMMAND}}`
-- Checks — {{CHECK_COMMANDS}}
-
-Check each command's scope and filtering options before running it. For routine changes, select directly affected tests and skip checks that run the entire suite.
+{{AI_COMMANDS}}
+Check each command's scope and filters first. Limit formatting and automatic fixes to files in scope. After editing, run applicable lint, type checks and related tests. Fix failures, rerun affected checks and review results before committing. Do not automatically expand to the full repository.
 
 ## Project-specific Constraints
 

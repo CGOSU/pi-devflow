@@ -224,11 +224,18 @@ export async function createScaffold(targetDir: string, options: ScaffoldOptions
     const roleConfig = resolveRoleConfig(options.roleModels)
     if (!roleConfig.ok)
       return roleConfig
+    const english = language.value === 'en'
+    function commandLine(label: string, commands: string[]) {
+      const list = commands.map(command => `\`${escapeInlineCode(command)}\``).join(english ? ', ' : '、')
+      return list ? `- ${label} — ${list}\n` : ''
+    }
     const variables: TemplateVariables = {
       PROJECT_NAME: projectName.value,
       PROJECT_DESCRIPTION: projectDescription.value,
       TEST_COMMAND: escapeInlineCode(testCommand.value),
-      CHECK_COMMANDS: metadata.checkCommands.map(command => `\`${command}\``).join(language.value === 'en' ? ', ' : '、') || placeholder,
+      DAILY_COMMANDS: commandLine(english ? 'Daily commands' : '日常使用', metadata.dailyCommands),
+      AI_COMMANDS: commandLine(english ? 'Formatting and fixes' : '格式化与修复', metadata.formatCommands)
+        + commandLine(english ? 'Checks' : '检查入口', metadata.checkCommands),
       ENVIRONMENT_CONTEXT: formatEnvironmentInstructions(language.value),
     }
     const files = await renderTemplateFiles(absoluteTarget, language.value, variables)
