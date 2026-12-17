@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runToolCall } from '@earendil-works/pi-agent-core'
-import { callToolCall, createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
+import { OBSERVATION_TOOLS } from '../src/observation-tools.ts'
+import { callToolCall, createExtensionHarness, emitExtensionEvent, emitToolResult } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
 
 const name = 'architect_codemode'
@@ -39,8 +40,8 @@ async function fixture(cwd) {
     const text = blocked?.reason ?? (args.path === 'missing' ? 'file not found' : args.path)
     return { isError: Boolean(blocked || args.path === 'missing'), result: { content: [{ type: 'text', text }] } }
   }
-  const run = async (code, signal) => {
-    const call = { type: 'toolCall', id: 'batch', name, arguments: { code } }
+  const run = async (code, signal, id = 'batch') => {
+    const call = { type: 'toolCall', id, name, arguments: { code } }
     const agentTool = { ...tool, execute: (...args) => tool.execute(...args, h.context) }
     const outcome = await runToolCall(call, {
       signal,
@@ -103,13 +104,57 @@ scriptTest('沙箱只看见可调用的本地查询，不向脚本提供模型�
   assert.deepEqual(calls, [])
 })
 
-scriptTest('脚本存储仅本次有效，大输出截断且不写入会话或临时文件', async ({ h, run }) => {
+scriptTest('脚本存储仅本次有效，归档不可用时大输出按原预算截断', async ({ h, run }) => {
   const result = await run('store("saved", 42); text("a".repeat(100000))')
   assert.match(result.content[0].text, /截断/)
   assert.equal(Buffer.byteLength(result.content[0].text), 8 * 1024)
   assert.equal(result.details.fullOutputPath, undefined)
   assert.equal((await run('return typeof load("saved")')).content[0].text, 'undefined')
   assert.ok(!h.entries.some(entry => entry.type === 'codemode-store'))
+})
+
+scriptTest('架构脚本默认精简长结果，后续脚本可回查原文，显式 max_output_tokens 不触发归档', async ({ h, run }) => {
+  h.context.sessionManager.getSessionDir = () => h.context.cwd
+  const sourceInfo = h.context.tools.find(tool => tool.name === name).sourceInfo
+  const queries = h.tools.filter(tool => OBSERVATION_TOOLS.includes(tool.name))
+  h.context.tools.push(...queries.map(tool => ({ ...tool, sourceInfo })))
+  let serial = 0
+  h.context.executeTool = async (toolName, args, { signal }) => {
+    const toolCallId = 'lookup/' + ++serial
+    assert.equal(await callToolCall(h, toolName, args, { toolCallId, parentToolCallId: 'lookup' }), undefined)
+    const tool = queries.find(tool => tool.name === toolName)
+    const result = await tool.execute(toolCallId, args, signal, undefined, h.context)
+    return { result, isError: result.isError === true }
+  }
+  async function execute(id, code) {
+    const input = { code }
+    const event = { toolName: name, toolCallId: id }
+    const call = { type: 'toolCall', name, id, arguments: input }
+    h.branch.push({ type: 'message', id: 'owner-' + id, message: { role: 'assistant', content: [call] } })
+    await emitExtensionEvent(h, 'tool_execution_start', { ...event, args: input })
+    assert.equal(await callToolCall(h, name, input, event), undefined)
+    const result = await run(code, undefined, id)
+    assert.equal(result.isError, false, result.content[0].text)
+    await emitToolResult(h, { ...event, input, ...result })
+    await emitExtensionEvent(h, 'tool_execution_end', { ...event, result, isError: false })
+    h.branch.push({ type: 'message', id: 'result-' + id, message: { role: 'toolResult', ...event, ...result } })
+    return result.content[0].text
+  }
+  const code = 'text("甲".repeat(3000)); return "hidden-marker\\n" + "乙".repeat(3000)'
+  const preview = await execute('archive', code)
+  assert.match(preview, /已精简 architect_codemode/)
+  assert.ok(Buffer.byteLength(preview) <= 8192)
+  assert.doesNotMatch(preview, /hidden-marker/)
+  const full = await execute('explicit', '// @options: {"max_output_tokens":4096}\n' + code)
+  assert.equal(full, '甲'.repeat(3000) + '\nhidden-marker\n' + '乙'.repeat(3000))
+  const lookup = await execute('lookup', `
+    const { items } = await tools.devflow_obs_list({})
+    const { id } = items[0]
+    const { matches } = await tools.devflow_obs_search({ id, query: "hidden-marker" })
+    const page = await tools.devflow_obs_recall({ id, offset: matches[0].offset })
+    return [items.length, id, matches[0].line, page.text.startsWith("hidden-marker")]
+  `)
+  assert.deepEqual(JSON.parse(lookup), [1, preview.match(/df_[a-f0-9]{24}/)[0], 2, true])
 })
 
 scriptTest('默认 8 KiB 预算合并 text 和返回值，保留完整的 UTF-8 字符和截断提示', async ({ run }) => {

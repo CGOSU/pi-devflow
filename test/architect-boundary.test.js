@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import { createExtensionHarness, emitExtensionEvent, callToolCall } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
+import { OBSERVATION_TOOLS } from '../src/observation-tools.ts'
 import { createWorkflowState, requestWorkflowReplan } from '../src/workflow.ts'
 import {
   ARCHITECT_ALLOWED_ACTIONS_TEXT,
@@ -136,6 +137,7 @@ test('architect 只允许明确的本地只读工具，对执行、MCP、协作�
     'browser',
     'codemode',
     'architect_codemode',
+    ...OBSERVATION_TOOLS,
     'file_review',
     'shell',
     'bash',
@@ -265,6 +267,47 @@ test('架构师只能在顶层切角和规划，受限脚本不对执行角色�
   assertArchitectBlocked(await callToolCall(h, 'architect_codemode'), 'developer-test')
   assert.equal(await callToolCall(h, 'codemode'), undefined)
 })
+
+test('架构只读脚本仅能调用与两个路由入口同源的 DevFlow 归档查询', () => withTempDirectory(async (cwd) => {
+  const sourceInfo = { source: 'local', path: '/devflow/index.ts', scope: 'user' }
+  const controls = ['switch_role', 'task_workflow'].map(name => ({ name, sourceInfo }))
+  const script = { name: 'architect_codemode', exposure: 'model-only', sourceInfo }
+  const names = OBSERVATION_TOOLS
+  const queries = names.map(name => ({ name, exposure: 'codemode', sourceInfo, annotations: { readOnlyHint: true, openWorldHint: false } }))
+  const allTools = [...queries, ...controls, script]
+  const h = architectHarness({ cwd, trusted: true, allTools, activeTools: [...controls, script].map(tool => tool.name) })
+  await emitExtensionEvent(h, 'session_start')
+  await h.tools.find(tool => tool.name === 'switch_role').execute('arch', { role: 'architect' }, undefined, undefined, h.context)
+  h.context.tools = queries
+  const batch = h.tools.find(tool => tool.name === script.name)
+  const result = await batch.execute('batch', { code: 'return ALL_TOOLS.map(tool => tool.name)' }, undefined, undefined, h.context)
+  assert.equal(result.isError, false, result.content[0].text)
+  assert.deepEqual(JSON.parse(result.content[0].text), names)
+  const nested = name => callToolCall(h, name, {}, { parentToolCallId: 'batch' })
+  for (const name of names)
+    assert.equal(await nested(name), undefined, name)
+  for (const change of [
+    { sourceInfo: undefined },
+    { sourceInfo: { ...sourceInfo, path: '/override/index.ts' } },
+    { sourceInfo: { ...sourceInfo, source: 'builtin:mcp' } },
+    { namespace: { name: 'mcp__docs' } },
+    { reachesTools: () => 'all' },
+    { annotations: undefined },
+    { exposure: 'direct' },
+  ]) {
+    allTools[0] = { ...queries[0], ...change }
+    assertArchitectBlocked(await nested(names[0]), names[0])
+  }
+  allTools[0] = queries[0]
+  for (const control of controls) {
+    control.sourceInfo = { ...sourceInfo, path: '/override/index.ts' }
+    assertArchitectBlocked(await nested(names[0]), control.name)
+    control.sourceInfo = sourceInfo
+  }
+  await emitExtensionEvent(h, 'input', { source: 'interactive', text: '停止工作' })
+  assertArchitectBlocked(await nested(names[0]), names[0])
+  await emitExtensionEvent(h, 'session_shutdown')
+}))
 
 test('架构师动态发现已授权来源的本地查询，注册变更、MCP 或只读自报不能扩大权限', async (t) => {
   const name = 'local_lookup'

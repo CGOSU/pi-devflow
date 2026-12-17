@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { OBSERVATION_TOOLS } from '../../src/observation-tools.ts'
 import { type EXTENSION_READ_ONLY_TOOLS, isArchitectReadOnlyTool, isCoreReadOnlyTool, resolveArchitectReadOnlyTools } from '../../src/tool-classification.ts'
 import { isRecord } from '../../src/value-guards.ts'
 import { workflowReplanIdentity } from '../../src/workflow.ts'
@@ -56,7 +57,7 @@ function trustedQueries(): Record<string, unknown> {
   return {}
 }
 
-function localQuery(tool: Tool, trusted: Record<string, unknown>) {
+function localQuery(tool: Tool, trusted: Record<string, unknown>, tools: Tool[]) {
   const { name, annotations, sourceInfo } = tool
   if (reserved.has(name) || /mcp/i.test(name) || tool.namespace || tool.reachesTools
     || tool.exposure === 'hidden' || sourceInfo?.path === 'builtin:mcp' || /mcp/i.test(sourceInfo?.source ?? '')
@@ -64,6 +65,10 @@ function localQuery(tool: Tool, trusted: Record<string, unknown>) {
     return false
   if (isCoreReadOnlyTool(name))
     return !sourceInfo || sourceInfo.path === `builtin:${name}`
+  if (OBSERVATION_TOOLS.some(query => query === name))
+    return tool.exposure === 'codemode' && annotations?.readOnlyHint === true && annotations.openWorldHint === false
+      && typeof sourceInfo?.path === 'string' && isAbsolute(sourceInfo.path)
+      && ['switch_role', 'task_workflow'].every(entry => devflowEntryPath(tools.find(item => item.name === entry)) === sourceInfo.path)
   if (sourceInfo?.scope !== 'user' || typeof sourceInfo.path !== 'string' || !isAbsolute(sourceInfo.path))
     return false
   if (Object.hasOwn(queryProviders, name) && queryProviders[name as keyof typeof queryProviders].test(sourceInfo.source))
@@ -75,7 +80,7 @@ function localQuery(tool: Tool, trusted: Record<string, unknown>) {
 export function architectInspectionToolNames(pi?: Registry): string[] {
   const tools = pi?.getAllTools?.() ?? []
   const trusted = trustedQueries()
-  const allowed = tools.filter(tool => localQuery(tool, trusted)).map(tool => tool.name)
+  const allowed = tools.filter(tool => localQuery(tool, trusted, tools)).map(tool => tool.name)
   const names = resolveArchitectReadOnlyTools(allowed)
   // An override under a core name must not inherit the built-in's authority.
   return names.filter(name => !tools.some(tool => tool.name === name) || allowed.includes(name))
@@ -85,8 +90,9 @@ export function architectInspectionToolNames(pi?: Registry): string[] {
 export function isArchitectInspectionTool(pi: Registry, name: string) {
   if (!pi.getAllTools)
     return isArchitectReadOnlyTool(name)
-  const tool = pi.getAllTools().find(item => item.name === name)
-  return tool ? localQuery(tool, trustedQueries()) : isCoreReadOnlyTool(name)
+  const tools = pi.getAllTools()
+  const tool = tools.find(item => item.name === name)
+  return tool ? localQuery(tool, trustedQueries(), tools) : isCoreReadOnlyTool(name)
 }
 
 // Scope this view to one synchronous decision. Re-read the registry after every
@@ -127,6 +133,13 @@ function architectDirectQueries(pi: ArchitectToolRegistry, coreOnly: boolean) {
     .join('、') || '无'
 }
 
+function devflowEntryPath(tool?: Tool) {
+  if (!tool?.sourceInfo?.path || tool.namespace || tool.reachesTools
+    || tool.sourceInfo.path === 'builtin:mcp' || /mcp/i.test(tool.sourceInfo.source ?? ''))
+    return undefined
+  return tool.sourceInfo.path
+}
+
 // A different extension may register an existing name. Devflow's privileged
 // entry points must share the registration source of its routing tools.
 export function isDevflowEntry(pi: Pick<ExtensionAPI, 'getAllTools'>, name: string) {
@@ -134,11 +147,10 @@ export function isDevflowEntry(pi: Pick<ExtensionAPI, 'getAllTools'>, name: stri
   if (!tools)
     return name === 'switch_role' || name === 'task_workflow'
   const tool = tools.find(tool => tool.name === name)
-  if (!tool?.sourceInfo?.path || tool.namespace || tool.reachesTools)
+  if (!tool || !devflowEntryPath(tool))
     return false
   const anchor = name === 'switch_role' ? 'task_workflow' : 'switch_role'
-  return tool.sourceInfo.path !== 'builtin:mcp' && !/mcp/i.test(tool.sourceInfo.source ?? '')
-    && tool.sourceInfo.path === tools.find(item => item.name === anchor)?.sourceInfo?.path
+  return tool.sourceInfo.path === tools.find(item => item.name === anchor)?.sourceInfo?.path
     && (name !== ARCHITECT_CODEMODE || tool.exposure === 'model-only')
 }
 

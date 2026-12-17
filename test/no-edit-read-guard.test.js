@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { NO_EDIT_READ_THRESHOLD as threshold, registerNoEditReadGuard } from '../extensions/no-edit-read-guard.ts'
 
-function fixture() {
+function fixture(willPreview) {
   const handlers = new Map()
-  registerNoEditReadGuard({ on: (name, fn) => handlers.set(name, [...(handlers.get(name) ?? []), fn]) })
+  registerNoEditReadGuard({ on: (name, fn) => handlers.set(name, [...(handlers.get(name) ?? []), fn]) }, willPreview)
   let id = 0
   async function emit(name, event) {
     let result
@@ -23,6 +23,14 @@ function fixture() {
 }
 
 const page = (body, end, total) => end === total ? body : `${body}\n\n[${total - end} more lines in file. Use offset=${end + 1} to continue.]`
+
+test('精简预览不把中间正文标记为模型已读', async () => {
+  const f = fixture((id, body) => id === '1' && body.includes('middle'))
+  await f.read('a'.repeat(5000) + '\nmiddle\n' + 'b'.repeat(5000))
+  for (let n = 0; n < threshold; n++)
+    assert.equal(await f.read(page('middle', 2, 3), { path: 'a', offset: 2 }), undefined)
+  assert.match((await f.read(page('middle', 2, 3), { path: 'a', offset: 2 })).content[1].text, /NO_EDIT_PROGRESS/)
+})
 
 test('different pages and partly new ranges are progress, even when lines have identical text; covered subranges get only bounded soft hints', async () => {
   const f = fixture()
