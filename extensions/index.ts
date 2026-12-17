@@ -18,6 +18,7 @@ import { registerActivityStatusSources } from './activity-status-registration.ts
 import { guardArchitectToolCall } from './role/architect-boundary.ts'
 import { registerArchitectCodemode } from './role/architect-codemode.ts'
 import { registerObservations } from './observations.ts'
+import { registerObservationUsage } from './session/observation-usage.ts'
 import { architectReadGuidance, checkArchitectTool } from './role/architect-permissions.ts'
 import { createRoleToolVisibility } from './role/role-tool-visibility.ts'
 import { createDocsBoundary } from './role/docs-boundary.ts'
@@ -326,6 +327,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
 
   registerProjectTool(pi, loadScaffoldRuntime)
   const { archiveScript, willPreviewRead } = registerObservations(pi, runtimeState)
+  registerObservationUsage(pi)
   registerNoEditReadGuard(pi, willPreviewRead)
   registerArchitectCodemode(pi, runtimeState, prepareLoadout, archiveScript)
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runToolCall } from '@earendil-works/pi-agent-core'
 import { OBSERVATION_TOOLS } from '../src/observation-tools.ts'
+import { observationUsage } from '../extensions/session/observation-usage.ts'
 import { callToolCall, createExtensionHarness, emitExtensionEvent, emitToolResult } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
 
@@ -155,6 +156,10 @@ scriptTest('架构脚本默认精简长结果，后续脚本可回查原文，�
     return [items.length, id, matches[0].line, page.text.startsWith("hidden-marker")]
   `)
   assert.deepEqual(JSON.parse(lookup), [1, preview.match(/df_[a-f0-9]{24}/)[0], 2, true])
+  const original = Math.ceil(Buffer.byteLength(full) / 4)
+  const projected = Math.ceil(Buffer.byteLength(preview) / 4)
+  assert.deepEqual(observationUsage(h.context), { count: 1, nested: 0, original, preview: projected, saved: original - projected })
+  assert.doesNotMatch(preview, /预计节省|previewBytes/)
 })
 
 scriptTest('默认 8 KiB 预算合并 text 和返回值，保留完整的 UTF-8 字符和截断提示', async ({ run }) => {

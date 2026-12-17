@@ -69,9 +69,17 @@ function accessScope(pi: ExtensionAPI, state: RuntimeStateView, ctx: ExtensionCo
 
 export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView) {
   const binding = workflowRunBinding(state)
-  type Root = { name: string, scope: string, run: ReturnType<typeof binding.capture>, stop: number, pending?: { text: string, preview: string } }
+  type Root = {
+    name: string
+    scope: string
+    run: ReturnType<typeof binding.capture>
+    stop: number
+    nestedCount: number
+    pending?: { text: string, preview: string }
+  }
   const roots = new Map<string, Root>()
   const children = new Map<string, { parent: string, name: string }>()
+  const cache = new WeakMap<ReturnType<typeof observationRecord>, { id: string, text: string }>()
   function reset() {
     roots.clear()
     children.clear()
@@ -97,7 +105,7 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView) 
       return
     const access = accessScope(pi, state, ctx)
     if (access && (!scripts.has(name) || access.script === name))
-      roots.set(id, { name, scope: access.scope, run: binding.capture(ctx), stop: state.userStopGeneration })
+      roots.set(id, { name, scope: access.scope, run: binding.capture(ctx), stop: state.userStopGeneration, nestedCount: 0 })
   })
 
   registerObservationTools(pi, (ctx, callId, name) => {
@@ -135,7 +143,19 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView) 
         if (current(ctx, rootId) !== root)
           return
       }
+      // Reuse the archive entry for TUI rendering. No extra history entries or
+      // changes to the tool's content, details, schema or provider-facing preview.
+      if (!parent) {
+        const preview = root.pending?.preview ?? previewText(text, record.id, name)
+        record.previewBytes = Buffer.byteLength(preview)
+        if (root.nestedCount)
+          record.nestedCount = root.nestedCount
+        if (storage === 'session')
+          cache.set(record, { id: record.id, text: preview })
+      }
       pi.appendEntry(OBSERVATION_ENTRY, record)
+      if (parent)
+        root.nestedCount++
     }
     catch {
       // A failed archive must never suppress output or change a tool's status.
@@ -148,7 +168,6 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView) 
 
   // Run after role selection and evidence checks. A preview is immutable from
   // the first provider request. Never re-pack an old, unmarked tool result.
-  const cache = new WeakMap<ReturnType<typeof observationRecord>, { id: string, text: string }>()
   pi.on('context_with_system', (event, ctx) => {
     if (!ctx.isProjectTrusted?.())
       return

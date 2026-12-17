@@ -208,6 +208,8 @@ return source.split('\n').filter(line => line.includes('workflowReplanIdentity')
 
 受信任项目启用对应脚本入口后，DevFlow 会为超过 8 KiB、至多 4 MiB 的受支持成功文本生成预览。模型从第一次请求就收到首尾、关键报错片段和归档编号。脚本内的读取仍拿到工具实际返回的全文。后续请求沿用相同预览，避免因延迟精简而改变提示词前缀。
 
+Pi 终端会在精简结果旁显示原文和预览的估算 token 数、节省量与比例。在 `/devflow` → **运行诊断** 可查看当前会话分支的合计和嵌套归档次数。这些数字只在界面显示，不会加入模型请求。
+
 在 `codemode` 或 `architect_codemode` 中可按编号检索，或先用 `await tools.devflow_obs_list({})` 找到最近的结果。例如，查看最近一份归档中首个包含 `TypeError` 的片段。
 
 ```js

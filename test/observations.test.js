@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { visibleWidth } from '@earendil-works/pi-tui'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { registerObservations } from '../extensions/observations.ts'
+import { OBSERVATION_ENTRY } from '../extensions/session/observation-archive.ts'
+import { observationUsage, registerObservationUsage } from '../extensions/session/observation-usage.ts'
 import { withTempDirectory } from './support/temp-directory.js'
 
 const text = 'head\n' + '中'.repeat(3000) + '\nMIDDLE\n' + 'x'.repeat(8800) + 'tail'
@@ -11,6 +14,7 @@ function fixture(dir) {
   const state = createExtensionRuntimeState()
   const events = new Map()
   const tools = new Map()
+  const renderers = new Map()
   const branch = []
   const ctx = {
     cwd: dir,
@@ -26,10 +30,12 @@ function fixture(dir) {
     getActiveTools: () => ['codemode', 'read'],
     getThinkingLevel: () => 'high',
     registerTool: tool => tools.set(tool.name, tool),
+    registerEntryRenderer: (type, render) => renderers.set(type, render),
     on: (name, fn) => events.set(name, fn),
     appendEntry: (customType, data) => branch.push({ type: 'custom', id: 'ref-' + branch.length, customType, data }),
   }
   registerObservations(pi, state)
+  registerObservationUsage(pi)
   const emit = (name, data) => events.get(name)(data, ctx)
   const start = (toolName, toolCallId, input = {}) => {
     branch.push({ type: 'message', id: 'owner-' + toolCallId, message: { role: 'assistant', content: [{ type: 'toolCall', name: toolName, id: toolCallId, arguments: input }] } })
@@ -49,8 +55,74 @@ function fixture(dir) {
     emit('tool_call', { toolName, input, toolCallId, parentToolCallId })
     return tools.get(toolName).execute(toolCallId, input, undefined, undefined, ctx)
   }
-  return { branch, ctx, state, pi, start, finish, project, query, emit }
+  const render = entry => renderers.get(OBSERVATION_ENTRY)(entry, {}, { fg: (_color, text) => text })
+  return { branch, ctx, state, pi, start, finish, project, query, emit, render }
 }
+
+test('精简估算仅在工具行展示，重复投影、渲染和分支切换不增加计数', async () => {
+  const h = fixture()
+  const empty = { count: 0, nested: 0, original: 0, preview: 0, saved: 0 }
+  h.start('read', 'one')
+  const message = await h.finish('read', 'one')
+  const entry = h.branch.find(item => item.customType === OBSERVATION_ENTRY)
+  const stored = structuredClone(h.branch)
+  const preview = h.project([message])[0]
+  const original = Math.ceil(Buffer.byteLength(text) / 4)
+  const projected = Math.ceil(Buffer.byteLength(preview.content[0].text) / 4)
+  const expected = { count: 1, nested: 0, original, preview: projected, saved: original - projected }
+  for (const width of [112, 72, 46, 30]) {
+    const parts = h.render(entry).render(width)
+    assert.ok(parts.every(line => visibleWidth(line) <= width))
+    assert.match(parts.join(' '), /DevFlow · read.*tokens.*预计节省/)
+    assert.equal(parts.join(' ').includes(expected.saved.toLocaleString('en-US')), true)
+    assert.deepEqual(observationUsage(h.ctx), expected)
+    assert.deepEqual(h.project([message]), [preview])
+  }
+  assert.deepEqual(h.branch, stored)
+  assert.doesNotMatch(JSON.stringify(preview), /预计节省|previewBytes/)
+  h.branch.push(structuredClone(entry))
+  assert.deepEqual(observationUsage(h.ctx), expected)
+  h.branch.push({ type: 'context_edit', targetId: 'result-one' })
+  assert.deepEqual(observationUsage(h.ctx), empty)
+  h.branch.splice(0)
+  assert.deepEqual(observationUsage(h.ctx), empty)
+  h.branch.push(...stored)
+  assert.deepEqual(observationUsage(h.ctx), expected)
+  for (const invalid of [undefined, -1, 0, Number.NaN, 1.5, '100', 8193]) {
+    entry.data.previewBytes = invalid
+    assert.equal(h.render(entry), undefined)
+  }
+  const legacy = h.branch.find(row => row.type === 'custom')
+  delete legacy.data.previewBytes
+  assert.deepEqual(observationUsage(h.ctx), empty)
+  assert.deepEqual(h.project([message]), [preview])
+})
+
+test('Code Mode 同批嵌套归档单列，只有外层预览显示一次节省，回查不携带统计', () => withTempDirectory(async (dir) => {
+  const h = fixture(dir)
+  h.start('codemode', 'root')
+  const calls = []
+  for (const toolName of ['read', 'grep']) {
+    const id = 'root/' + (calls.length + 1)
+    const event = { toolName, parentToolCallId: 'root', toolCallId: id }
+    h.emit('tool_call', event)
+    await h.emit('tool_execution_end', { ...event, result: { content: content(text) }, isError: false })
+    calls.push({ name: toolName, id, durationMs: 1, status: 'ok', arguments: {} })
+  }
+  const message = await h.finish('codemode', 'root', { nestedCalls: { complete: true, calls } })
+  const entries = h.branch.filter(item => item.type === 'custom')
+  assert.equal(entries.length, 3)
+  assert.equal(h.render(entries[0]), undefined)
+  assert.equal(h.render(entries[1]), undefined)
+  assert.match(h.render(entries[2]).render(112).join(''), /codemode · 嵌套归档 2 项.*预计节省/)
+  const original = Math.ceil(Buffer.byteLength(text) / 4)
+  const preview = Math.ceil(Buffer.byteLength(h.project([message])[0].content[0].text) / 4)
+  assert.deepEqual(observationUsage(h.ctx), { count: 1, nested: 2, original, preview, saved: original - preview })
+  h.start('codemode', 'batch')
+  const list = (await h.query('list')).structuredContent
+  assert.equal(list.items.length, 3)
+  assert.doesNotMatch(JSON.stringify(list), /previewBytes|nestedCount|预计节省/)
+}))
 
 test('首次模型投影精简原生脚本和状态查询，历史消息、原始证据、失败与变更类结果保持原样', async () => {
   const h = fixture()

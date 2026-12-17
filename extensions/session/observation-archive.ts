@@ -10,7 +10,14 @@ export const OBSERVATION_ENTRY = 'pi-devflow-observation-v1'
 
 type Result = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'toolResult' }>
 type Source = { scope: string, root: string, call: string, tool: string }
-type Observation = Source & { id: string, bytes: number, storage: 'session' | 'file' }
+type Observation = Source & {
+  id: string
+  bytes: number
+  storage: 'session' | 'file'
+  // Local display metadata. Older entries and unabridged child calls have neither.
+  previewBytes?: number
+  nestedCount?: number
+}
 type Archived = { record: Observation, result: Result }
 
 export function observationId(source: Source, text: string) {
@@ -35,7 +42,7 @@ export function observationText(result: Pick<ToolResultEvent, 'content' | 'isErr
   return lines.join('\n')
 }
 
-function isObservation(data: unknown): data is Observation {
+export function isObservation(data: unknown): data is Observation {
   return isRecord(data) && typeof data.scope === 'string' && typeof data.root === 'string'
     && typeof data.call === 'string' && typeof data.tool === 'string'
     && typeof data.id === 'string' && /^df_[a-f0-9]{24}$/.test(data.id)
@@ -65,6 +72,14 @@ export function sessionPreviews(branch: SessionEntry[]) {
 // or private files for script data that never appears in the conversation.
 export function branchObservations(branch: SessionEntry[], scope: string, id?: string): Archived[] {
   const records = recordsOnBranch(branch).filter(row => row.scope === scope && (id === undefined || row.id === id))
+  return settledObservations(branch, records)
+}
+
+export function observationsForDisplay(branch: SessionEntry[]) {
+  return settledObservations(branch, recordsOnBranch(branch)).map(item => item.record)
+}
+
+function settledObservations(branch: SessionEntry[], records: Observation[]): Archived[] {
   if (!records.length)
     return []
   const roots = new Set(records.map(record => record.root))

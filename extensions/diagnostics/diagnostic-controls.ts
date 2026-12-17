@@ -19,6 +19,7 @@ import {
   type DiagnosticFile,
 } from './diagnostic-layout.ts'
 import { isGlobalDiagnosticEvent } from './global-diagnostics.ts'
+import { formatObservationSavings, observationUsage } from '../session/observation-usage.ts'
 import { showMenu, isMenuBack, MENU_BACK } from '../ui.ts'
 
 type Scope = DiagnosticScope
@@ -34,6 +35,19 @@ const validScope = (scope: string | undefined): scope is Scope => scope === 'pro
 const invalidScope = { ok: false, code: 'INVALID_SCOPE', message: '请选择项目、全局或详细交接日志范围。' } as const
 const categories = new Set(['initialization', 'command', 'role-switch', 'workflow-control', 'runtime-recovery', 'workflow-rejection', 'outcome-unknown', 'delivery', 'business-rejection', 'tool-failure', 'provider-http', 'assistant-failure', 'compaction-failure', 'suspected-loop', 'suspected-slow', 'context-budget', 'runtime-failure', 'delivery-failure', 'suspected-stall'])
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+
+function observationSummary(ctx: ExtensionCommandContext) {
+  if (ctx.mode !== 'tui')
+    return
+  const usage = observationUsage(ctx)
+  return [
+    `当前会话分支 · 累计精简 ${usage.count} 次 · 嵌套归档 ${usage.nested} 项`,
+    formatObservationSavings(usage),
+    '按 UTF-8 字节数 ÷ 4 分别向上取整，费用以账单为准。',
+    '仅计首次精简，嵌套归档不另计，未扣除回查消耗。',
+  ]
+}
+
 function safeRecord(line: string): Result<Record<string, unknown>> {
   let value: unknown
   try {
@@ -307,7 +321,7 @@ export function createDiagnosticControls(deps: {
       { value: 'clear', label: '清理诊断日志', description: '选择范围后再次确认；不清理工作流或 Pi 会话' },
       { value: 'resume', label: '恢复诊断记录', description: '仅探测目标并接收后续新事件，不重放任务' },
       { value: MENU_BACK, label: '← 返回' },
-    ])
+    ], { summary: observationSummary(ctx) })
     if (!selected || isMenuBack(selected))
       return
     if (!current())

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { OBSERVATION_TOOLS } from '../src/observation-tools.ts'
+import { observationUsage } from '../extensions/session/observation-usage.ts'
 import { withTempDirectory } from './support/temp-directory.js'
 
 const batch = code => fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' })
@@ -42,6 +43,7 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
   await resourceLoader.reload()
   const { session, extensionsResult } = await createAgentSession({ cwd, agentDir: cwd, model: provider.getModel(), resourceLoader, sessionManager, settingsManager })
   const requests = []
+  let totals
   try {
     assert.deepEqual(extensionsResult.errors, [])
     await session.bindExtensions({})
@@ -89,6 +91,12 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
     const scriptPreview = requests.at(-1).find(item => item.role === 'toolResult' && item.toolCallId === script.toolCallId)
     assert.match(scriptPreview.content[0].text, /已精简 codemode/)
     assert.doesNotMatch(scriptPreview.content[0].text, /hidden-in-script/)
+    const tokens = text => Math.ceil(Buffer.byteLength(text) / 4)
+    const original = tokens(source) + tokens(script.content.map(part => part.text).join('\n'))
+    const projected = tokens(preview) + tokens(scriptPreview.content[0].text)
+    totals = { count: 2, nested: 1, original, preview: projected, saved: original - projected }
+    assert.deepEqual(observationUsage({ sessionManager }), totals)
+    assert.doesNotMatch(JSON.stringify(requests), /previewBytes|nestedCount|预计节省|累计精简/)
     assert.equal(nested.nestedCalls.complete, true)
     assert.equal(nested.nestedCalls.calls[0].name, 'read')
     assert.deepEqual(JSON.parse(nested.content.at(-1).text), { full: true, names: OBSERVATION_TOOLS })
@@ -140,6 +148,7 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
     const last = reopened.getBranch().findLast(entry => entry.type === 'message' && entry.message.role === 'toolResult').message
     assert.equal(last.isError, false, last.content.at(-1).text)
     assert.deepEqual(JSON.parse(last.content.at(-1).text), [['codemode', 1], ['read', 1], ['read', 1]])
+    assert.deepEqual(observationUsage({ sessionManager: reopened }), totals)
   }
   finally {
     resumed.session.dispose()
