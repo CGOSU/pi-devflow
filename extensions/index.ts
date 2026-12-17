@@ -17,6 +17,8 @@ import { createRoleRuntime } from './role/role-runtime.ts'
 import { registerActivityStatusSources } from './activity-status-registration.ts'
 import { guardArchitectToolCall } from './role/architect-boundary.ts'
 import { registerArchitectCodemode } from './role/architect-codemode.ts'
+import { registerObservations } from './observations.ts'
+import { registerObservationUsage } from './session/observation-usage.ts'
 import { architectReadGuidance, checkArchitectTool } from './role/architect-permissions.ts'
 import { createRoleToolVisibility } from './role/role-tool-visibility.ts'
 import { createDocsBoundary } from './role/docs-boundary.ts'
@@ -205,7 +207,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   createDocsBoundary(pi, ctx => roleRuntime.activeRoleFor(ctx)?.role)
   registerAbnormalToolGuard(pi, ctx => userControl.suspend(ctx, 'abnormal-tool-arguments'))
   registerEditGuard(pi)
-  registerNoEditReadGuard(pi)
   workflowReport = createWorkflowReport(runtimeState, {
     roleRuntime,
     activityStatus,
@@ -325,7 +326,10 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
 
   registerProjectTool(pi, loadScaffoldRuntime)
-  registerArchitectCodemode(pi, runtimeState, prepareLoadout)
+  const { archiveScript, willPreviewRead } = registerObservations(pi, runtimeState)
+  registerObservationUsage(pi)
+  registerNoEditReadGuard(pi, willPreviewRead)
+  registerArchitectCodemode(pi, runtimeState, prepareLoadout, archiveScript)
 
   registerWorkflowTool(pi, runtimeState, {
     prepareLoadout,

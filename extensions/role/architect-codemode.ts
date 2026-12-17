@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { CodemodeResult, CodemodeTool } from '@earendil-works/pi-codemode'
 import { Type } from 'typebox'
 import type { RuntimeStateView } from '../runtime-state.ts'
@@ -30,7 +30,7 @@ function output(text: string, isError: boolean, tokens?: number) {
   return { content: [{ type: 'text' as const, text: boundedOutput(text, tokens) }], isError, details: {} }
 }
 
-function scriptOutput(result: CodemodeResult, tokens?: number) {
+function scriptOutput(result: CodemodeResult, archive: (text: string) => string | undefined, tokens?: number) {
   const lines: string[] = []
   if (!result.ok)
     lines.push(result.error.message)
@@ -44,7 +44,10 @@ function scriptOutput(result: CodemodeResult, tokens?: number) {
   }
   if (result.ok && result.value !== undefined)
     lines.push(typeof result.value === 'string' ? result.value : JSON.stringify(result.value))
-  return output(lines.join('\n'), !result.ok || failed.length > 0, tokens)
+  const text = lines.join('\n')
+  const isError = !result.ok || failed.length > 0
+  const preview = !isError && tokens === undefined ? archive(text) : undefined
+  return output(preview ?? text, isError, tokens)
 }
 
 function querySources(registry: ArchitectToolRegistry) {
@@ -78,7 +81,12 @@ function inspectionTools(ctx: ExtensionToolContext, checkAccess: () => Architect
   }))
 }
 
-export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateView, prepareLoadout: ToolDefinition['prepareLoadout']) {
+export function registerArchitectCodemode(
+  pi: ExtensionAPI,
+  state: RuntimeStateView,
+  prepareLoadout: ToolDefinition['prepareLoadout'],
+  archive: (ctx: ExtensionContext, id: string, text: string) => string | undefined,
+) {
   const binding = workflowRunBinding(state)
   pi.registerTool({
     name: ARCHITECT_CODEMODE,
@@ -88,7 +96,7 @@ export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateV
     executionMode: 'sequential',
     description: 'Combine local queries in one read-only QuickJS async body. Use ALL_TOOLS and await tools.read({path}). Filter in the script. Emit only relevant paths, line numbers and excerpts via text(value) or return. Default total output is 8 KiB UTF-8.',
     parameters: Type.Object({ code: Type.String({ minLength: 1, maxLength: 65536 }) }),
-    async execute(_id, { code }, signal, _onUpdate, ctx) {
+    async execute(id, { code }, signal, _onUpdate, ctx) {
       try {
         const scope = binding.capture(ctx)
         const stopGeneration = state.userStopGeneration
@@ -113,7 +121,7 @@ export function registerArchitectCodemode(pi: ExtensionAPI, state: RuntimeStateV
         try {
           const result = await sandbox.execute(source.code, { signal: cancellation })
           checkAccess()
-          return scriptOutput(result, source.options.maxOutputTokens)
+          return scriptOutput(result, text => archive(ctx, id, text), source.options.maxOutputTokens)
         }
         finally {
           await sandbox.close()

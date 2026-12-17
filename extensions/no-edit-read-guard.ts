@@ -49,7 +49,7 @@ function trimOldest<K, V>(map: Map<K, V>, max: number) {
 }
 
 /** Advisory only. Never infer what a script returned from its source or its nested calls. */
-export function registerNoEditReadGuard(pi: Pick<ExtensionAPI, 'on'>) {
+export function registerNoEditReadGuard(pi: Pick<ExtensionAPI, 'on'>, willPreview?: (callId: string, text: string) => boolean) {
   const files = new Map<string, FileCoverage>()
   const pending = new Map<string, number>()
   let clock = 0
@@ -92,6 +92,7 @@ export function registerNoEditReadGuard(pi: Pick<ExtensionAPI, 'on'>) {
     const details = event.details
     const nativeDetails = details === undefined || (details !== null && typeof details === 'object' && !Array.isArray(details) && Object.keys(details).every(key => key === 'truncation'))
     const page = event.isError === false && nativeDetails && event.structuredContent === undefined && part?.type === 'text' && typeof part.text === 'string'
+      && !willPreview?.(event.toolCallId, part.text)
       ? visiblePage(part.text, offset, limit)
       : undefined
     if (!page) {

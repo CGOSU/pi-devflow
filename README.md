@@ -204,6 +204,26 @@ return source.split('\n').filter(line => line.includes('workflowReplanIdentity')
 
 脚本内用 `ALL_TOOLS` 查看实际可用的查询。正常重规划中，一批工具被拒只计一轮。获得有效查询结果会清零，连续三轮被拒且没有有效查询才停止自动续跑。详见[权限和其他本地查询的配置](docs/role-continuity.md#本地只读查询)。
 
+### Code Mode 结果归档
+
+受信任项目启用对应脚本入口后，DevFlow 会为超过 8 KiB、至多 4 MiB 的受支持成功文本生成预览。模型从第一次请求就收到首尾、关键报错片段和归档编号。脚本内的读取仍拿到工具实际返回的全文。后续请求沿用相同预览，避免因延迟精简而改变提示词前缀。
+
+Pi 终端会在精简结果旁显示原文和预览的估算 token 数、节省量与比例。在 `/devflow` → **运行诊断** 可查看当前会话分支的合计和嵌套归档次数。这些数字只在界面显示，不会加入模型请求。
+
+在 `codemode` 或 `architect_codemode` 中可按编号检索，或先用 `await tools.devflow_obs_list({})` 找到最近的结果。例如，查看最近一份归档中首个包含 `TypeError` 的片段。
+
+```js
+const { items } = await tools.devflow_obs_list({})
+if (items.length) {
+  const { id } = items[0]
+  const { matches } = await tools.devflow_obs_search({ id, query: 'TypeError' })
+  if (matches.length)
+    text((await tools.devflow_obs_recall({ id, offset: matches[0].offset })).text)
+}
+```
+
+归档仅供当前会话分支、职责与任务回查。部分原文保存在 Pi 会话目录，详见[归档范围与清理](docs/role-continuity.md#工具结果归档)。使用 SoL-Pi 时可关闭其 `observationPack`，避免重复处理。
+
 ### 模型和推理强度
 
 以下两种策略均自动应用。切换角色、模型和推理强度时无需额外确认。
