@@ -77,6 +77,10 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
           const reportId = prepareDelivery(_toolCallId, view?.finalTask?.id)
           if (reportId && view)
             view.reportId = reportId
+          // Only turn_end can opt back into a model explanation after seeing
+          // the complete, persisted tool batch and the actual request usage.
+          if (reportId)
+            return { ...result, terminate: true }
         }
         if (params.action !== 'status' || signal?.aborted)
           return result

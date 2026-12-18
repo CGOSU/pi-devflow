@@ -101,9 +101,14 @@ export function createRuntimeRoutingContext(
   }
   let anchorScope: string | undefined
   let anchors: RuntimeDeltaAnchor[] = []
+  function continuingHistory() {
+    return state.workflowState?.status === 'completed' && !state.roleRecoveryPending && !state.roleRecoveryPersistenceFailed
+  }
   function beforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
-    anchorScope = undefined
-    anchors = []
+    if (!continuingHistory()) {
+      anchorScope = undefined
+      anchors = []
+    }
     if (!event.systemPromptOptions?.sections)
       return
     const sections = event.systemPromptOptions.sections
@@ -154,16 +159,24 @@ export function createRuntimeRoutingContext(
 
     const validAnchors: RuntimeDeltaAnchor[] = []
     for (const anchor of anchors) {
-      if (anchor.index <= latestSystemIndex || anchor.index > messages.length)
+      if (anchor.index > messages.length || (anchor.index <= latestSystemIndex && !continuingHistory()))
         break
       if (prefixBoundarySignature(messages, anchor.index) !== anchor.boundary)
         break
+      const existing = messages[anchor.index]
+      if (existing?.role === 'system' && existing.sections?.[SECTION_KEY] === anchor.message.sections?.[SECTION_KEY])
+        continue
       validAnchors.push(anchor)
     }
 
     const section = buildRuntimeSection(state, ctx, deps)
     const formatted = formatRuntimeSection(latestRuntime, section)
-    const effectiveRuntime = validAnchors.at(-1)?.message.sections?.[SECTION_KEY] ?? latestRuntime
+    // A later Pi system update supersedes an earlier delta without removing
+    // it from the history seen by the previous request.
+    function runtimeAt(anchor?: RuntimeDeltaAnchor) {
+      return anchor && anchor.index > latestSystemIndex ? anchor.message.sections?.[SECTION_KEY] : latestRuntime
+    }
+    const effectiveRuntime = runtimeAt(validAnchors.at(-1))
 
     if (effectiveRuntime !== formatted) {
       const last = messages.at(-1) as { timestamp?: number } | undefined
@@ -179,9 +192,7 @@ export function createRuntimeRoutingContext(
         message: delta,
       }
       if (validAnchors.at(-1)?.index === messages.length) {
-        const priorRuntime = validAnchors.length > 1
-          ? validAnchors[validAnchors.length - 2].message.sections?.[SECTION_KEY]
-          : latestRuntime
+        const priorRuntime = runtimeAt(validAnchors.at(-2))
         if (priorRuntime === formatted)
           validAnchors.pop()
         else validAnchors[validAnchors.length - 1] = entry
@@ -191,9 +202,9 @@ export function createRuntimeRoutingContext(
       }
     }
 
+    anchors = validAnchors
     if (validAnchors.length === 0)
       return
-    anchors = validAnchors
 
     const updated: ContextMessage[] = []
     let anchorCursor = 0

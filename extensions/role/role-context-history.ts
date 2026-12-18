@@ -1,9 +1,23 @@
-import { DEFAULT_COMPACTION_SETTINGS, estimateTokens, type ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { calculateContextTokens, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { isDeepStrictEqual } from 'node:util'
-import { toolResultFacts } from '../../src/tool-result.ts'
-import { groupToolMessages, hasCompleteToolPairs, protectedHistoryGroup, type ContextMessage } from './role-context-protocol.ts'
+import { executingWorkflowTask, type RuntimeStateView, type WorkflowState } from '../runtime-state.ts'
+import { groupToolMessages, hasCompleteToolPairs, type ContextMessage } from './role-context-protocol.ts'
+import { sharedHistoryGroup } from './role-context-reuse.ts'
 
 type Model = { api?: string, contextWindow?: number, maxTokens?: number }
+
+export function executingFinalTask(state: RuntimeStateView, sessionId?: string) {
+  if (state.workflowState?.status !== 'running' || !Array.isArray(state.workflowState.tasks))
+    return
+  const active = executingWorkflowTask(state, sessionId)
+  if (active && active.workflow.tasks.every(task => task === active.task || task.status === 'completed'))
+    return active
+}
+
+// A role change can affect permissions without invalidating what was already sent.
+export function workflowHistoryScope(state: RuntimeStateView, workflow: WorkflowState, generation = workflow.recoveryGeneration) {
+  return JSON.stringify([state.roleContextGeneration, workflow.sessionId, workflow.workflowId, workflow.planVersion, generation])
+}
 
 export function physicalContextWindow(model: Model | undefined) {
   const window = model?.contextWindow
@@ -12,12 +26,23 @@ export function physicalContextWindow(model: Model | undefined) {
 
 // Native compaction describes an existing transcript. Only a new generation
 // needs output headroom. A virtual model has no known physical window yet.
-export function historyBudget(model: Model | undefined, input: { tokensBefore: number } | { messages: ContextMessage[] }) {
+export function historyBudget(model: Model | undefined, input: { tokensBefore: number } | { messages: ContextMessage[], measuredThrough?: number }) {
   const contextWindow = physicalContextWindow(model)
   if (!contextWindow)
     return
   try {
-    const tokens = 'tokensBefore' in input ? input.tokensBefore : input.messages.reduce((sum, message) => sum + estimateTokens(message), 0)
+    let tokens = 0
+    if ('tokensBefore' in input)
+      tokens = input.tokensBefore
+    else {
+      for (const [index, message] of input.messages.entries()) {
+        tokens += estimateTokens(message)
+        // The completing assistant's usage includes its input, cache reads and
+        // generated output. Count only new receipts and instructions after it.
+        if (index === input.measuredThrough && message.role === 'assistant' && message.usage)
+          tokens = Math.max(tokens, calculateContextTokens(message.usage))
+      }
+    }
     const reserve = 'tokensBefore' in input ? 0 : Math.max(model?.maxTokens ?? 0, DEFAULT_COMPACTION_SETTINGS.reserveTokens)
     if (Number.isFinite(tokens) && tokens >= 0 && Number.isFinite(reserve))
       return { tokens, contextWindow, overBudget: tokens + reserve > contextWindow }
@@ -29,80 +54,53 @@ export function historyBudget(model: Model | undefined, input: { tokensBefore: n
 
 type Prefix = { messages: ContextMessage[], leafId: string }
 
-function matchesPrefix(prefix: Prefix, required: ContextMessage[], owner: ContextMessage, ctx: ExtensionContext) {
-  try {
-    const branch = ctx.sessionManager.getBranch()
-    const source = branch.findIndex(entry => entry.id === prefix.leafId)
-    if (source < 0)
-      return false
-    // Only diagnostic/workflow metadata may intervene between the request and its answer.
-    const next = branch.slice(source + 1).find(entry => entry.type !== 'custom')
-    if (next?.type !== 'message' || next.message.role !== 'assistant' || !isDeepStrictEqual(next.message, owner))
-      return false
-    let position = 0
-    for (const message of required) {
-      while (position < prefix.messages.length && !isDeepStrictEqual(prefix.messages[position], message))
-        position++
-      if (position === prefix.messages.length)
-        return false
+function matchesPrefix(prefix: Prefix, history: ContextMessage[], owner: ContextMessage, ctx: ExtensionContext) {
+  const branch = ctx.sessionManager.getBranch()
+  const source = branch.findIndex(entry => entry.id === prefix.leafId)
+  if (source < 0)
+    return false
+  const tail = branch.slice(source + 1)
+  const next = tail.find(entry => entry.type !== 'custom')
+  if (next?.type !== 'message' || !isDeepStrictEqual(next.message, owner)
+    || tail.some(entry => entry.type === 'context_edit' || entry.type === 'compaction'))
+    return false
+
+  // The active role may have omitted other roles' successful tool groups.
+  // Keep its exact view only if protected evidence and system deltas still
+  // agree, and no previously sent receipt was removed or redacted.
+  const conversation = history.filter(message => message.role !== 'system')
+  const groups = groupToolMessages(conversation)
+  if (!groups)
+    return false
+  const required = new Set(groups.filter(group => sharedHistoryGroup(group, conversation))
+    .flatMap(group => group.indices.map(index => conversation[index])))
+  const results = new Map(conversation.flatMap(message => message.role === 'toolResult' ? [[message.toolCallId, message] as const] : []))
+  let position = 0
+  for (const message of history) {
+    if (message.role !== 'system' && !required.has(message))
+      continue
+    while (position < prefix.messages.length && !isDeepStrictEqual(prefix.messages[position], message))
       position++
-    }
-    return true
+    if (position === prefix.messages.length)
+      return false
+    position++
+  }
+  return prefix.messages.every(message => message.role !== 'toolResult' || isDeepStrictEqual(results.get(message.toolCallId), message))
+}
+
+export function reportHistory(ctx: ExtensionContext, prefix: Prefix, suffix: ContextMessage[], basis: ContextMessage, history?: ContextMessage[]) {
+  try {
+    if (suffix[0]?.role !== 'assistant' || !hasCompleteToolPairs(suffix.filter(message => message.role !== 'system'))
+      || (history && !matchesPrefix(prefix, history, suffix[0], ctx)))
+      return
+    const messages = [...prefix.messages, ...suffix, basis]
+    if (!hasCompleteToolPairs(messages.filter(message => message.role !== 'system')))
+      return
+    const budget = historyBudget(ctx.model, { messages, measuredThrough: prefix.messages.length })
+    if (budget)
+      return { messages, budget }
   }
   catch {
-    return false
+    // Missing branch or malformed receipts leave the local report authoritative.
   }
-}
-
-function protectedHistory(messages: ContextMessage[]) {
-  const conversation = messages.filter(message => message.role !== 'system')
-  const groups = groupToolMessages(conversation)
-  // A detached result from an old request can precede an intact completion.
-  // Preserve the input if the incomplete prefix may contain failure evidence.
-  if (!groups) {
-    for (const message of conversation) {
-      if (message.role === 'assistant')
-        return
-      if (message.role === 'toolResult') {
-        const facts = toolResultFacts(message)
-        if (facts.failed || facts.uncertain)
-          return
-      }
-    }
-    return messages.filter(message => message.role !== 'toolResult')
-  }
-  const pinned = new Set(groups.filter(group => protectedHistoryGroup(group, conversation))
-    .flatMap(group => group.indices.map(index => conversation[index])))
-  return messages.filter(message => message.role === 'system' || pinned.has(message))
-}
-
-export function selectReportHistory(
-  ctx: ExtensionContext,
-  original: ContextMessage[],
-  basis: ContextMessage,
-  start: number,
-  verified: boolean,
-  prefix?: Prefix,
-) {
-  function candidate(history: ContextMessage[], decision: string) {
-    const messages = [...history, basis]
-    return { messages, decision, budget: historyBudget(ctx.model, { messages }) }
-  }
-  if (start < 0)
-    return candidate(original, 'context_preserved')
-  if (verified) {
-    const shared = candidate(original, 'completed_view_shared')
-    if (shared.budget?.overBudget === false)
-      return shared
-  }
-  const required = protectedHistory(original.slice(0, start))
-  const suffix = original.slice(start)
-  if (!required || !hasCompleteToolPairs(suffix.filter(message => message.role !== 'system')))
-    return candidate(original, 'context_preserved')
-  if (prefix && matchesPrefix(prefix, required, original[start], ctx)) {
-    const retained = candidate([...prefix.messages, ...suffix], 'task_prefix_retained')
-    if (retained.budget?.overBudget === false && hasCompleteToolPairs(retained.messages.filter(message => message.role !== 'system')))
-      return retained
-  }
-  return candidate([...required, ...suffix], 'context_projected')
 }
