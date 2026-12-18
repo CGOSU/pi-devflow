@@ -8,6 +8,7 @@ import { nextWorkflowAction, type WorkflowNextAction } from '../workflow/workflo
 import { displayTaskPauseReason } from '../workflow/workflow-pause-labels.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 const SECTION_KEY = 'pi_init_runtime'
 const SECTION_OPEN = `<${SECTION_KEY}>\n`
@@ -157,6 +158,14 @@ export function createRuntimeRoutingContext(
       anchors = []
     }
 
+    const section = buildRuntimeSection(state, ctx, deps)
+    const formatted = formatRuntimeSection(latestRuntime, section)
+    // Rechecking an already projected request must not consume its anchors.
+    // Each preceding insertion shifts the next delta one place to the right.
+    if (latestRuntime === formatted && anchors.length > 0
+      && anchors.every((anchor, offset) => isDeepStrictEqual(messages[anchor.index + offset], anchor.message)))
+      return
+
     const validAnchors: RuntimeDeltaAnchor[] = []
     for (const anchor of anchors) {
       if (anchor.index > messages.length || (anchor.index <= latestSystemIndex && !continuingHistory()))
@@ -169,8 +178,6 @@ export function createRuntimeRoutingContext(
       validAnchors.push(anchor)
     }
 
-    const section = buildRuntimeSection(state, ctx, deps)
-    const formatted = formatRuntimeSection(latestRuntime, section)
     // A later Pi system update supersedes an earlier delta without removing
     // it from the history seen by the previous request.
     function runtimeAt(anchor?: RuntimeDeltaAnchor) {

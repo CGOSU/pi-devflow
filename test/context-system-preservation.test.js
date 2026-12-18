@@ -387,6 +387,8 @@ test('SDK in-run runtime updates stay anchored without mutating messages[0] acro
   assert.deepEqual(req4.slice(0, req3.length), req3)
   assert.equal(req4.length, req3.length + 1)
   assert.match(getCurrentSystemMessage(req4).sections.pi_init_runtime, /自动执行已暂停/)
+  assert.deepEqual(await f.runner.emitContext(structuredClone(req4)), req4)
+  assert.deepEqual(await f.runner.emitContext(messages), req4, 'rechecking a projected request must retain both anchors')
 
   // Reverting the second state change before any new message pops the redundant tail delta
   f.state.userStopRequested = false
