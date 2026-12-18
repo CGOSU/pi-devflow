@@ -33,6 +33,7 @@ import { renderRunTimingReport } from './run-timing-renderer.ts'
 import { registerEditGuard } from './edit-guard.ts'
 import { createRoleRecovery } from './role/role-recovery.ts'
 import { createCodexEffortBaseline } from './role/codex-effort-baseline.ts'
+import { stabilizeCompactionToolPrefix } from './role/compaction-tool-prefix.ts'
 import { createRoleContextView } from './role/role-context-view.ts'
 import { createRoleContextPipeline } from './role/role-context-pipeline.ts'
 import { registerContextCapacity } from './role/role-context-capacity.ts'
@@ -118,6 +119,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     }
   })
   const codexEffortBaseline = createCodexEffortBaseline(pi)
+  pi.on('context_with_system', stabilizeCompactionToolPrefix)
   pi.on('context_with_system', codexEffortBaseline.captureUnisolated)
   createRoleContextPipeline(pi, runtimeState, { contextView: roleContextView.context, taskMemory, observeHistory })
   const runTimingDiagnostics = createRunTimingDiagnostics(
