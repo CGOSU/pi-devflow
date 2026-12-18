@@ -15,8 +15,9 @@ test('精简预览保留首尾、错误和退出码，注明原文字节数和�
     assert.ok(preview.includes(piece), piece)
   assert.doesNotMatch(preview, /�/u)
   assert.ok(Buffer.byteLength(preview) <= 8192)
-  const exact = '🚀'.repeat(2048)
+  const exact = '🚀'.repeat(1536)
   assert.equal(previewText(exact, id, 'read'), exact)
+  assert.match(previewText(exact + 'x', id, 'read'), /已精简 read.*6145 字节/)
 })
 
 test('大量错误与超长行不挤掉预览结尾或退出码', () => {

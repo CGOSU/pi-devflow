@@ -1,5 +1,7 @@
 export const ARCHIVE_LIMIT = 4 * 1024 * 1024
-export const PREVIEW_LIMIT = 8192
+export const PREVIEW_THRESHOLD = 6 * 1024
+// The architect's default output budget also bounds previews from older sessions.
+export const PREVIEW_LIMIT = 8 * 1024
 const PAGE_BYTES = 4096
 const EDGE_BYTES = 1536
 const FAILURE = /(?:\b(?:fail(?:ed|ures?)?|fatal|panic)\b|(?:errors?|exception)\b|失败|出错|错误|异常)/i
@@ -50,7 +52,7 @@ function diagnostics(middle: string) {
 
 export function previewText(text: string, id: string, tool: string, direct = false) {
   const data = Buffer.from(text)
-  if (data.length <= PREVIEW_LIMIT)
+  if (data.length <= PREVIEW_THRESHOLD)
     return text
   const head = boundary(data, EDGE_BYTES)
   const tail = boundary(data, data.length - EDGE_BYTES)

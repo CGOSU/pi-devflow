@@ -121,14 +121,16 @@ scriptTest('架构脚本的长结果可在脚本内和关闭脚本后回查，�
   const queries = h.tools.filter(tool => OBSERVATION_TOOLS.includes(tool.name))
   h.context.tools.push(...queries.map(tool => ({ ...tool, sourceInfo })))
   let serial = 0
+  let parentToolCallId
   h.context.executeTool = async (toolName, args, { signal }) => {
-    const toolCallId = 'lookup/' + ++serial
-    assert.equal(await callToolCall(h, toolName, args, { toolCallId, parentToolCallId: 'lookup' }), undefined)
+    const toolCallId = parentToolCallId + '/' + ++serial
+    assert.equal(await callToolCall(h, toolName, args, { toolCallId, parentToolCallId }), undefined)
     const tool = queries.find(tool => tool.name === toolName)
     const result = await tool.execute(toolCallId, args, signal, undefined, h.context)
     return { result, isError: result.isError === true }
   }
   async function execute(id, code) {
+    parentToolCallId = id
     const input = { code }
     const event = { toolName: name, toolCallId: id }
     const call = { type: 'toolCall', name, id, arguments: input }
@@ -143,6 +145,7 @@ scriptTest('架构脚本的长结果可在脚本内和关闭脚本后回查，�
     return result.content[0].text
   }
   const code = 'text("甲".repeat(3000)); return "hidden-marker\\n" + "乙".repeat(3000)'
+  assert.equal(await execute('exact', 'return "x".repeat(8192)'), 'x'.repeat(8192))
   const preview = await execute('archive', code)
   assert.match(preview, /已精简 architect_codemode/)
   assert.ok(Buffer.byteLength(preview) <= 8192)
@@ -157,6 +160,14 @@ scriptTest('架构脚本的长结果可在脚本内和关闭脚本后回查，�
     return [items.length, id, matches[0].line, page.text.startsWith("hidden-marker")]
   `)
   assert.deepEqual(JSON.parse(lookup), [1, preview.match(/df_[a-f0-9]{24}/)[0], 2, true])
+  const params = { action: 'recall', id: JSON.parse(lookup)[1], offset: Buffer.byteLength('甲'.repeat(3000) + '\n') }
+  const replay = await execute('replay', `
+    const page = await tools.devflow_obs_recall({ id: "${params.id}", offset: ${params.offset} })
+    return page.text.repeat(3)
+  `)
+  assert.match(replay, /^hidden-marker/)
+  assert.match(replay, /输出已截断/)
+  assert.ok(Buffer.byteLength(replay) <= 8192)
   const original = Math.ceil(Buffer.byteLength(full) / 4)
   const projected = Math.ceil(Buffer.byteLength(preview) / 4)
   assert.deepEqual(observationUsage(h.context), { count: 1, nested: 0, original, preview: projected, saved: original - projected })
@@ -165,7 +176,6 @@ scriptTest('架构脚本的长结果可在脚本内和关闭脚本后回查，�
   const direct = h.tools.find(tool => tool.name === DIRECT_OBSERVATION)
   h.context.tools.push({ ...direct, sourceInfo })
   activeTools.splice(activeTools.indexOf(name), 1, DIRECT_OBSERVATION)
-  const params = { action: 'recall', id: JSON.parse(lookup)[1], offset: Buffer.byteLength('甲'.repeat(3000) + '\n') }
   const call = { toolCallId: 'direct' }
   assert.equal(await callToolCall(h, DIRECT_OBSERVATION, params, call), undefined)
   const page = await direct.execute(call.toolCallId, params, undefined, undefined, h.context)

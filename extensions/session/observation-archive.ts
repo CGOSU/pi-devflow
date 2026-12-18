@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ExtensionContext, SessionEntry, ToolResultEvent } from '@earendil-works/pi-coding-agent'
 import { isRecord } from '../../src/value-guards.ts'
 import { toolResultFacts } from '../../src/tool-result.ts'
-import { ARCHIVE_LIMIT, PREVIEW_LIMIT, previewText } from '../../src/observation-text.ts'
+import { ARCHIVE_LIMIT, PREVIEW_THRESHOLD, previewText } from '../../src/observation-text.ts'
 import { nestedToolSettlement } from './general-tool-settlement.ts'
 import { readObservation } from './observation-files.ts'
 
@@ -48,7 +48,7 @@ export function isObservation(data: unknown): data is Observation {
   return isRecord(data) && typeof data.scope === 'string' && typeof data.root === 'string'
     && typeof data.call === 'string' && typeof data.tool === 'string'
     && typeof data.id === 'string' && /^df_[a-f0-9]{24}$/.test(data.id)
-    && typeof data.bytes === 'number' && Number.isSafeInteger(data.bytes) && data.bytes > PREVIEW_LIMIT && data.bytes <= ARCHIVE_LIMIT
+    && typeof data.bytes === 'number' && Number.isSafeInteger(data.bytes) && data.bytes > PREVIEW_THRESHOLD && data.bytes <= ARCHIVE_LIMIT
     && ((data.storage === 'session' && data.call === data.root) || data.storage === 'file')
 }
 

@@ -35,7 +35,7 @@ function fixture(dir) {
     on: (name, fn) => events.set(name, fn),
     appendEntry: (customType, data) => branch.push({ type: 'custom', id: 'ref-' + branch.length, customType, data }),
   }
-  registerObservations(pi, state)
+  const { willPreviewRead } = registerObservations(pi, state)
   registerObservationUsage(pi)
   const emit = (name, data) => events.get(name)(data, ctx)
   const start = (toolName, toolCallId, input = {}) => {
@@ -58,7 +58,7 @@ function fixture(dir) {
   }
   const render = entry => renderers.get(OBSERVATION_ENTRY)(entry, {}, { fg: (_color, text) => text })
   const direct = (callId, params = { action: 'list' }) => tools.get(DIRECT_OBSERVATION).execute(callId, params, undefined, undefined, ctx)
-  return { branch, ctx, state, pi, start, finish, project, query, direct, emit, render }
+  return { branch, ctx, state, pi, start, finish, project, query, direct, emit, render, willPreviewRead }
 }
 
 function withoutScripts(h) {
@@ -67,6 +67,56 @@ function withoutScripts(h) {
   h.pi.getActiveTools = () => ['read', 'bash', DIRECT_OBSERVATION]
   return standalone.find(tool => tool.name === DIRECT_OBSERVATION)
 }
+
+test('普通读取超过 6 KiB 才精简，架构师直接读取保持 8 KiB，历史预览不随职责变化', async () => {
+  const h = fixture()
+  withoutScripts(h)
+  const middle = '中'.repeat(2048) + 'a'
+  const originals = [await h.finish('read', 'unmarked', { content: content(middle) })]
+  const previews = [...originals]
+  for (const [role, bytes, expected] of [
+    ['developer-test', 6144, false],
+    ['developer-test', 6145, true],
+    ['architect', 6145, false],
+    ['architect', 8192, false],
+    ['architect', 8193, true],
+    ['docs-commit', 8192, true],
+  ]) {
+    h.state.activeRole = { role, provider: 'local', model: 'model', thinkingLevel: 'high' }
+    const id = role + bytes
+    const body = bytes === 6145 ? middle : 'a'.repeat(bytes)
+    h.start('read', id)
+    assert.equal(h.willPreviewRead(id, body), expected, id)
+    originals.push(await h.finish('read', id, { content: content(body) }))
+    const view = h.project(originals)
+    assert.deepEqual(view.slice(0, -1), previews)
+    assert.equal(view.at(-1).content[0].text.includes('已精简 read'), expected, id)
+    previews.push(view.at(-1))
+  }
+  h.branch.splice(0, h.branch.length, ...structuredClone(h.branch))
+  assert.deepEqual(h.project(originals), previews)
+  assert.equal(observationUsage(h.ctx).count, 3)
+
+  // An identical new receipt with a reused call ID must not mark the old one.
+  h.start('read', 'unmarked')
+  const repeat = await h.finish('read', 'unmarked', { content: content(middle) })
+  assert.deepEqual(h.project([...originals, repeat]), [...previews, repeat])
+})
+
+test('脚本实际查询归档时，混合结果保留原文，仅提及工具名不影响精简', async () => {
+  const h = fixture()
+  for (const name of [...OBSERVATION_TOOLS, 'obs_recall']) {
+    h.start('codemode', name)
+    h.emit('tool_call', { toolName: name, toolCallId: name + '/1', parentToolCallId: name })
+    h.emit('tool_call', { toolName: 'read', toolCallId: name + '/2', parentToolCallId: name })
+    const message = await h.finish('codemode', name)
+    assert.deepEqual(h.project([message]), [message])
+  }
+  assert.equal(h.branch.some(e => e.customType === OBSERVATION_ENTRY), false)
+  h.start('codemode', 'new', { code: 'text("devflow_obs_recall")' })
+  const message = await h.finish('codemode', 'new', { content: content('a'.repeat(6145)) })
+  assert.match(h.project([message])[0].content[0].text, /已精简 codemode/)
+})
 
 test('无脚本工具时可直接回查旧归档，历史提示不改写，回查结果不再精简', async () => {
   const h = fixture()
@@ -227,7 +277,7 @@ test('首次模型投影精简原生脚本和状态查询，历史消息、原�
     ['task_workflow', { input: { action: 'complete' } }],
     ['bash', { isError: true }],
     ['read', { content: [...content(text), { type: 'image' }] }],
-    ['read', { content: content('x'.repeat(8192)) }],
+    ['read', { content: content('x'.repeat(6144)) }],
     ['codemode', { details: { calls: [{ status: 'error' }] } }],
     ['write', {}],
     ['bash', { structuredContent: { exit_code: 3 } }],

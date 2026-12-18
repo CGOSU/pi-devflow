@@ -170,21 +170,25 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
   }
 }))
 
-test('两个脚本均关闭时直接检索归档，重开 Code Mode 后沿用同一预览和编号', () => withTempDirectory(async (cwd) => {
-  const head = '甲'.repeat(4000) + '\n'
-  const source = head + 'needle\n' + '乙'.repeat(4000)
-  await writeFile(join(cwd, 'large.txt'), source)
+test('无脚本时精简并回查 7 KiB 结果，重开 Code Mode 后回查免于再次精简且不影响后续脚本', () => withTempDirectory(async (cwd) => {
+  const head = '甲'.repeat(1000) + '\n'
+  const source = head + 'needle\n' + '乙'.repeat(1400)
+  await writeFile(join(cwd, 'large.txt'), '甲'.repeat(4000) + '\nlarge-marker\n' + '乙'.repeat(4000))
+  await writeFile(join(cwd, 'medium.txt'), source)
   const { open, provider } = fixture(cwd)
   const manager = SessionManager.create(cwd, cwd)
   const session = await open(manager, { tools: ['-codemode'], excludeTools: ['architect_codemode'] })
   const lookup = args => fauxAssistantMessage(fauxToolCall('devflow_obs', args), { stopReason: 'toolUse' })
-  let id, offset, preview
+  let id, offset, preview, body
   try {
     const requests = await inspect(session, provider, [
       fauxAssistantMessage(fauxToolCall('read', { path: 'large.txt' }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('read', { path: 'medium.txt' }), { stopReason: 'toolUse' }),
       lookup({ action: 'list' }),
       (messages) => {
-        id = JSON.parse(resultText(messages, 'devflow_obs')).items[0].id
+        const { items } = JSON.parse(resultText(messages, 'devflow_obs'))
+        assert.equal(items[0].bytes, Buffer.byteLength(source))
+        id = items[0].id
         return lookup({ action: 'search', id, query: 'needle' })
       },
       (messages) => {
@@ -199,32 +203,51 @@ test('两个脚本均关闭时直接检索归档，重开 Code Mode 后沿用同
       assert.ok(names.has('devflow_obs'))
       assert.ok(!['codemode', 'architect_codemode', ...OBSERVATION_TOOLS].some(name => names.has(name)))
     }
-    preview = resultText(requests[1], 'read')
+    const large = resultText(requests[1], 'read')
+    assert.match(large, /已精简 read/)
+    assert.doesNotMatch(large, /large-marker/)
+    preview = resultText(requests[2], 'read')
+    assert.match(preview, /已精简 read/)
     assert.equal(preview.match(/df_[a-f0-9]{24}/)?.[0], id)
     assert.doesNotMatch(preview, /needle/)
     assert.equal(offset, Buffer.byteLength(head))
     const page = resultText(requests.at(-1), 'devflow_obs')
     const end = page.indexOf('\n')
-    const body = page.slice(end + 1)
+    body = page.slice(end + 1)
     assert.match(body, /^needle\n乙+/)
     assert.equal(body, source.slice(head.length, head.length + body.length))
     assert.ok(Buffer.byteLength(body) <= 4096)
     assert.equal(Number(page.slice(0, end).match(/nextOffset\D+(\d+)/)?.[1]), offset + Buffer.byteLength(body))
-    assert.equal(observationUsage({ sessionManager: manager }).count, 1)
+    assert.equal(observationUsage({ sessionManager: manager }).count, 2)
   }
   finally {
     session.dispose()
   }
 
-  const resumed = await open(SessionManager.open(manager.getSessionFile(), cwd), { tools: ['+codemode'] })
+  const reopened = SessionManager.open(manager.getSessionFile(), cwd)
+  const resumed = await open(reopened, { tools: ['+codemode'] })
   try {
-    const [history, result] = await inspect(resumed, provider, [
-      batch(`text((await tools.devflow_obs_recall({ id: "${id}", offset: ${offset} })).text.slice(0, 6))`),
+    const [history, recalled, independent] = await inspect(resumed, provider, [
+      batch(`
+        const page = await tools.devflow_obs_recall({ id: "${id}", offset: ${offset} })
+        const file = await tools.read({ path: 'medium.txt' })
+        text(page.text.repeat(3) + file.slice(0, 6))
+      `),
+      batch('text("x".repeat(3500) + "independent-marker" + "y".repeat(3500))'),
       fauxAssistantMessage('Done'),
     ])
     assert.equal(resultText(history, 'read'), preview)
     assert.ok(!getCurrentTools(history).some(tool => tool.name === 'devflow_obs'))
-    assert.match(resultText(result, 'codemode'), /needle/)
+    const output = resultText(recalled, 'codemode')
+    assert.ok(Buffer.byteLength(output) > 8192)
+    assert.ok(output.includes(body.repeat(3) + source.slice(0, 6)))
+    assert.doesNotMatch(output, /已精简 codemode/)
+    const next = resultText(independent, 'codemode')
+    assert.match(next, /已精简 codemode/)
+    assert.doesNotMatch(next, /independent-marker/)
+    const usage = observationUsage({ sessionManager: reopened })
+    assert.equal(usage.count, 3)
+    assert.equal(usage.nested, 1)
   }
   finally {
     resumed.dispose()

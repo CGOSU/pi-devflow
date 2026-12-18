@@ -2,7 +2,7 @@ import { hash } from 'node:crypto'
 import type { ExtensionAPI, ExtensionContext, ToolDefinition, ToolExecutionEndEvent } from '@earendil-works/pi-coding-agent'
 import { isRecord } from '../src/value-guards.ts'
 import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
-import { ARCHIVE_LIMIT, PREVIEW_LIMIT, previewText } from '../src/observation-text.ts'
+import { ARCHIVE_LIMIT, PREVIEW_LIMIT, PREVIEW_THRESHOLD, previewText } from '../src/observation-text.ts'
 import { isArchitectReadOnlyTool } from '../src/tool-classification.ts'
 import { workflowActionIdentity, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow-handoff.ts'
 import { activeRoleMatches, isExecutionBlockedState, onLifecycleReset, type RuntimeStateView } from './runtime-state.ts'
@@ -36,11 +36,11 @@ function scriptInput(event: ToolExecutionEndEvent) {
   return text
 }
 
-function largeText(text: string) {
-  if (text.length > ARCHIVE_LIMIT || text.length * 3 <= PREVIEW_LIMIT)
+function largeText(text: string, threshold: number) {
+  if (text.length > ARCHIVE_LIMIT || text.length * 3 <= threshold)
     return false
   const bytes = Buffer.byteLength(text)
-  return bytes > PREVIEW_LIMIT && bytes <= ARCHIVE_LIMIT
+  return bytes > threshold && bytes <= ARCHIVE_LIMIT
 }
 
 function accessScope(pi: ExtensionAPI, state: RuntimeStateView, ctx: ExtensionContext) {
@@ -64,7 +64,7 @@ function accessScope(pi: ExtensionAPI, state: RuntimeStateView, ctx: ExtensionCo
   if (workflow && workflow.sessionId !== session)
     return
   const scope = hash('sha256', JSON.stringify([ctx.cwd, session, role, workflowActionIdentity(workflow), workflowHandoffIdentity(workflow), workflowReplanIdentity(workflow), workflow?.currentTaskId]))
-  return { scope, route } as const
+  return { scope, route, threshold: architect ? PREVIEW_LIMIT : PREVIEW_THRESHOLD } as const
 }
 
 export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, prepareLoadout?: ToolDefinition['prepareLoadout']) {
@@ -72,6 +72,7 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
   type Root = NonNullable<ReturnType<typeof accessScope>> & {
     name: string
     claimed?: boolean
+    queriedArchive?: boolean
     run: ReturnType<typeof binding.capture>
     stop: number
     nestedCount: number
@@ -101,7 +102,15 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
     if (parent) {
       if (name === DIRECT_OBSERVATION)
         return { block: true, reason: 'devflow_obs 仅支持顶层查询。' }
-      if (roots.has(parent) && (OBSERVATION_TOOLS.some(tool => tool === name) || observes(name, event.input)))
+      const root = roots.get(parent)
+      if (!root || !scripts.has(root.name))
+        return
+      // A script can combine pages with other reads. Keep its final output
+      // intact without suppressing archives of independent child results.
+      const query = OBSERVATION_TOOLS.some(tool => tool === name)
+      if (query || name === 'obs_recall')
+        root.queriedArchive = true
+      if (query || observes(name, event.input))
         children.set(id, { parent, name })
       return
     }
@@ -149,11 +158,18 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
       const root = roots.get(rootId)
       if (!root || (parent ? !scripts.has(root.name) : root.name !== name))
         return
+      if (!parent && root.queriedArchive)
+        return
       const result = scriptInput(event)
       const text = name === ARCHITECT_CODEMODE ? root.pending?.text : result
-      if (!text || !largeText(text) || (name === ARCHITECT_CODEMODE && result !== root.pending?.preview) || current(ctx, rootId) !== root)
+      if (!text || !largeText(text, root.threshold) || (name === ARCHITECT_CODEMODE && result !== root.pending?.preview) || current(ctx, rootId) !== root)
         return
       const storage = parent || name === ARCHITECT_CODEMODE ? 'file' : 'session'
+      // Pi appends this receipt after tool_execution_end. A reused ID could
+      // otherwise apply the new marker to an identical, unmarked older result.
+      if (storage === 'session' && ctx.sessionManager.getBranch().some(entry =>
+        entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolCallId === id))
+        return
       const record = observationRecord({ scope: root.scope, root: rootId, call: id, tool: name }, text, storage)
       if (storage === 'file') {
         await writeObservation(ctx, record.id, text)
@@ -214,10 +230,10 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
   })
 
   function archiveScript(ctx: ExtensionContext, id: string, text: string) {
-    if (!largeText(text) || !ctx.sessionManager.getSessionDir?.())
+    if (!largeText(text, PREVIEW_LIMIT) || !ctx.sessionManager.getSessionDir?.())
       return
     const root = current(ctx, id)
-    if (root?.name !== ARCHITECT_CODEMODE)
+    if (root?.name !== ARCHITECT_CODEMODE || root.queriedArchive)
       return
     const archive = observationId({ scope: root.scope, root: id, call: id, tool: root.name }, text)
     const preview = previewText(text, archive, root.name)
@@ -226,7 +242,8 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
   }
 
   function willPreviewRead(id: string, text: string) {
-    return roots.get(id)?.name === 'read' && largeText(text)
+    const root = roots.get(id)
+    return root?.name === 'read' && largeText(text, root.threshold)
   }
 
   return { archiveScript, willPreviewRead }
