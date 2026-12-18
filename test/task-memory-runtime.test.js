@@ -260,6 +260,37 @@ test('long success and failure summaries remain bounded and checkpoint reference
   assert.match(f.runtime.read(f.ctx, [id]).evidence[0].text, /91 passed/)
 })
 
+test('执行中按需列出已核实的来源和版本，保留首尾与失败标记，不重发任务历史', async () => {
+  const f = fixture()
+  const actions = createWorkflowActions(f.state, { taskMemory: f.runtime, roleRuntime: {} })
+  f.state.workflowState.tasks[0].startedAt = 1
+  f.state.workflowState.tasks[0].executionStartedAt = 1
+  f.state.workflowState.handoff.startedAt = 1
+  for (let i = 0; i < 16; i++)
+    await f.commit(`check-${i} ` + '中文'.repeat(200) + ` end-${i}`, i === 0)
+  const before = structuredClone(f.branch)
+  const query = () => actions.runTaskWorkflowAction({ action: 'status', detail: 'sources' }, undefined, f.ctx)
+  const result = await query()
+  const body = result.content[0].text
+  const index = JSON.parse(body.split('\n').find(line => line.startsWith('{"revision":')))
+  assert.equal(index.revision, 0)
+  assert.equal(index.taskId, 'task')
+  assert.equal(index.omittedObservations, 0)
+  assert.deepEqual(index.observations.map(({ id, outcome }) => [id, outcome]), result.details.taskMemory.memory.observations.map(({ id, outcome }) => [id, outcome]))
+  assert.equal(index.observations[0].outcome, 'tool-error')
+  assert.match(index.observations[15].summary, /check-15 .*….* end-15/)
+  assert.ok(Buffer.byteLength(body) < 6 * 1024)
+  assert.doesNotMatch(body, /toolCallId|messageEntryId|inputHash|outputHash|attemptId/)
+  const specific = await actions.runTaskWorkflowAction({ action: 'status', detail: 'sources', evidenceIds: [index.observations[1].id] }, undefined, f.ctx)
+  assert.match(specific.content[0].text, /check-1 中文/)
+  assert.doesNotMatch(specific.content[0].text, /check-15 /)
+  f.state.roleRecoveryPending = true
+  const guarded = await query()
+  assert.match(guarded.content[0].text, /ROLE_RECOVERY_PENDING|恢复/)
+  assert.doesNotMatch(guarded.content[0].text, /check-15/)
+  assert.deepEqual(f.branch, before)
+})
+
 test('task_workflow checkpoint persists progress and status reads evidence without completing or dispatching', async () => {
   const f = fixture()
   await f.commit()
@@ -277,6 +308,9 @@ test('task_workflow checkpoint persists progress and status reads evidence witho
   assert.equal(result.terminate, undefined)
   assert.match(result.content[0].text, /任务仍在执行，未暂停/)
   assert.match(result.content[0].text, /用户明确要求交接.*block/)
+  assert.match(result.content[0].text, /expectedMemoryRevision=1/)
+  assert.doesNotMatch(result.content[0].text, /91 passed|toolCallId/)
+  assert.equal(result.details.taskMemory.memory.observations[0].id, id)
   assert.deepEqual(f.state.workflowState, before.workflow, 'saving progress must not pause or otherwise change execution state')
   await f.commit('unrequested observation')
   const status = await actions.runTaskWorkflowAction({ action: 'status', evidenceIds: [id] }, undefined, f.ctx)
@@ -385,6 +419,8 @@ test('registered extension records SDK results and binds checkpoint without inje
       await emitExtensionEvent(h, 'turn_end', { type: 'turn_end', outcome: 'completed', message, messageEntryId: 'sdk-assistant', toolResults: [result], toolResultEntryIds: ['sdk-result'] })
       assert.ok(h.branch.some(entry => entry.customType === TASK_MEMORY_ENTRY))
       const tool = h.tools.find(item => item.name === 'task_workflow')
+      const sources = await tool.execute('sources', { action: 'status', detail: 'sources' }, undefined, undefined, h.context)
+      assert.match(sources.content[0].text, /"id":"sdk-result".*"outcome":"tool-ok"/)
       const status = await tool.execute('status', { action: 'status', evidenceIds: ['sdk-result'] }, undefined, undefined, h.context)
       assert.match(status.content[0].text, /91 passed/)
       const params = { action: 'checkpoint', expectedMemoryRevision: 0, checkpoint: checkpoint('sdk-result') }
@@ -394,6 +430,9 @@ test('registered extension records SDK results and binds checkpoint without inje
       await emitExtensionEvent(h, 'message_end', { message: checkpointMessage })
       const saved = await tool.execute('save-memory', params, undefined, undefined, h.context)
       assert.equal(saved.details.taskMemory.memory.revision, 1)
+      assert.doesNotMatch(saved.content[0].text, /91 passed/)
+      const expanded = tool.renderResult(saved, { expanded: true }, h.context.ui.theme, { isError: false }).render(300).join('\n')
+      assert.match(expanded, /91\s+passed/)
       let messages = [{ role: 'user', content: 'finish patch', timestamp: 0 }, anchor, message, result]
       for (const handler of h.handlers.get('context_with_system') ?? []) {
         const projected = await handler({ type: 'context_with_system', messages }, h.context)
@@ -627,10 +666,14 @@ test('closing an issue requires evidence from this attempt while ordinary refere
   const f = fixture()
   const [previous] = (await f.commit('earlier check')).toolResultEntryIds
   const next = { ...f.identity, attemptId: 'retry', handoffId: 'retry-handoff', recoveryGeneration: 1 }
-  Object.assign(f.state.workflowState, { recoveryGeneration: 1, handoff: { ...next, phase: 'executing' } })
+  Object.assign(f.state.workflowState.tasks[0], { startedAt: 1, executionStartedAt: 1 })
+  Object.assign(f.state.workflowState, { recoveryGeneration: 1, handoff: { ...next, phase: 'executing', startedAt: 1 } })
   f.branch.push({ type: 'custom_message', id: 'retry-anchor', customType: 'pi-init-workflow-task', details: next, content: 'retry' })
   const [current] = (await f.commit('new check')).toolResultEntryIds
   const ids = [previous, current]
+  const actions = createWorkflowActions(f.state, { taskMemory: f.runtime, roleRuntime: {} })
+  const lookup = await actions.runTaskWorkflowAction({ action: 'status', detail: 'sources' }, undefined, f.ctx)
+  assert.match(lookup.content[0].text, /earlier check.*new check/)
   assert.deepEqual(f.runtime.verificationSources(f.ctx, ids, [current]), ids)
   assert.throws(() => f.runtime.verificationSources(f.ctx, ids, [previous]), error => error.code === 'TASK_MEMORY_VERIFICATION_INVALID')
   assert.equal(f.runtime.read(f.ctx, [previous]).evidence[0].text, 'earlier check')

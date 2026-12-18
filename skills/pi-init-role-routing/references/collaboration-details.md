@@ -54,7 +54,7 @@
 
 ## 记忆、恢复与交付
 
-- 需要保留阶段进展时按需使用既有checkpoint，不要求每个工具后登记，也不是complete、block或交接的新增前置条件。已有有效来源与当前revision可复用；缺来源时按需一次full status取任务记忆observations[].id和revision，操作细节见[操作参考](runtime-operations.md)。缺结果时按来源读取，不因历史归档重读、重测或重放副作用。只有当前真实executing身份可写；checkpoint不暂停、完成、恢复或派发任务。
+- 需要保留阶段进展时按需使用既有checkpoint，不要求每个工具后登记，也不是complete、block或交接的新增前置条件。已有有效来源与当前revision可复用；执行中缺来源时用一次 `status(detail="sources")` 取任务记忆 `observations[].id` 和 `revision`，操作细节见[操作参考](runtime-operations.md)。缺结果时按来源读取，不因历史归档重读、重测或重放副作用。只有当前真实executing身份可写；checkpoint不暂停、完成、恢复或派发任务。
 - 文件指纹仅表示登记时版本，不证明完整验证依赖；历史通过不证明当前有效，外来历史来源不构成本会话执行授权。缺来源、版本不符、超限或写失败如实报告，不猜测或默认成功。
 - session/branch/role/task/attempt/handoff/recovery由运行时绑定，不手填旧身份。恢复门未确认时只做原规则允许的查询与职责确认；角色确认或复用不解除业务暂停。任务的handoff-outcome-unknown表示执行结果待核对，不是跨session交接，不用fresh恢复；结果未知须用户核对副作用后通过现有retry确认命令或面板授权新attempt，具体入口见[操作参考](runtime-operations.md#暂停与未知结果恢复)。模型填写布尔值不是授权。
 - 只有运行时确认当前实例可安全续接的模型请求失败，用户“继续”后才沿原身份接着做；不自行retry、重放或自动循环请求。缺工具、业务block、中止、reload及未知结果仍走原恢复门，零token、overloaded或fetch failed字样不是安全凭据。

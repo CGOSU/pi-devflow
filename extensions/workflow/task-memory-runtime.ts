@@ -296,7 +296,7 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
       if (!source)
         return taskMemoryError(
           'TASK_MEMORY_SOURCE_MISSING',
-          '成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action="status", detail="full")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。',
+          '成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action="status", detail="sources")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。',
         )
       return source
     })

@@ -59,6 +59,42 @@ function identityFromText(content, label) {
   return JSON.parse(line.slice(label.length))
 }
 
+test('自动调度只回传一次身份与进度，审阅、详情和展开视图保留计划正文', async () => {
+  for (const reviewRequired of [true, false]) {
+    await withTempDirectory(async (directory) => {
+      await writeConfig(directory, 'architect', architectModel)
+      const harness = createExtensionHarness([], { cwd: directory, trusted: true, model: architectModel, availableModels: [architectModel, developerModel] })
+      await emitExtensionEvent(harness, 'session_start')
+      const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
+      const result = await workflow.execute('plan', {
+        action: 'plan',
+        summary: '持久化目标',
+        tasks: tasks(),
+        reviewRequired,
+      }, undefined, undefined, harness.context)
+      const text = result.content[0].text
+      const view = result.details.workflowPresentation.view
+      assert.equal(result.terminate, true)
+      assert.deepEqual(identityFromText(text, '当前基础动作身份 JSON（后续变更动作仍须满足状态限制）：'), view.identity.action)
+      assert.equal(result.details.tasks[0].task, '执行第一项')
+      const expanded = workflow.renderResult(result, { expanded: true }, harness.context.ui.theme, { isError: false }).render(300).join('\n')
+      assert.match(expanded, /执行第一项/)
+      if (reviewRequired) {
+        assert.match(text, /执行第一项/)
+        assert.match(text, /审阅后再执行/)
+        assert.doesNotMatch(text, /自动切换/)
+        return
+      }
+      assert.doesNotMatch(text, /持久化目标|执行第一项/)
+      assert.equal(text.split(view.identity.action.workflowId).length, 2)
+      assert.match(text, /等待调度.*0\/1/)
+      assert.match(text, /自动切换/)
+      const full = await workflow.execute('inspect', { action: 'status', detail: 'full' }, undefined, undefined, harness.context)
+      assert.match(full.content[0].text, /执行第一项/)
+    })
+  }
+})
+
 test('status 的模型可见内容包含可直接提交的当前身份且保持只读', async () => {
   await withTempDirectory(async (directory) => {
     const harness = await taskHarness(directory)
@@ -78,6 +114,10 @@ test('status 的模型可见内容包含可直接提交的当前身份且保持�
     assert.deepEqual(identityFromText(content, '当前任务结果身份 JSON（complete/block）：'), identity)
     const taskPrompt = harness.sentMessages.findLast(({ message }) => message.customType === 'pi-init-workflow-task').message.content
     assert.match(taskPrompt, /身份由运行时绑定/)
+    assert.doesNotMatch(taskPrompt, /"nextAction"|"sessionId"|轻量交接快照/)
+    assert.match(taskPrompt, /执行第一项/)
+    assert.match(taskPrompt, /status\(detail=sources\)/)
+    validateToolArguments(workflow, { name: workflow.name, arguments: { action: 'status', detail: 'sources' } })
     assert.deepEqual(harness.sentMessages.findLast(({ message }) => message.customType === 'pi-init-workflow-task').message.details, identity)
     assert.equal(harness.branch.length, branchLength)
     assert.equal(status.details.workflowPresentation.kind, 'workflow-status')
@@ -607,6 +647,34 @@ test('新用户方向使旧 revision handoff 失效，只有最新身份能应�
     )
   })
 })
+
+test('自动重规划回执保留新身份及验收缺口，不重列历史任务', async () => {
+  await withTempDirectory(async (directory) => {
+    const planned = createWorkflowState({ summary: '原计划', tasks: [
+      ...tasks(),
+      { id: 'second', task: '旧任务', files: ['src'], acceptanceCriteria: ['完成'] },
+    ] }, 100)
+    const finished = completeWorkflowTask(startWorkflowTask(planned, 'first', 101), {
+      ...completeParams({}),
+      verification: [{ check: '联调', status: 'not-run', details: '缺少授权' }],
+    }, 102)
+    const state = requestWorkflowReplan(finished, { direction: '替换待办' }, 103)
+    const harness = await taskHarness(directory, { state, model: architectModel, role: 'architect' })
+    const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
+    const applied = await workflow.execute('replan', {
+      action: 'replan',
+      ...workflowMessageIdentity(harness, 'pi-init-workflow-replan'),
+      summary: '新计划',
+      tasks: [{ id: 'replacement', task: '新任务', files: ['src'], acceptanceCriteria: ['完成'] }],
+    }, undefined, undefined, harness.context)
+    const text = applied.content[0].text
+    assert.doesNotMatch(text, /新任务|执行第一项|第一项完成/)
+    assert.match(text, /新计划将自动开始/)
+    assert.match(text, /未执行.*缺少授权.*issueId=first:check:1/)
+    assert.deepEqual(identityFromText(text, '当前基础动作身份 JSON（后续变更动作仍须满足状态限制）：'), applied.details.workflowPresentation.view.identity.action)
+  })
+})
+
 test('真实模型消息可只提交业务结果，由运行时绑定派发身份完成任务', async () => {
   await withTempDirectory(async (directory) => {
     const harness = await taskHarness(directory)

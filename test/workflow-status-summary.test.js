@@ -2,9 +2,35 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWorkflowActions } from '../extensions/workflow/workflow-actions.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
-import { createWorkflowState } from '../src/workflow.ts'
+import { createWorkflowState, startWorkflowTask } from '../src/workflow.ts'
+import { markWorkflowTaskStarted } from './support/workflow-fixtures.js'
+import { PREVIEW_THRESHOLD } from '../src/observation-text.ts'
+import { TASK_MEMORY_LIMITS } from '../src/task-memory-protocol.ts'
 import { formatWorkflowStatusText } from '../extensions/workflow/workflow-status-renderer.ts'
 import { createCurrentWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
+
+test('长来源编号保持完整，来源索引优先保留最新结果并报告省略数，跨任务不列出', async () => {
+  const state = createExtensionRuntimeState()
+  const planned = createWorkflowState({ sessionId: 'session', summary: 'Goal', tasks: [{ id: 'task', task: 'Task', files: ['src'], acceptanceCriteria: ['done'] }] }, 1)
+  state.workflowState = markWorkflowTaskStarted(startWorkflowTask(planned, 'task', 2), 'task', 3)
+  const observations = Array.from({ length: TASK_MEMORY_LIMITS.observations }, (_, i) => ({
+    id: '长'.repeat(210) + i,
+    toolName: 'bash',
+    outcome: 'tool-ok',
+    summary: '📌'.repeat(200),
+  }))
+  const memory = { revision: 7, identity: { ...state.workflowState.handoff }, observations, omittedObservations: 2 }
+  const actions = createWorkflowActions(state, { roleRuntime: {}, taskMemory: { read: () => ({ status: 'available', memory }) } })
+  const query = async () => (await actions.runTaskWorkflowAction({ action: 'status', detail: 'sources' }, undefined, {})).content[0].text
+  const text = await query()
+  assert.ok(Buffer.byteLength(text) <= PREVIEW_THRESHOLD)
+  const result = JSON.parse(text.split('\n').at(-1))
+  assert.equal(result.observations.at(-1).id, observations.at(-1).id)
+  assert.equal(result.omittedObservations, observations.length + 2 - result.observations.length)
+  assert.equal(memory.observations.length, TASK_MEMORY_LIMITS.observations)
+  memory.identity.taskId = 'other'
+  assert.doesNotMatch(await query(), /长长/)
+})
 
 test('status defaults to actionable summary while full history remains explicit and UI details survive', async () => {
   const state = createExtensionRuntimeState()

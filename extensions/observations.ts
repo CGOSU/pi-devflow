@@ -2,7 +2,7 @@ import { hash } from 'node:crypto'
 import type { ExtensionAPI, ExtensionContext, ToolDefinition, ToolExecutionEndEvent } from '@earendil-works/pi-coding-agent'
 import { isRecord } from '../src/value-guards.ts'
 import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
-import { ARCHIVE_LIMIT, PREVIEW_LIMIT, PREVIEW_THRESHOLD, previewText } from '../src/observation-text.ts'
+import { ARCHIVE_LIMIT, PREVIEW_LIMIT, PREVIEW_THRESHOLD, PREVIEW_VERSION, previewText } from '../src/observation-text.ts'
 import { isArchitectReadOnlyTool } from '../src/tool-classification.ts'
 import { workflowActionIdentity, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow-handoff.ts'
 import { activeRoleMatches, isExecutionBlockedState, onLifecycleReset, type RuntimeStateView } from './runtime-state.ts'
@@ -176,9 +176,9 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
         if (current(ctx, rootId) !== root)
           return
       }
-      // Reuse the archive entry for TUI rendering. No extra history entries or
-      // changes to the tool's content, details, schema or provider-facing preview.
+      // Persist the preview format separately from the display-only size counters.
       if (!parent) {
+        record.previewVersion = PREVIEW_VERSION
         if (root.route === DIRECT_OBSERVATION)
           record.direct = true
         const preview = root.pending?.preview ?? previewText(text, record.id, name, record.direct)
@@ -221,7 +221,7 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
         return message
       let preview = cache.get(record)
       if (preview?.id !== record.id) {
-        preview = { id: record.id, text: previewText(text, record.id, record.tool, record.direct) }
+        preview = { id: record.id, text: previewText(text, record.id, record.tool, record.direct, record.previewVersion ?? 1) }
         cache.set(record, preview)
       }
       return { ...message, content: [{ type: 'text' as const, text: preview.text }] }

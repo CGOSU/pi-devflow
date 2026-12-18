@@ -3,7 +3,8 @@ import test from 'node:test'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { registerObservations } from '../extensions/observations.ts'
-import { OBSERVATION_ENTRY } from '../extensions/session/observation-archive.ts'
+import { OBSERVATION_ENTRY, observationRecord, originalText } from '../extensions/session/observation-archive.ts'
+import { writeObservation } from '../extensions/session/observation-files.ts'
 import { observationUsage, registerObservationUsage } from '../extensions/session/observation-usage.ts'
 import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
 import { withTempDirectory } from './support/temp-directory.js'
@@ -67,6 +68,58 @@ function withoutScripts(h) {
   h.pi.getActiveTools = () => ['read', 'bash', DIRECT_OBSERVATION]
   return standalone.find(tool => tool.name === DIRECT_OBSERVATION)
 }
+
+const edge = 'x'.repeat(1536)
+const source = [edge, 'y'.repeat(6000), 'FAIL test', 'exit_code: 2', edge].join('\n')
+const excerpt = [edge, '…', 'FAIL test', 'exit_code: 2', '…', edge].join('\n')
+
+function legacyPreview({ id, tool, direct }) {
+  return [
+    `[DevFlow 已精简 ${tool}，原文 ${Buffer.byteLength(source)} 字节，归档 ${id}]`,
+    direct
+      ? `无脚本时直接调用 devflow_obs，传入 {"action":"recall","id":"${id}","offset":0} 或 {"action":"search","id":"${id}","query":"关键词"}`
+      : `tools.devflow_obs_recall({id:"${id}",offset:0}) 或 tools.devflow_obs_search({id:"${id}",query:"关键词"})`,
+    excerpt,
+  ].join('\n')
+}
+
+test('新预览只写一次归档 ID，重开时按各自版本保留新旧提示、首尾和诊断', async () => {
+  for (const direct of [false, true]) {
+    const h = fixture()
+    if (direct)
+      withoutScripts(h)
+    const tool = direct ? 'read' : 'codemode'
+    h.start(tool, 'r')
+    const message = await h.finish(tool, 'r', { content: content(source) })
+    const preview = h.project([message])[0].content[0].text
+    const restored = fixture()
+    restored.branch.push(...structuredClone(h.branch))
+    const record = restored.branch.find(entry => entry.customType === OBSERVATION_ENTRY).data
+    assert.equal(preview.split(record.id).length, 2)
+    if (!direct)
+      assert.ok(preview.includes(`\nconst id="${record.id}"\n`))
+    assert.ok(preview.endsWith('\n' + excerpt))
+    assert.equal(record.previewBytes, Buffer.byteLength(preview))
+    assert.match(preview, direct ? /直接调用 devflow_obs.*id.*recall.*offset.*search.*query/ : /tools\.devflow_obs_recall.*id.*offset.*tools\.devflow_obs_search.*id.*query/)
+    assert.equal(restored.project([message])[0].content[0].text, preview)
+
+    const legacy = fixture()
+    delete record.previewVersion
+    legacy.branch.push(...structuredClone(restored.branch))
+    assert.equal(legacy.project([message])[0].content[0].text, legacyPreview(record))
+  }
+})
+
+test('旧架构脚本归档可凭原预览回查，变更预览仍拒绝', () => withTempDirectory(async (dir) => {
+  const h = fixture(dir)
+  const record = observationRecord({ scope: 'role', root: 'a', call: 'a', tool: 'architect_codemode' }, source, 'file')
+  delete record.previewVersion
+  await writeObservation(h.ctx, record.id, source)
+  const result = { content: content(legacyPreview(record)), isError: false }
+  assert.equal(await originalText(h.ctx, { record, result }), source)
+  result.content[0].text += '!'
+  await assert.rejects(originalText(h.ctx, { record, result }), /归档预览已变更/)
+}))
 
 test('普通读取超过 6 KiB 才精简，架构师直接读取保持 8 KiB，历史预览不随职责变化', async () => {
   const h = fixture()

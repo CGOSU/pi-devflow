@@ -282,7 +282,9 @@ DevFlow 核对当前模型、历史回复和连续派单。若还看得到上一
 
 `task_workflow(action="status")` 默认返回进度、未决事项分类计数、阻塞原因和下一步。暂停和完成时，模型摘要还列出前 8 项及其余数量。使用 `detail="full"` 查看完整清单、计划、历史任务、身份与任务记忆。`evidenceIds` 仍可定向读取真实来源，UI 展开详情保留完整视图。恢复提示直接给出待确认的任务角色；已有当前状态时执行该恢复动作，不重复查询。等待调度时同角色确认会结束当前回合，由现有调度器派发一次；普通同角色确认继续当前工作。无变化等待状态的重复查询仍会结束当前回合，查询本身不会确认恢复或重放任务。
 
-checkpoint按需保存阶段进展，不是complete、block或交接的新增前置条件。缺少已知有效来源时，一次full status可从任务记忆正文取得`observations[].id`和`revision`；缺revision优先使用错误反馈已给出的值，版本陈旧则先核对已保存进展再决定提交。来源范围、失败观察及字段用法见公共[操作参考](skills/pi-init-role-routing/references/runtime-operations.md#检查点与历史来源)。
+执行中缺少来源 ID 时，用一次 `task_workflow(action="status", detail="sources")` 查本任务的 `observations[].id`、工具结果状态和记忆版本。可按 `evidenceIds` 定向核对原文。完整历史仍用 `detail="full"`。等待、恢复或暂停时优先返回当前状态和处理指引。
+
+按需用 `checkpoint` 保存进展。提交结果、暂停或交接前均可省略此步骤。保存成功会返回当前版本，展开详情可看完整记忆。缺版本时复用错误提示中的值，版本已过期则先核对最新进展。来源范围和用法见[操作参考](skills/pi-init-role-routing/references/runtime-operations.md#检查点与历史来源)。
 
 任务完成时，pi-devflow 会从本次执行中可核对的 `edit`、`write` 回执提取最近 12 个不同项目文件的路径和来源编号，超出部分显示省略数。记录包含完整成功的 `codemode` 批次中的编辑，不推断 shell 修改、链接指向或最终 Git 差异。
 
