@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { AgentSession, ExtensionRunner } from '@earendil-works/pi-coding-agent'
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { createRoleRuntime } from '../extensions/role/role-runtime.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
@@ -97,7 +99,8 @@ test('旧 confirm/manual 配置加载、保存与 reload 都不提升授权，�
       assert.equal('mode' in saved, false)
       assert.equal('requiresAutomaticMigration' in saved, false)
       assert.deepEqual(saved.roleModels, roleModels)
-      assert.deepEqual(saved.autoModel, fixed)
+      assert.equal('autoModel' in saved, false)
+      assert.equal('modelStrategy' in saved, false)
       assert.deepEqual(saved.custom, { retained: true })
       const migrated = runtimeFor(cwd)
       assert.equal((await migrated.runtime.automaticRole('reviewer', migrated.ctx)).result.model, mappedModel.id)
@@ -105,41 +108,84 @@ test('旧 confirm/manual 配置加载、保存与 reload 都不提升授权，�
   }
 })
 
-test('两种策略反复切换保留配置：角色映射强度与固定模型自适应互不叠加', async () => {
+test('旧 Auto 配置按实际使用的模型转换，只有显式保存才写入角色映射', async () => {
   await withTempDirectory(async (cwd) => {
     const { path, original } = await writeConfig(cwd, {
       schemaVersion: 3,
-      modelStrategy: 'roles',
+      modelStrategy: 'auto',
       autoModel: fixed,
       roleModels,
+      workflowMode: 'auto',
     })
     const f = runtimeFor(cwd)
-    assert.equal((await f.runtime.automaticRole('reviewer', f.ctx)).result.thinkingLevel, 'high')
-    assert.equal((await f.runtime.suggestThinking('reviewer', 'low', 'Not adaptive', f.ctx)).code, 'AUTO_NOT_ENABLED')
-    f.runtime.stageRoleConfig({ modelStrategy: 'auto' })
-    assert.equal((await f.runtime.automaticRole('reviewer', f.ctx)).result.model, fixedModel.id)
-    assert.equal(f.pi.getThinkingLevel(), 'medium')
-    assert.equal((await f.runtime.suggestThinking('reviewer', 'low', 'Local reversible task', f.ctx)).ok, true)
-    await f.runtime.automaticRole('architect', f.ctx)
-    assert.equal(f.ctx.model.id, fixedModel.id)
-    assert.equal(f.pi.getThinkingLevel(), 'high')
-    await f.runtime.automaticRole('docs-commit', f.ctx)
-    assert.equal(f.pi.getThinkingLevel(), 'low')
-    await f.runtime.automaticRole('developer-test', f.ctx)
-    assert.equal(f.pi.getThinkingLevel(), 'medium')
-    f.runtime.stageRoleConfig({ modelStrategy: 'roles' })
-    const mapped = await f.runtime.automaticRole('reviewer', f.ctx)
-    assert.equal(mapped.result.model, mappedModel.id)
-    assert.equal(mapped.result.thinkingLevel, 'high')
-    f.runtime.stageRoleConfig({ modelStrategy: 'auto' })
-    await f.runtime.automaticRole('reviewer', f.ctx)
-    assert.equal(f.ctx.model.id, fixedModel.id)
+    const levels = { 'architect': 'high', 'developer-test': 'medium', 'reviewer': 'medium', 'docs-commit': 'low' }
+    for (const [role, thinkingLevel] of Object.entries(levels)) {
+      const { result } = await f.runtime.automaticRole(role, f.ctx)
+      assert.deepEqual(result, { role, provider: fixed.provider, model: fixed.model, thinkingLevel })
+    }
     assert.equal(await readFile(path, 'utf8'), original)
     assert.equal((await f.runtime.saveRoleConfig(f.ctx)).ok, true)
     const saved = JSON.parse(await readFile(path, 'utf8'))
-    assert.deepEqual(saved.roleModels, roleModels)
-    assert.deepEqual(saved.autoModel, fixed)
-    assert.equal(saved.modelStrategy, 'auto')
+    assert.equal(saved.workflowMode, 'auto')
+    assert.equal('autoModel' in saved, false)
+    assert.equal('modelStrategy' in saved, false)
+    assert.equal(saved.roleModels.reviewer.customRole, 'retained')
+    for (const [role, thinkingLevel] of Object.entries(levels)) {
+      assert.equal(saved.roleModels[role].model, fixed.model)
+      assert.equal(saved.roleModels[role].thinkingLevel, thinkingLevel)
+    }
+  })
+})
+
+test('switch_role 只接收角色，旧调档参数不再触发切角或记录评估', async () => {
+  await withTempDirectory(async (cwd) => {
+    await writeConfig(cwd, { schemaVersion: 3, roleModels })
+    const h = createExtensionHarness([], { cwd, trusted: true, model: mappedModel, availableModels: [mappedModel], thinkingLevel: 'low' })
+    await emitExtensionEvent(h, 'session_start')
+    const tool = h.tools.find(item => item.name === 'switch_role')
+    assert.deepEqual(Object.keys(tool.parameters.properties), ['role'])
+    assert.equal(tool.parameters.additionalProperties, false)
+    for (const extra of [{ thinkingLevel: 'medium' }, { reason: 'raise' }, { taskBoundary: true }]) {
+      const result = await tool.execute('old', { role: 'reviewer', ...extra }, undefined, undefined, h.context)
+      assert.equal(result.details.code, 'ROLE_SWITCH_ARGUMENTS_INVALID')
+      assert.equal(h.getThinkingLevel(), 'low')
+    }
+    const valid = await tool.execute('new', { role: 'reviewer' }, undefined, undefined, h.context)
+    assert.equal(valid.details.thinkingLevel, 'high')
+    const event = { messageType: 'user', prompt: 'Continue', systemPromptOptions: { sections: {} } }
+    await emitExtensionEvent(h, 'before_agent_start', event)
+    assert.equal('pi_init_auto_model' in event.systemPromptOptions.sections, false)
+    assert.equal('pi_init_model_strategy' in event.systemPromptOptions.sections, false)
+    assert.equal(h.entries.some(entry => entry.type.includes('auto-model')), false)
+    await emitExtensionEvent(h, 'session_shutdown')
+  })
+})
+
+test('Pi SDK 手动调档后保留职责，下一轮不覆盖用户选择', async () => {
+  await withTempDirectory(async (cwd) => {
+    await writeConfig(cwd, { schemaVersion: 3, roleModels })
+    const h = createExtensionHarness([], { cwd, trusted: true, model: mappedModel, availableModels: [mappedModel], thinkingLevel: 'high' })
+    const runner = new ExtensionRunner([{ path: 'devflow', handlers: h.handlers }], {}, cwd, h.context.sessionManager, {})
+    runner.createContext = () => h.context
+    await emitExtensionEvent(h, 'session_start')
+    const host = {
+      agent: { state: { get thinkingLevel() {
+        return h.getThinkingLevel()
+      }, set thinkingLevel(level) {
+        h.setThinkingLevel(level)
+      } } },
+      getAvailableThinkingLevels: () => getSupportedThinkingLevels(mappedModel),
+      sessionManager: { appendThinkingLevelChange() {} },
+      _emit() {},
+      _extensionRunner: runner,
+    }
+    AgentSession.prototype.setThinkingLevel.call(host, 'low')
+    await runner.emit({ type: 'input', text: 'Continue', source: 'interactive' })
+    const event = { messageType: 'user', prompt: 'Continue', systemPromptOptions: { sections: {} } }
+    await emitExtensionEvent(h, 'before_agent_start', event)
+    assert.match(event.systemPromptOptions.sections.pi_init_runtime, /当前职责：reviewer/)
+    assert.equal(h.getThinkingLevel(), 'low')
+    await emitExtensionEvent(h, 'session_shutdown')
   })
 })
 
@@ -185,22 +231,6 @@ test('角色应用等待凭据时停止、取消或宿主手动操作优先，�
   }
 })
 
-test('固定模型的显式职责确认也不能绕过等待期间的工具取消', async () => {
-  await withTempDirectory(async (cwd) => {
-    await writeConfig(cwd, { schemaVersion: 3, modelStrategy: 'auto', autoModel: fixed, roleModels })
-    const f = runtimeFor(cwd)
-    const controller = new AbortController()
-    f.ctx.modelRegistry.getApiKeyAndHeaders = async () => {
-      controller.abort()
-      return { ok: true }
-    }
-    await assert.rejects(f.runtime.automaticRole('reviewer', f.ctx, controller.signal), /保护阻止/)
-    assert.equal(f.ctx.model.id, mappedModel.id)
-    assert.equal(f.pi.getThinkingLevel(), 'low')
-    assert.equal(f.state.activeRole, undefined)
-  })
-})
-
 test('跨模型返回成功却未生效时不改旧模型强度', async () => {
   await withTempDirectory(async (cwd) => {
     await writeConfig(cwd, { schemaVersion: 3, roleModels })
@@ -213,19 +243,15 @@ test('跨模型返回成功却未生效时不改旧模型强度', async () => {
   })
 })
 
-test('宿主未实际应用配置时不误报职责切换成功', async () => {
-  for (const modelStrategy of ['roles', 'auto']) {
-    await withTempDirectory(async (cwd) => {
-      await writeConfig(cwd, { schemaVersion: 3, modelStrategy, autoModel: fixed, roleModels })
-      const f = runtimeFor(cwd)
-      if (modelStrategy === 'roles')
-        f.pi.setThinkingLevel = () => { }
-      else f.pi.setModel = async () => true
-      await assert.rejects(f.runtime.automaticRole('reviewer', f.ctx), /未.*生效/)
-      assert.equal(f.state.activeRole, undefined)
-      assert.equal(f.pi.getThinkingLevel(), 'low')
-    })
-  }
+test('宿主未实际应用角色强度时不误报职责切换成功', async () => {
+  await withTempDirectory(async (cwd) => {
+    await writeConfig(cwd, { schemaVersion: 3, roleModels })
+    const f = runtimeFor(cwd)
+    f.pi.setThinkingLevel = () => { }
+    await assert.rejects(f.runtime.automaticRole('reviewer', f.ctx), /未.*生效/)
+    assert.equal(f.state.activeRole, undefined)
+    assert.equal(f.pi.getThinkingLevel(), 'low')
+  })
 })
 
 test('模式命令已退役且不能被旧命令重新启用，项目加载不改写文件', async () => {

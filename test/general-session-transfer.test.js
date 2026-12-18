@@ -466,7 +466,7 @@ test('ordinary readiness identifies the blocking safety gate without changing it
       h.state.roleRecoveryPending = true
     }, 'ROLE_RECOVERY'],
     [(h) => {
-      h.state.sessionRoleConfigOverrides = { modelStrategy: 'roles' }
+      h.state.sessionRoleConfigOverrides = { workflowMode: 'on' }
     }, 'UNSAVED_CONFIG'],
     [h => h.setSettled(false), 'TOOLS_NOT_SETTLED'],
     [(h) => {
@@ -500,7 +500,7 @@ test('missing, stale, unsafe, mismatched role, active nested tools and unfinishe
       h.state.activeRole.model = 'other'
     },
     (h) => {
-      h.state.sessionRoleConfigOverrides = { modelStrategy: 'auto' }
+      h.state.sessionRoleConfigOverrides = { workflowMode: 'auto' }
     },
     (h) => {
       h.state.sessionRoleConfigOverrides = { 'developer-test': {} }

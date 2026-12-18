@@ -74,16 +74,11 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     await mkdir(join(cwd, '.pi'), { recursive: true })
     await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
       schemaVersion: 3,
-      modelStrategy: 'auto',
       workflowMode: 'on',
-      autoModel: {
-        provider: model.provider,
-        model: model.id,
-        minThinkingLevel: 'low',
-        maxThinkingLevel: 'max',
-        initialThinkingLevel: 'medium',
+      roleModels: {
+        'architect': { provider: model.provider, model: model.id, thinkingLevel: 'max' },
+        'developer-test': { provider: model.provider, model: model.id, thinkingLevel: 'medium' },
       },
-      roleModels: {},
     }))
 
     const branch = []
@@ -155,7 +150,7 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
       timestamp: 4,
     })
 
-    // Dispatch Task 1 (developer-test, initialThinkingLevel = medium)
+    // Dispatch Task 1 (developer-test, medium)
     await emitExtensionEvent(harness, 'agent_settled', { aborted: false })
     const task1Handoff = harness.sentMessages.at(-1).message
     transcript.push({ role: 'custom', ...task1Handoff, timestamp: 5 })
@@ -216,13 +211,9 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     assert.ok(taskDelta.delta.some(item => item.type === 'function_call_output' && item.call_id === 'call_c1'))
     assert.deepEqual(task2Turn1Body.input.filter(item => item.type === 'configuration_update'), [{ type: 'configuration_update', reasoning: { effort: 'medium' } }])
 
-    // Inside Task 2: switch thinkingLevel from medium -> high via switch_role
-    const assessHigh = await switchRole.execute('call_high|fc_high', {
-      role: 'developer-test',
-      thinkingLevel: 'high',
-      reason: 'Cross-module boundary in Task 2',
-    }, undefined, undefined, harness.context)
-    assert.equal(assessHigh.details.ok, true)
+    // User raises thinking level before the next request in Task 2.
+    harness.setThinkingLevel('high')
+    await emitExtensionEvent(harness, 'thinking_level_select', { level: 'high', previousLevel: 'medium' })
     const task2Reply1 = {
       role: 'assistant',
       api: model.api,
@@ -232,7 +223,7 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
       stopReason: 'toolUse',
       content: [
         { type: 'thinking', thinking: '', thinkingSignature: JSON.stringify({ type: 'reasoning', id: 'rs_t2_1', summary: [] }) },
-        { type: 'toolCall', id: 'call_high|fc_high', name: 'switch_role', arguments: { role: 'developer-test', thinkingLevel: 'high' } },
+        { type: 'toolCall', id: 'call_high|fc_high', name: 'read', arguments: { path: 'src/b.ts' } },
       ],
       timestamp: 9,
     }
@@ -240,8 +231,8 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     pushTranscript({
       role: 'toolResult',
       toolCallId: 'call_high|fc_high',
-      toolName: 'switch_role',
-      content: assessHigh.content,
+      toolName: 'read',
+      content: [{ type: 'text', text: 'Caller implementation' }],
       isError: false,
       timestamp: 10,
     })
@@ -319,21 +310,13 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
   })
 })
 
-test('同模型仅调整推理强度时不改写 pi_init_execution 与 pi_init_auto_model 系统指令段', async () => {
+test('同模型手动调整推理强度时保持系统指令不变', async () => {
   await withTempDirectory(async (cwd) => {
     const model = MODELS['openai-codex']['gpt-6.2-astra']
     await mkdir(join(cwd, '.pi'), { recursive: true })
     await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
       schemaVersion: 3,
-      modelStrategy: 'auto',
-      autoModel: {
-        provider: model.provider,
-        model: model.id,
-        minThinkingLevel: 'low',
-        maxThinkingLevel: 'max',
-        initialThinkingLevel: 'medium',
-      },
-      roleModels: {},
+      roleModels: { 'developer-test': { provider: model.provider, model: model.id, thinkingLevel: 'medium' } },
     }))
 
     const harness = createExtensionHarness([], {
@@ -345,7 +328,7 @@ test('同模型仅调整推理强度时不改写 pi_init_execution 与 pi_init_a
     })
     await emitExtensionEvent(harness, 'session_start', { reason: 'startup' })
     const switchRole = harness.tools.find(tool => tool.name === 'switch_role')
-    await switchRole.execute('confirm', { role: 'developer-test', thinkingLevel: 'medium', reason: 'Initial phase' }, undefined, undefined, harness.context)
+    await switchRole.execute('confirm', { role: 'developer-test' }, undefined, undefined, harness.context)
 
     const captureSections = async () => {
       const event = { messageType: 'user', prompt: 'Continue', systemPromptOptions: { sections: {} } }
@@ -354,7 +337,8 @@ test('同模型仅调整推理强度时不改写 pi_init_execution 与 pi_init_a
     }
 
     const mediumSections = await captureSections()
-    await switchRole.execute('raise', { role: 'developer-test', thinkingLevel: 'high', reason: 'Complex recovery boundary' }, undefined, undefined, harness.context)
+    harness.setThinkingLevel('high')
+    await emitExtensionEvent(harness, 'thinking_level_select', { level: 'high', previousLevel: 'medium' })
     const highSections = await captureSections()
 
     assert.deepEqual(highSections, mediumSections)
@@ -363,13 +347,12 @@ test('同模型仅调整推理强度时不改写 pi_init_execution 与 pi_init_a
   })
 })
 
-test('roles 策略下手动切换强度保持当前已确认职责与工作流授权，同角色同模型恢复调档不额外中断回合', async () => {
+test('按角色配置时手动切换强度保持当前已确认职责与工作流授权，同角色同模型恢复调档不额外中断回合', async () => {
   await withTempDirectory(async (cwd) => {
     const model = MODELS['openai-codex']['gpt-6.2-astra']
     await mkdir(join(cwd, '.pi'), { recursive: true })
     await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
       schemaVersion: 3,
-      modelStrategy: 'roles',
       workflowMode: 'on',
       roleModels: {
         'architect': { provider: model.provider, model: model.id, thinkingLevel: 'max' },
@@ -418,33 +401,22 @@ test('roles 策略下手动切换强度保持当前已确认职责与工作流�
     }, undefined, undefined, harness.context)
     assert.notEqual(complete.details?.ok, false)
 
-    // Switch to Auto strategy and verify same-role same-model recovery confirmation with new thinkingLevel stays in-run
-    await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
-      schemaVersion: 3,
-      modelStrategy: 'auto',
-      autoModel: {
-        provider: model.provider,
-        model: model.id,
-        minThinkingLevel: 'low',
-        maxThinkingLevel: 'max',
-        initialThinkingLevel: 'medium',
-      },
-      roleModels: {},
-    }))
     await emitExtensionEvent(harness, 'agent_end')
     await emitExtensionEvent(harness, 'agent_settled', { aborted: false })
     await emitExtensionEvent(harness, 'session_start', { reason: 'reload' })
     // Establish active role before compaction triggers roleRecoveryPending
-    await switchRole.execute('confirm-dev', { role: 'developer-test', thinkingLevel: 'medium', reason: 'Base' }, undefined, undefined, harness.context)
+    await switchRole.execute('confirm-dev', { role: 'developer-test' }, undefined, undefined, harness.context)
+    assert.equal(harness.getThinkingLevel(), 'medium')
     await harness.completeCompaction({ reason: 'threshold' })
     await emitExtensionEvent(harness, 'agent_start')
 
     const priorHandoffs = harness.sentMessages.filter(item => item.message.customType === 'pi-init-role-handoff').length
-    const recovered = await switchRole.execute('recover-with-high', {
-      role: 'developer-test',
-      thinkingLevel: 'high',
-      reason: 'Resume after compaction at higher strength',
-    }, undefined, undefined, harness.context)
+    await writeFile(join(cwd, '.pi', 'role-models.json'), JSON.stringify({
+      schemaVersion: 3,
+      roleModels: { 'developer-test': { provider: model.provider, model: model.id, thinkingLevel: 'high' } },
+    }))
+    const recovered = await switchRole.execute('recover-with-high', { role: 'developer-test' }, undefined, undefined, harness.context)
+    assert.equal(recovered.details.thinkingLevel, 'high')
     assert.notEqual(recovered.terminate, true, 'same-role same-model recovery confirmation with new strength must not terminate the run')
     await emitExtensionEvent(harness, 'agent_end')
     await emitExtensionEvent(harness, 'agent_settled', { aborted: false })

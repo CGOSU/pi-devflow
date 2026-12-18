@@ -72,7 +72,7 @@ test('启动提示输出未匹配当前模型的角色配置', async () => {
   })
 })
 
-test('Auto 启动提示支持空角色映射，重新加载空配置时清除旧提示', async () => {
+test('旧 Auto 配置显示转换后的角色映射，重新加载空配置时清除旧提示', async () => {
   await withTempDirectory(async (directory) => {
     await mkdir(path.join(directory, '.pi'), { recursive: true })
     const configPath = path.join(directory, '.pi', 'role-models.json')
@@ -89,7 +89,10 @@ test('Auto 启动提示支持空角色映射，重新加载空配置时清除旧
     }))
     const harness = createExtensionHarness([], { cwd: directory, mode: 'tui', trusted: true })
     await emitExtensionEvent(harness, 'session_start')
-    assert.ok(renderStartupWidget(harness.widgets.get('pi-init-role-config')).includes('test/fixed'))
+    const notice = renderStartupWidget(harness.widgets.get('pi-init-role-config'))
+    assert.equal(notice.match(/test\/fixed/g)?.length, 3)
+    assert.doesNotMatch(notice, /Auto|固定模型/)
+    assert.notEqual(harness.context.model?.id, 'fixed')
     await writeFile(configPath, JSON.stringify({ roleModels: {} }))
     await emitExtensionEvent(harness, 'session_start')
     assert.equal(harness.widgets.has('pi-init-role-config'), false)

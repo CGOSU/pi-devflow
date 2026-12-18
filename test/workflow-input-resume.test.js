@@ -292,7 +292,7 @@ test('同任务纠偏只传递一个用户输入，改目标仍走任务边界�
   })
 })
 
-test('Auto 使用固定模型的架构强度，不切换当前执行者', async () => {
+test('旧 Auto 映射到架构角色后按统一低档上限判断，不切换当前执行者', async () => {
   await withTempDirectory(async (directory) => {
     const architectModel = stubArchitect(reply('correction'))
     const fixed = { ...developer, reasoning: true }
@@ -300,7 +300,7 @@ test('Auto 使用固定模型的架构强度，不切换当前执行者', async 
       schemaVersion: 3,
       mode: undefined,
       modelStrategy: 'auto',
-      autoModel: { provider: developer.provider, model: developer.id, initialThinkingLevel: 'medium', minThinkingLevel: 'low', maxThinkingLevel: 'high' },
+      autoModel: { provider: developer.provider, model: developer.id, initialThinkingLevel: 'medium', minThinkingLevel: 'medium', maxThinkingLevel: 'high' },
     })
     await h.tools.find(tool => tool.name === 'switch_role').execute('architect', { role: 'architect' }, undefined, undefined, h.context)
     await startTask(h)
@@ -313,20 +313,6 @@ test('Auto 使用固定模型的架构强度，不切换当前执行者', async 
     assert.equal(h.context.model, fixed)
     assert.equal(h.getThinkingLevel(), 'medium')
     assert.deepEqual(latestWorkflow(h), before)
-  })
-  await withTempDirectory(async (directory) => {
-    const architectModel = stubArchitect(reply('correction'))
-    const fixed = { ...developer, reasoning: true }
-    const h = await makeHarness(directory, { ...architectModel, model: fixed, availableModels: [fixed, architect], deferSendMessagePersistence: true }, {
-      schemaVersion: 3,
-      mode: undefined,
-      modelStrategy: 'auto',
-      autoModel: { provider: developer.provider, model: developer.id, initialThinkingLevel: 'high', minThinkingLevel: 'medium', maxThinkingLevel: 'high' },
-    })
-    await h.tools.find(tool => tool.name === 'switch_role').execute('architect', { role: 'architect' }, undefined, undefined, h.context)
-    await startTask(h)
-    assert.equal((await input(h, '跳过已核实的配置，直接查询', 'rpc')).action, 'transform')
-    assert.equal(architectModel.calls[0].options.reasoning, 'medium')
   })
 })
 
@@ -445,7 +431,6 @@ test('replan 无法应用时给出未应用提示而非静默吞掉输入', asyn
     state.activeRole = { role: 'developer-test', provider: developer.provider, model: developer.id, thinkingLevel: 'high' }
     const direction = createWorkflowDirectionInput(state, {
       readConfig: async () => ({
-        modelStrategy: 'roles',
         schemaVersion: 3,
         workflowMode: 'on',
         workflowExecutor: 'local',
@@ -729,7 +714,6 @@ test('方向判断确认期间出现新输入或工作流变化，即使确认�
     state.activeRole = { role: 'developer-test', provider: developer.provider, model: developer.id, thinkingLevel: 'high' }
     const direction = createWorkflowDirectionInput(state, {
       readConfig: async () => ({
-        modelStrategy: 'roles',
         schemaVersion: 3,
         workflowMode: 'on',
         workflowExecutor: 'local',

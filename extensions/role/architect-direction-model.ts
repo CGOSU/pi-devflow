@@ -14,12 +14,10 @@ export type DirectionDecision = { ok: true, direction: Direction | null }
 export type ResumeIntentDecision = { ok: true, resume: boolean }
   | { ok: false, code: 'not-configured' | 'model-unavailable' | 'model-failed' | 'invalid-response' }
 
-const THINKING_ORDER: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-
-function classificationThinkingLevel(ceiling: ThinkingLevel, floor: ThinkingLevel = 'off'): ThinkingLevel {
-  const capIndex = Math.min(THINKING_ORDER.indexOf(ceiling), THINKING_ORDER.indexOf('low'))
-  const floorIndex = Math.min(THINKING_ORDER.indexOf(floor), THINKING_ORDER.indexOf(ceiling))
-  return THINKING_ORDER[Math.max(capIndex, floorIndex)]
+function classificationThinkingLevel(ceiling: ThinkingLevel) {
+  if (ceiling === 'off')
+    return undefined
+  return ceiling === 'minimal' ? 'minimal' : 'low'
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | undefined {
@@ -76,17 +74,7 @@ async function runClassifier<T>(
 ): Promise<{ ok: true, value: T } | { ok: false, code: 'not-configured' | 'model-unavailable' | 'model-failed' | 'invalid-response' }> {
   if (!ctx.isProjectTrusted() || config.requiresAutomaticMigration)
     return { ok: false, code: 'not-configured' }
-  const fixed = config.autoModel
-  const target = config.modelStrategy === 'auto'
-    ? fixed && {
-      provider: fixed.provider,
-      model: fixed.model,
-      thinkingLevel: classificationThinkingLevel(fixed.maxThinkingLevel, fixed.minThinkingLevel),
-    }
-    : config.roleModels.architect && {
-      ...config.roleModels.architect,
-      thinkingLevel: classificationThinkingLevel(config.roleModels.architect.thinkingLevel),
-    }
+  const target = config.roleModels.architect
   if (!target)
     return { ok: false, code: 'not-configured' }
   const model = ctx.modelRegistry.find(target.provider, target.model)
@@ -103,7 +91,7 @@ async function runClassifier<T>(
     }],
   }, {
     signal,
-    reasoning: target.thinkingLevel === 'off' ? undefined : target.thinkingLevel,
+    reasoning: classificationThinkingLevel(target.thinkingLevel),
     cacheRetention: 'none',
     maxRetries: 0,
   }).result()

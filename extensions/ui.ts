@@ -167,7 +167,7 @@ export async function showMenu(
   return result ?? undefined
 }
 
-export function getAvailableRoleModels(ctx: ExtensionContext) {
+function getAvailableRoleModels(ctx: ExtensionContext) {
   const source
     = ctx.scopedModels.length > 0
       ? ctx.scopedModels.map(({ model }) => model)
@@ -189,7 +189,7 @@ function hasSupportedThinkingLevel(levels: readonly ThinkingLevel[], candidate: 
   return candidate !== undefined && levels.some(level => level === candidate)
 }
 
-export async function selectModelWithSearch(
+async function selectModelWithSearch(
   ctx: ExtensionContext,
   role: string,
   models: RolePickerModel[],
@@ -355,7 +355,7 @@ export async function selectRoleModel(
   ctx: ExtensionContext,
   role: string,
   initialConfig?: RoleModelConfig,
-  options: Pick<MenuOptions, 'onSave'> & { thinkingLabel?: string, thinkingDescription?: string } = {},
+  options: Pick<MenuOptions, 'onSave'> = {},
 ) {
   const models = getAvailableRoleModels(ctx)
   if (models.length === 0) {
@@ -396,11 +396,11 @@ export async function selectRoleModel(
 
     const thinkingLevel = await showMenu(
       ctx,
-      `${options.thinkingLabel ?? '推理强度'} · ${shortModelName(model.id)}`,
+      `推理强度 · ${shortModelName(model.id)}`,
       supportedLevels.map(level => ({
         value: level,
         label: level,
-        description: options.thinkingDescription ?? (level === 'max' ? '最高推理强度，耗时和成本也最高' : undefined),
+        description: level === 'max' ? '最高推理强度，耗时和成本也最高' : undefined,
       })),
       {
         selectedValue: selectedModel === model ? initialConfig?.thinkingLevel : undefined,

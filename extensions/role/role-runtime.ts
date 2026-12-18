@@ -1,8 +1,5 @@
 import { isSameModel, requireSupportedLevel } from './model-preflight.ts'
 import { isRecord, hasOwn } from '../../src/value-guards.ts'
-import { createAutoModelRuntime, type AutoRoleAssessmentInput } from './auto-model-runtime.ts'
-import type { AutoAssessment } from '../../src/auto-assessment.ts'
-import type { ThinkingLevel } from '../../src/role-types.ts'
 import {
   CONFIG_DIR_NAME,
   withFileMutationQueue,
@@ -12,7 +9,6 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import type { WorkflowMode } from '../../src/role-types.ts'
 import {
   validateAutomaticSwitching,
   ROLE_CONFIG_SCHEMA_VERSION,
@@ -26,7 +22,7 @@ import {
 } from '../../src/roles.ts'
 import type { ActivityStatusReporter } from '../activity-status.ts'
 import type { MenuSaveResult } from '../menu-types.ts'
-import type { ResolvedRoleConfig, RoleModelConfig } from '../../src/role-types.ts'
+import type { ResolvedRoleConfig, RoleModelConfig, WorkflowMode } from '../../src/role-types.ts'
 import {
   activeRoleMatches,
   textOf,
@@ -52,6 +48,11 @@ export function workflowModeLabel(mode: WorkflowMode) {
   return mode
 }
 
+function modelAuthError(role: string, target: RoleModelConfig) {
+  const error = new Error(`角色 ${roleLabel(role)} 无法使用模型 ${target.provider}/${target.model}：缺少可用凭据`)
+  return Object.assign(error, { code: 'ROLE_MODEL_AUTH_UNAVAILABLE' })
+}
+
 export function createRoleRuntime(
   pi: ExtensionAPI,
   state: RuntimeStateAccess<
@@ -63,7 +64,27 @@ export function createRoleRuntime(
   >,
   deps: RoleRuntimeDependencies,
 ) {
-  const autoModel = createAutoModelRuntime(pi, state, readSessionRoleConfig, ctx => refreshRoleStatus(ctx))
+  let applyingModel: RoleModelConfig | undefined
+
+  // Pi emits a thinking change while switching models, before the role is
+  // confirmed. Only user adjustments should update the existing role.
+  pi.on?.('thinking_level_select', (_event, ctx) => {
+    if (applyingModel && isSameModel(ctx, applyingModel))
+      return
+    if (state.activeRole && isSameModel(ctx, state.activeRole))
+      state.activeRole = { ...state.activeRole, thinkingLevel: pi.getThinkingLevel() }
+    refreshRoleStatus(ctx)
+  })
+
+  pi.on?.('before_agent_start', async (_event, ctx) => {
+    try {
+      await readSessionRoleConfig(ctx)
+    }
+    catch (error) {
+      ctx.ui.notify(textOf(error), 'error')
+      ctx.abort()
+    }
+  })
 
   async function readRoleConfig(ctx: ExtensionContext) {
     if (!ctx.isProjectTrusted())
@@ -169,6 +190,8 @@ export function createRoleRuntime(
         const canonical = persisted && typeof persisted === 'object'
           && persisted.schemaVersion === resolved.schemaVersion
           && hasOwn(persisted, 'roleModels')
+          && !hasOwn(persisted, 'modelStrategy')
+          && !hasOwn(persisted, 'autoModel')
           && !hasOwn(persisted, 'mode')
           && !hasOwn(persisted, 'requiresAutomaticMigration')
         if (!hasPendingChanges && (!persisted || canonical)) {
@@ -247,16 +270,8 @@ export function createRoleRuntime(
       throw error
     }
   }
-  async function executeRoleModel(
-    role: string,
-    ctx: ExtensionContext,
-    resolvedConfig?: ResolvedRoleConfig,
-    signal?: AbortSignal,
-    assessmentInput?: AutoRoleAssessmentInput,
-  ): Promise<
-    | { ok: true, result: NonNullable<typeof state.activeRole>, assessment?: AutoAssessment, persistFailed?: boolean }
-    | { ok: false, code: string, message: string }
-  > {
+
+  async function applyRoleModel(role: string, ctx: ExtensionContext, resolvedConfig?: ResolvedRoleConfig, signal?: AbortSignal) {
     const normalizedRole = unwrapRoleResult(normalizeRoleId(role))
     const generation = state.roleContextGeneration
     const checkExecution = () => {
@@ -266,35 +281,20 @@ export function createRoleRuntime(
     }
     checkExecution()
     const config = resolvedConfig ?? await readSessionRoleConfig(ctx)
-    if (!assessmentInput)
-      unwrapRoleResult(validateAutomaticSwitching(config))
+    unwrapRoleResult(validateAutomaticSwitching(config))
     state.workflowModeStatus = config.workflowMode
-    let target: RoleModelConfig
-    let model: ReturnType<ExtensionContext['modelRegistry']['find']>
-    let autoOutcome: Extract<Awaited<ReturnType<typeof autoModel.applyForRole>>, { ok: true }> | undefined
-    const verifiedDuringEnsure = config.modelStrategy === 'auto'
-    if (verifiedDuringEnsure || assessmentInput) {
-      const outcome = await autoModel.applyForRole(ctx, config, normalizedRole, signal, assessmentInput)
-      if (!outcome.ok)
-        return outcome
-      autoOutcome = outcome
-      const { fixed } = outcome
-      target = { provider: fixed.provider, model: fixed.model, thinkingLevel: pi.getThinkingLevel() }
+    const target = unwrapRoleResult(resolveRoleModel(config, normalizedRole, sessionDefaultModel(ctx)))
+    const hasExplicitModel = hasOwn(config.roleModels, normalizedRole)
+    const model = hasExplicitModel ? ctx.modelRegistry.find(target.provider, target.model) : undefined
+    if (hasExplicitModel && !model) {
+      const error = new Error(
+        `角色 ${roleLabel(normalizedRole)} 显式配置的模型不存在：${target.provider}/${target.model}；请在 /devflow config 中修改`,
+      )
+      Object.assign(error, { code: 'ROLE_MODEL_NOT_AVAILABLE' })
+      throw error
     }
-    else {
-      target = unwrapRoleResult(resolveRoleModel(config, normalizedRole, sessionDefaultModel(ctx)))
-      const hasExplicitModel = hasOwn(config.roleModels, normalizedRole)
-      model = hasExplicitModel ? ctx.modelRegistry.find(target.provider, target.model) : undefined
-      if (hasExplicitModel && !model) {
-        const error = new Error(
-          `角色 ${roleLabel(normalizedRole)} 显式配置的模型不存在：${target.provider}/${target.model}；请在 /devflow config 中修改`,
-        )
-        Object.assign(error, { code: 'ROLE_MODEL_NOT_AVAILABLE' })
-        throw error
-      }
-      if (model)
-        requireSupportedLevel(model, target.thinkingLevel)
-    }
+    if (model)
+      requireSupportedLevel(model, target.thinkingLevel)
     checkExecution()
     const current = activeRoleFor(ctx)
     if (current?.role === normalizedRole && current.provider === target.provider && current.model === target.model
@@ -302,38 +302,36 @@ export function createRoleRuntime(
       && !state.roleRecoveryPersistenceFailed && !state.pendingWorkflowRecovery) {
       refreshRoleStatus(ctx)
       state.traceHandoff?.(ctx, 'role.reused', { role: normalizedRole })
-      return { ok: true, result: current, assessment: autoOutcome?.assessment, persistFailed: autoOutcome?.persistFailed }
+      return current
     }
-    if (!verifiedDuringEnsure) {
+    if (model) {
       const sameModel = isSameModel(ctx, target)
-      if (model && sameModel) {
+      if (sameModel) {
         const thinkingBeforeAuth = pi.getThinkingLevel()
         const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model)
         checkExecution()
-        if (!isSameModel(ctx, target) || pi.getThinkingLevel() !== thinkingBeforeAuth) {
+        if (!isSameModel(ctx, target) || pi.getThinkingLevel() !== thinkingBeforeAuth)
           throw Object.assign(new Error('等待凭据期间用户已改变模型或强度，未覆盖宿主选择'), { code: 'ROLE_CONTEXT_CHANGED' })
-        }
-        if (!auth.ok) {
-          const error = new Error(`角色 ${roleLabel(normalizedRole)} 无法使用模型 ${target.provider}/${target.model}：缺少可用凭据`)
-          Object.assign(error, { code: 'ROLE_MODEL_AUTH_UNAVAILABLE' })
-          throw error
-        }
+        if (!auth.ok)
+          throw modelAuthError(normalizedRole, target)
       }
-      if (model && !sameModel && !(await autoModel.setInternalModel(target, model))) {
-        const error = new Error(`角色 ${roleLabel(normalizedRole)} 无法使用模型 ${target.provider}/${target.model}：缺少可用凭据`)
-        Object.assign(error, { code: 'ROLE_MODEL_AUTH_UNAVAILABLE' })
-        throw error
+
+      applyingModel = target
+      try {
+        if (!sameModel && !await pi.setModel(model))
+          throw modelAuthError(normalizedRole, target)
+        checkExecution()
+        if (!isSameModel(ctx, target))
+          throw Object.assign(new Error('角色模型未按配置生效，未继续调整强度'), { code: 'ROLE_MODEL_NOT_APPLIED' })
+        if (pi.getThinkingLevel() !== target.thinkingLevel)
+          pi.setThinkingLevel(target.thinkingLevel)
+        checkExecution()
+        if (!isSameModel(ctx, target) || pi.getThinkingLevel() !== target.thinkingLevel)
+          throw Object.assign(new Error('角色模型或推理强度未按配置生效，未确认职责'), { code: 'ROLE_MODEL_NOT_APPLIED' })
       }
-      checkExecution()
-      if (model && !isSameModel(ctx, target))
-        throw Object.assign(new Error('角色模型未按配置生效，未继续调整强度'), { code: 'ROLE_MODEL_NOT_APPLIED' })
-      if (model && pi.getThinkingLevel() !== target.thinkingLevel) {
-        autoModel.setInternalThinkingLevel(target.thinkingLevel as Parameters<typeof pi.setThinkingLevel>[0])
+      finally {
+        applyingModel = undefined
       }
-      checkExecution()
-    }
-    if ((verifiedDuringEnsure || model) && (!isSameModel(ctx, target) || pi.getThinkingLevel() !== target.thinkingLevel)) {
-      throw Object.assign(new Error('角色模型或推理强度未按配置生效，未确认职责'), { code: 'ROLE_MODEL_NOT_APPLIED' })
     }
     const result = {
       role: normalizedRole,
@@ -355,13 +353,7 @@ export function createRoleRuntime(
       throw error
     }
     refreshRoleStatus(ctx)
-    return { ok: true, result, assessment: autoOutcome?.assessment, persistFailed: autoOutcome?.persistFailed }
-  }
-  async function applyRoleModel(role: string, ctx: ExtensionContext, resolvedConfig?: ResolvedRoleConfig, signal?: AbortSignal) {
-    const outcome = await executeRoleModel(role, ctx, resolvedConfig, signal)
-    if (!outcome.ok)
-      throw Object.assign(new Error(outcome.message), { code: outcome.code })
-    return outcome.result
+    return result
   }
 
   function currentRole(role: string, ctx: ExtensionContext) {
@@ -382,41 +374,8 @@ export function createRoleRuntime(
     return { requestedRole: normalizedRole, result }
   }
 
-  async function automaticRoleWithThinking(
-    role: string,
-    thinkingLevel: ThinkingLevel,
-    reason: string | undefined,
-    ctx: ExtensionContext,
-    signal?: AbortSignal,
-    taskBoundary = false,
-  ) {
-    const normalizedRole = unwrapRoleResult(normalizeRoleId(role))
-    try {
-      const outcome = await executeRoleModel(normalizedRole, ctx, undefined, signal, { thinkingLevel, reason, taskBoundary })
-      if (!outcome.ok)
-        return outcome
-      return { ok: true as const, requestedRole: normalizedRole, result: outcome.result, assessment: outcome.assessment, persistFailed: outcome.persistFailed }
-    }
-    catch (error) {
-      state.traceHandoff?.(ctx, 'pi-init.role_failed')
-      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'AUTO_ROLE_SWITCH_FAILED'
-      return { ok: false as const, code, message: textOf(error) }
-    }
-  }
-  async function ensureAutoModel(ctx: ExtensionContext, resolvedConfig?: ResolvedRoleConfig, explicit = false) {
-    const config = resolvedConfig ?? await readSessionRoleConfig(ctx)
-    if (config.modelStrategy !== 'auto')
-      return false
-    await autoModel.ensure(ctx, config, explicit)
-    return true
-  }
-
   return {
     activeRoleFor,
-    ensureAutoModel,
-    suggestThinking: autoModel.suggest,
-    resumeAutoThinking: autoModel.resume,
-
     readSessionRoleConfig,
     resolveSessionRoleConfig,
     hasPendingRoleConfigChanges,
@@ -429,7 +388,6 @@ export function createRoleRuntime(
 
     applyRole,
     automaticRole,
-    automaticRoleWithThinking,
     currentRole,
     workflowStateLabel,
   }

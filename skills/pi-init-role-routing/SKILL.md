@@ -1,7 +1,7 @@
 ---
 name: pi-init-role-routing
 description: >
-  使用 pi-devflow 执行开发测试、维护项目文档、交付收尾或初始化项目时，按职责选择模型或调整固定模型的推理强度。
+  使用 pi-devflow 执行开发测试、维护项目文档、交付收尾或初始化项目时，按职责选择模型和推理强度。
 metadata:
   primary-category: workflow
   related-categories: coding, documentation, project-management
@@ -57,7 +57,7 @@ push、发布、部署、生产写入、付费等难恢复操作须用户明确�
 
 ## 模型与单一工作流
 
-遵循项目模型策略和手动接管。Auto 已定档则沿用，其余角色在职责确认时或确认后评估强度，给出非敏感理由，简单无工具问答除外。未换角的独立新任务用 `taskBoundary`，同任务仅在复杂度或风险实质变化时重评。已应用但保存失败时如实报告，不自动重试或回滚。
+切换职责时只传 `switch_role(role="...")`。运行时根据项目角色映射应用模型和推理强度。尊重用户在 Pi 中手动调整的强度，不为调档重复切角。
 
 显式规划、跨模块、高风险或需要持久调度时使用单一扁平 `task_workflow`。由 architect 规划，执行角色按已确认的验收交付。按工具指引调整队列、完成或暂停。阶段进展不构成重放授权。
 

@@ -40,7 +40,6 @@ import { isExplicitWorkflowChildInput, isExplicitWorkflowReplanInput, isWorkflow
 import { createWorkflowRecoveryDisposition, workflowRecoveryDispositionMatches } from '../src/workflow-recovery-disposition.ts'
 import { applyParsedTaskCheckpoint, checkpointTaskMemory, createTaskMemory, recordTaskObservations } from '../src/task-memory.ts'
 import { findMatchingRole, normalizeModelReference, resolveWorkflowExecutor } from '../src/roles.ts'
-import { AUTO_THINKING_LEVELS, parseAutoModel, validateAutoModelCapabilities, validateAutoSuggestion } from '../src/auto-model.ts'
 import { normalizeToolProposals, settleToolPairs } from '../src/handoff-execution-history.ts'
 import { generalHandoffBranchHash } from '../src/general-session-handoff.ts'
 import { buildSessionHandoff, handoffEnvelope, resolveHandoffSnapshot } from '../src/session-handoff.ts'
@@ -557,7 +556,7 @@ test('PBT 3.2: task memory preserves pinned evidence, bounds observations <= 48,
   }, { runs: 80 })
 })
 
-// --- Cluster 4: Roles, Auto-Model & Recovery ---
+// --- Cluster 4: Roles & Recovery ---
 
 test('PBT 4.1: new session seeded only with model_change/thinking_level_change never triggers roleRecoveryPending', () => {
   const branchArb = gen.array(gen.oneOf('model_change', 'thinking_level_change'), { minLength: 0, maxLength: 8 })
@@ -570,39 +569,6 @@ test('PBT 4.1: new session seeded only with model_change/thinking_level_change n
     recovery.restore({ sessionManager: { getBranch: () => branch } }, reason)
     assert.equal(state.roleRecoveryPending, false)
   }, { runs: 80 })
-})
-
-test('PBT 4.2: auto-model thinking suggestions stay strictly inside [min, max] ∩ supportedLevels', () => {
-  const levels = [...AUTO_THINKING_LEVELS]
-  const arb = gen.record({
-    minIdx: gen.int(0, levels.length - 1),
-    maxIdx: gen.int(0, levels.length - 1),
-    initIdx: gen.int(0, levels.length - 1),
-    suggestIdx: gen.int(0, levels.length - 1),
-    supportedMask: gen.array(gen.bool(), { minLength: levels.length, maxLength: levels.length }),
-  })
-  forAll(arb, ({ minIdx, maxIdx, initIdx, suggestIdx, supportedMask }) => {
-    const lo = Math.min(minIdx, maxIdx)
-    const hi = Math.max(minIdx, maxIdx)
-    const init = Math.max(lo, Math.min(hi, initIdx))
-    const parsed = parseAutoModel({
-      provider: 'openai',
-      model: 'gpt-5',
-      minThinkingLevel: levels[lo],
-      initialThinkingLevel: levels[init],
-      maxThinkingLevel: levels[hi],
-    })
-    assert.equal(parsed.ok, true)
-    const supported = levels.filter((_, i) => supportedMask[i])
-    const caps = validateAutoModelCapabilities(parsed.value, supported)
-    const boundsSupported = supported.includes(levels[lo]) && supported.includes(levels[init]) && supported.includes(levels[hi])
-    assert.equal(caps.ok, boundsSupported)
-
-    const candidate = levels[suggestIdx]
-    const suggestion = validateAutoSuggestion(parsed.value, supported, candidate)
-    const expectedOk = supported.includes(candidate) && suggestIdx >= lo && suggestIdx <= hi
-    assert.equal(suggestion.ok, expectedOk)
-  }, { runs: 150 })
 })
 
 test('PBT 4.3: findMatchingRole requires unique match; workflowExecutor fails closed; normalizeModelReference is strict', () => {
