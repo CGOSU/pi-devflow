@@ -200,7 +200,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     return guardArchitectToolCall(event, ctx, runtimeState, architect)
   })
 
-  const prepareLoadout = createRoleToolVisibility(pi, runtimeState, ctx => roleRuntime.activeRoleFor(ctx)?.role)
+  const prepareLoadout = createRoleToolVisibility(pi, runtimeState, roleRuntime)
   const runtimeRoutingContext = createRuntimeRoutingContext(runtimeState, {
     getActiveRole: roleRuntime.activeRoleFor,
     architectReadGuidance: ctx => architectReadGuidance(pi, runtimeState, ctx),

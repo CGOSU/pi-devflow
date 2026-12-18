@@ -2,15 +2,30 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-w
 import { DIRECT_OBSERVATION } from '../../src/observation-tools.ts'
 import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
 import { onLifecycleReset, type RuntimeStateView } from '../runtime-state.ts'
-import { ARCHITECT_CODEMODE, architectCoreOnly, architectInspectionToolNames, architectToolSnapshot, canUseArchitectQueries, isDevflowEntry, observationRoute } from './architect-permissions.ts'
+import { ARCHITECT_CODEMODE, architectCoreOnly, architectInspectionToolNames, type ArchitectToolRegistry, architectToolSnapshot, canUseArchitectQueries, isDevflowEntry, observationRoute } from './architect-permissions.ts'
+import type { RoleRuntime } from './role-runtime.ts'
 
 type PrepareLoadout = NonNullable<ToolDefinition['prepareLoadout']>
+
+// Keep the host's order and other extensions' restrictions. Either role may
+// need the standalone archive tool when its own script is turned off.
+function executionDeclarations(declared: string[], registry: ArchitectToolRegistry | undefined, trusted: boolean, shared: boolean) {
+  const hidden = declared.filter((name) => {
+    if (name === ARCHITECT_CODEMODE)
+      return !shared || !registry || !isDevflowEntry(registry, name)
+    if (name === DIRECT_OBSERVATION)
+      return !trusted || !registry || (observationRoute(registry, declared, false) !== name
+        && (!shared || observationRoute(registry, declared, true) !== name))
+    return false
+  })
+  return hidden.length ? { hiddenDeclarations: hidden } : undefined
+}
 
 // This changes the model's declarations only. Execution still goes through tool_call.
 export function createRoleToolVisibility(
   pi: ExtensionAPI,
   state: RuntimeStateView,
-  getActiveRole: (ctx: ExtensionContext) => string | undefined,
+  runtime: Pick<RoleRuntime, 'activeRoleFor' | 'sharesArchitectModel'>,
 ): PrepareLoadout {
   let context: ExtensionContext | undefined
   let applied = new WeakSet<Parameters<PrepareLoadout>[0]>()
@@ -31,17 +46,15 @@ export function createRoleToolVisibility(
     applied.add(loadout)
     // getActiveTools() still reflects the previous selection during prepareLoadout.
     const declared = loadout.declared.map(tool => tool.name)
-    if (!context || state.runtimeDisposed || getActiveRole(context) !== 'architect') {
-      const hidden: string[] = declared.filter(name => name === ARCHITECT_CODEMODE)
-      if (declared.includes(DIRECT_OBSERVATION)) {
-        const snapshot = architectToolSnapshot(pi)
-        if (!snapshot || (context && !context.isProjectTrusted()) || observationRoute(snapshot, declared, false) !== DIRECT_OBSERVATION)
-          hidden.push(DIRECT_OBSERVATION)
-      }
-      return hidden.length ? { hiddenDeclarations: hidden } : undefined
-    }
-
-    const registry = architectToolSnapshot(pi)
+    const role = context && !state.runtimeDisposed ? runtime.activeRoleFor(context)?.role : undefined
+    const trusted = context?.isProjectTrusted() ?? true
+    const shared = !!context && trusted && !state.runtimeDisposed && !state.userStopRequested
+      && !state.workflowRestoreError && !state.pendingWorkflowRecovery && !state.roleRecoveryPersistenceFailed
+      && state.workflowState?.status !== 'paused' && state.workflowState?.status !== 'replanning'
+      && runtime.sharesArchitectModel(context, role)
+    const registry = role === 'architect' || shared || declared.includes(DIRECT_OBSERVATION) ? architectToolSnapshot(pi) : undefined
+    if (!context || role !== 'architect')
+      return executionDeclarations(declared, registry, trusted, shared)
     if (!registry) {
       if (!warned) {
         warned = true
@@ -49,6 +62,9 @@ export function createRoleToolVisibility(
       }
       return { hiddenDeclarations: declared }
     }
+    if (shared && canUseArchitectQueries(state, registry, context)
+      && isDevflowEntry(registry, 'switch_role') && isDevflowEntry(registry, 'task_workflow'))
+      return executionDeclarations(declared, registry, trusted, true)
     const controls = state.userStopRequested ? ['task_workflow'] : ['switch_role', 'task_workflow']
     const visible = new Set(controls.filter(name => isDevflowEntry(registry, name)))
     if (!state.roleRecoveryPending && !state.roleRecoveryPersistenceFailed) {

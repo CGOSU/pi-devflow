@@ -65,6 +65,7 @@ export function createRoleRuntime(
   deps: RoleRuntimeDependencies,
 ) {
   let applyingModel: RoleModelConfig | undefined
+  const runModels = new Map<string, RoleModelConfig | undefined>()
 
   // Pi emits a thinking change while switching models, before the role is
   // confirmed. Only user adjustments should update the existing role.
@@ -77,8 +78,14 @@ export function createRoleRuntime(
   })
 
   pi.on?.('before_agent_start', async (_event, ctx) => {
+    runModels.clear()
     try {
-      await readSessionRoleConfig(ctx)
+      const config = await readSessionRoleConfig(ctx)
+      if (!config.requiresAutomaticMigration) {
+        const fallback = sessionDefaultModel(ctx)
+        for (const name of state.configuredRoleNames)
+          runModels.set(name, config.roleModels[name] ?? fallback)
+      }
     }
     catch (error) {
       ctx.ui.notify(textOf(error), 'error')
@@ -137,6 +144,21 @@ export function createRoleRuntime(
 
   function activeRoleFor(ctx: ExtensionContext) {
     return activeRoleMatches(state, ctx, pi.getThinkingLevel()) ? state.activeRole : undefined
+  }
+
+  // Only used for the current run's declarations. Switching still reads the
+  // latest configuration and checks the target model and credentials.
+  function sharesArchitectModel(ctx: ExtensionContext, role: string | undefined) {
+    if (!ctx.model?.provider || !ctx.model.id || (state.activeRole && !role))
+      return false
+    const matches = (name: string) => isSameModel(ctx, runModels.get(name))
+    if (!matches('architect'))
+      return false
+    if (role && role !== 'architect')
+      return matches(role)
+    // A reopened session may have no selected role yet. Use the same
+    // declarations as the model will see after confirming its responsibility.
+    return [...runModels.keys()].some(name => name !== 'architect' && matches(name))
   }
 
   function hasPendingRoleConfigChanges() {
@@ -376,6 +398,7 @@ export function createRoleRuntime(
 
   return {
     activeRoleFor,
+    sharesArchitectModel,
     readSessionRoleConfig,
     resolveSessionRoleConfig,
     hasPendingRoleConfigChanges,
