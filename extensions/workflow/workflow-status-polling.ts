@@ -15,6 +15,7 @@ import {
 } from '../runtime-state.ts'
 import { workflowHandoffMessageOnBranch } from './workflow-session-adapter.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
+import { createPollingSupervisor, createRejectionSupervisor } from './workflow-supervisor.ts'
 import { isAwaitingArchitectureReview, replanForExtendedReads } from './workflow-action-policy.ts'
 
 type RepeatedReadStop = 'task' | 'review'
@@ -303,20 +304,39 @@ export function createWorkflowProgressObserver(pi: ExtensionAPI, state: RuntimeS
 }
 
 export function createWorkflowStatusPollingGuard(pi: ExtensionAPI, state: RuntimeStateView) {
+  const active = createPollingSupervisor()
+  pi.on('message_end', ({ message }) => {
+    if (message.role !== 'assistant')
+      return
+    if (message.stopReason !== 'toolUse' || !Array.isArray(message.content))
+      return active.reset()
+    const calls = message.content.filter(item => item.type === 'toolCall')
+    const polls = calls.every(item => item.name === 'task_workflow' && item.arguments?.action === 'status')
+    active.begin(polls ? calls.map(item => item.id) : [])
+  })
   let previousKey: string | undefined
   let previousCallId: string | undefined
   let stopped = false
   let fullObserved = false
   let sourcesObserved = false
   function reset() {
+    active.reset()
     previousKey = undefined
     previousCallId = undefined
     stopped = false
     fullObserved = false
     sourcesObserved = false
   }
-  function observe(toolCallId: string, ctx: ExtensionContext, request: { detail?: unknown, evidenceIds?: readonly string[] } = {}) {
+  function observe(toolCallId: string, ctx: ExtensionContext, request: { detail?: unknown, evidenceIds?: readonly string[] } = {}, memory?: unknown) {
     const view = createCurrentWorkflowStatusView(state)
+    if (view.kind === 'workflow' && view.activity === 'executing'
+      && !isExecutionBlockedState(state) && executingWorkflowTask(state, ctx.sessionManager.getSessionId())) {
+      previousKey = undefined
+      const identity = fingerprint([view.identity, view.pendingRevision, state.activeRole, state.roleContextGeneration, state.roleTransitionGeneration])
+      if (identity)
+        return active.observe(identity, toolCallId, request.detail, memory)
+    }
+    active.reset()
     const waiting = view.kind === 'restore-error' || (view.kind === 'workflow'
       && ['paused', 'execution-blocked', 'waiting-dispatch', 'waiting-task', 'compaction-stalled'].includes(view.activity))
     if (state.runtimeDisposed || !waiting
@@ -373,7 +393,7 @@ function successfulInspection(pi: ExtensionAPI, result: TurnEndEvent['toolResult
 }
 
 export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeStateView, onRepeatedReplanRejection?: (ctx: ExtensionContext) => void) {
-  const counts = new Map<string | undefined, { count: number, calls: Set<string> }>()
+  const supervisor = createRejectionSupervisor()
   let scope: string | undefined
   let replan: { identity: string, count: number, turn?: { index: number, rejected: Set<string> } } | undefined
   function replanScope(ctx: ExtensionContext) {
@@ -415,11 +435,11 @@ export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeSta
     }
   })
   function reset() {
-    counts.clear()
+    supervisor.reset()
     scope = undefined
     replan = undefined
   }
-  function observe(event: { toolName: string, toolCallId: string, action?: unknown, role?: unknown, code: string }, ctx: ExtensionContext) {
+  function observe(event: { toolName: string, toolCallId: string, action?: unknown, role?: unknown, code: string, error?: unknown }, ctx: ExtensionContext) {
     const workflow = state.workflowState
     const task = workflow?.tasks.find(item => item.id === workflow.currentTaskId)
     const sessionId = ctx.sessionManager.getSessionId()
@@ -452,27 +472,19 @@ export function createRepeatedRejectionGuard(pi: ExtensionAPI, state: RuntimeSta
       contextGeneration: state.roleContextGeneration,
     })
     if (scope !== identity) {
-      counts.clear()
+      supervisor.reset()
       scope = identity
     }
     if (!workflow || !['running', 'replanning', 'paused'].includes(workflow.status) || (workflow.status === 'running' && !task))
       return { stop: false as const }
     // Review rejections share the gate code; unhashable inputs share a separate bucket.
     const key = reviewOnly ? event.code : fingerprint([event.toolName, event.action, event.role, event.code])
-    const entry = counts.get(key) ?? { count: 0, calls: new Set<string>() }
-    if (!entry.calls.has(event.toolCallId)) {
-      entry.count++
-      if (entry.calls.size < 32)
-        entry.calls.add(event.toolCallId)
-    }
-    counts.set(key, entry)
-    if (counts.size > 32) {
-      const oldest = counts.keys().next()
-      if (!oldest.done)
-        counts.delete(oldest.value)
-    }
-    return { stop: entry.count >= 3, firstStop: entry.count === 3, reviewOnly, code: 'WORKFLOW_REJECTION_NO_PROGRESS' as const }
+    const corrective = identity && key && event.toolName === 'task_workflow'
+      && (event.action === 'complete' || event.action === 'checkpoint')
+      && !isExecutionBlockedState(state) && executingWorkflowTask(state, sessionId)
+    const result = supervisor.observe(key, event.toolCallId, corrective ? event.error : undefined)
+    return { ...result, reviewOnly, code: 'WORKFLOW_REJECTION_NO_PROGRESS' as const }
   }
   onLifecycleReset(pi, reset, { externalInput: true })
-  return { observe, reset }
+  return { observe, reset, checkpointAdvanced: supervisor.checkpointAdvanced }
 }

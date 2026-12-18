@@ -10,6 +10,7 @@ import { createRoleContextView } from '../extensions/role/role-context-view.ts'
 import { createWorkflowToolBinding } from '../extensions/workflow/workflow-tool-binding.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createWorkflowActions } from '../extensions/workflow/workflow-actions.ts'
+import { createRepeatedRejectionGuard } from '../extensions/workflow/workflow-status-polling.ts'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { createWorkflowState } from './support/workflow-fixtures.js'
 import { withTempDirectory } from './support/temp-directory.js'
@@ -76,6 +77,41 @@ function fixture() {
 function checkpoint(id) {
   return { step: 'package', accomplished: [{ summary: 'Historical test result', evidenceIds: [id] }], remaining: ['generate patch'], blockers: [], nextStep: 'generate patch' }
 }
+
+test('来源纠错只认可超过历史最佳的有效来源，重复、删项和来回切换都不续期', async () => {
+  const f = fixture()
+  const results = []
+  for (let i = 0; i < 4; i++)
+    results.push((await f.commit('output ' + i, i === 3)).toolResultEntryIds[0])
+  const [a, b, c, failed] = results
+  for (const action of ['complete', 'checkpoint']) {
+    function decisions(sets) {
+      const guard = createRepeatedRejectionGuard(f.pi, f.state)
+      return sets.map((ids, index) => {
+        const input = checkpoint(a)
+        input.accomplished[0].evidenceIds = ids
+        let decision
+        assert.throws(() => action === 'complete'
+          ? f.runtime.verificationSources(f.ctx, ids)
+          : f.runtime.checkpoint(f.ctx, f.identity, input, 0), (error) => {
+          const event = { toolName: 'task_workflow', toolCallId: 'reject-' + index, action, code: error.code, error }
+          decision = guard.observe(event, f.ctx).stop
+          assert.equal(guard.observe(event, f.ctx).stop, decision, '同一调用只计一次')
+          assert.equal(JSON.stringify(error).includes(a), false, '错误不携带可序列化的来源 ID')
+          return error.code === (action === 'complete' ? 'TASK_MEMORY_VERIFICATION_INVALID' : 'TASK_MEMORY_SOURCE_MISSING')
+        })
+        return decision
+      })
+    }
+    const first = [a, 'x', 'y', 'z']
+    const second = [a, b, 'y', 'z']
+    assert.deepEqual(decisions([first, second, [a, b, c, 'z']]), [false, false, false])
+    assert.deepEqual(decisions([first, second, first, second]), [false, false, false, true])
+    for (const other of [[a, 'x'], [a, a, 'x'], [b, c, 'x'], [a, failed, 'x'], [a, b, 'x', 'y', 'z']])
+      assert.deepEqual(decisions([first, other, other]), [false, false, true])
+  }
+  assert.equal(f.branch.some(entry => entry.customType === TASK_MEMORY_ENTRY && entry.data.checkpoint), false)
+})
 
 test('real persisted results survive reload and can be read without replaying commands', async () => {
   const f = fixture()

@@ -68,6 +68,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const workflowBinding = createWorkflowToolBinding(pi, runtimeState)
   const agentLifecycle = createAgentLifecycle(pi, runtimeState, workflowBinding)
   const taskMemory = createTaskMemoryRuntime(pi, runtimeState, workflowBinding, ctx => userControl.suspend(ctx, 'task-memory-unavailable'), (ctx, id, dependencies) => sessionHandoff.readEvidence(ctx, id, dependencies), (ctx) => {
+    rejectionGuard.checkpointAdvanced()
     const next = runtimeState.workflowState ? resetWorkflowNudges(runtimeState.workflowState) : undefined
     if (!next || next === runtimeState.workflowState)
       return
@@ -341,7 +342,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     roleRecovery,
     workflowBinding,
     userControl,
-    observeStatusPolling: (id, ctx, request) => statusPollingGuard.observe(id, ctx, request),
+    observeStatusPolling: (id, ctx, request, memory) => statusPollingGuard.observe(id, ctx, request, memory),
     observeRejection: (event, ctx) => rejectionGuard.observe(event, ctx),
     prepareDelivery: (id, finalTaskId) => workflowDelivery.prepare(id, finalTaskId),
     isReportDisplayed: id => workflowDelivery.isReportDisplayed(id),

@@ -118,6 +118,58 @@ test('executing tasks and actual dispatch transitions invalidate waiting observa
   assert.equal(guard.observe('new-generation', ctx).stop, false)
 })
 
+test('执行中只限制没有新信息的纯轮询回合，批量查询、补查新证据和其他操作可继续', () => {
+  const { state, guard, ctx, handlers } = fixture(false)
+  state.workflowState = markWorkflowTaskStarted(setWorkflowHandoffPhase(startWorkflowTask(state.workflowState, 'task'), 'queued'), 'task')
+  state.activeRole = { role: state.workflowState.tasks[0].role }
+  ctx.isProjectTrusted = () => true
+  const before = structuredClone(state.workflowState)
+  let n = 0
+  function turn(request = {}, memory, count = 1, mixed = false) {
+    const content = Array.from({ length: count }, () => ({
+      type: 'toolCall',
+      name: 'task_workflow',
+      id: 'poll-' + (++n),
+      arguments: { action: 'status', ...request },
+    }))
+    const calls = mixed ? [...content, { type: 'toolCall', name: 'read', id: 'r', arguments: {} }] : content
+    handlers.get('message_end')?.({ message: { role: 'assistant', stopReason: 'toolUse', content: calls } }, ctx)
+    const results = content.map(call => guard.observe(call.id, ctx, request, memory))
+    for (const result of results.slice(0, -1)) assert.equal(result.stop, false)
+    return results.at(-1)
+  }
+  const source = { detail: 'sources' }
+  const evidence = id => ({ status: 'available', evidence: [{ id }] })
+  assert.equal(turn().stop, false)
+  assert.equal(turn(source, undefined, 8).stop, false)
+  assert.equal(turn({ detail: 'full' }).stop, false)
+  for (let i = 0; i < 9; i++)
+    assert.equal(turn({ evidenceIds: [String(i)] }, evidence(String(i))).stop, false)
+  assert.equal(turn(source, undefined, 8).stop, false)
+  assert.equal(turn().stop, false)
+  assert.ok(turn({ evidenceIds: ['3'] }, evidence('3')).hint)
+  assert.equal(turn({ detail: 'full' }).stop, false)
+  assert.equal(turn().stop, false)
+  assert.equal(turn(source, undefined, 1, true).stop, false)
+  assert.equal(turn(source).stop, false)
+  const missing = { status: 'unavailable', reason: 'TASK_MEMORY_SOURCE_MISSING' }
+  const poll = () => turn({ evidenceIds: ['unknown-' + n] }, missing)
+  assert.equal(poll().stop, false)
+  for (let i = 0; i < 5; i++) assert.equal(poll().stop, false)
+  assert.equal(poll().stop, true)
+  handlers.get('input')({ source: 'interactive' })
+  assert.equal(poll().stop, false)
+  for (let i = 0; i < 6; i++)
+    assert.equal(turn({ ...source, evidenceIds: ['a'] }, evidence('a')).stop, false)
+  assert.equal(turn(source).stop, false, '定向原文不包含来源索引，首次查询索引应继续')
+  for (let i = 0; i < 6; i++) {
+    state.workflowState.updatedAt++
+    assert.equal(turn(source).stop, i === 5, '计时更新不能掩盖空转')
+  }
+  state.workflowState.updatedAt = before.updatedAt
+  assert.deepEqual(state.workflowState, before)
+})
+
 test('failed recovery persistence cannot be acknowledged or scheduled by ending status polling', async () => {
   let rejectAcknowledgement = false
   const harness = createExtensionHarness([], { appendEntry(type, data) {

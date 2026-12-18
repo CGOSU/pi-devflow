@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Text } from '@earendil-works/pi-tui'
 import { WORKFLOW_RECOMMENDED_TASKS } from '../../src/workflow.ts'
+import { isRecord } from '../../src/value-guards.ts'
 import { ARCHITECT_ALLOWED_ACTIONS_TEXT } from '../role/architect-boundary.ts'
 import { taskWorkflowParameters } from './workflow-tool-parameters.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
@@ -94,10 +95,15 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
         }
         if (params.action !== 'status' || signal?.aborted)
           return result
-        const polling = observeStatusPolling(_toolCallId, ctx, params)
-        if (!polling.stop)
+        const polling = observeStatusPolling(_toolCallId, ctx, params, isRecord(result.details) ? result.details.taskMemory : undefined)
+        if (!polling.stop) {
+          if ('hint' in polling && polling.hint)
+            return { ...result, content: [...result.content, { type: 'text' as const, text: '重复查询没有获得新信息。请使用已有结果继续任务，缺少证据时定向核对来源，确有阻塞时说明原因。' }] }
           return result
-        const text = '等待状态未发生变化，已结束本回合的重复状态轮询。工作流状态保持不变，未恢复、完成或重试任务；请按已有状态说明处理阻塞或恢复问题。'
+        }
+        const text = 'executing' in polling
+          ? '反复查询未获得新信息，已结束本轮轮询。当前任务未完成，请依据已有结果继续推进。'
+          : '等待状态未发生变化，已结束本回合的重复状态轮询。工作流状态保持不变，未恢复、完成或重试任务；请按已有状态说明处理阻塞或恢复问题。'
         if (polling.firstStop) {
           runtimeState.traceHandoff?.(ctx, 'workflow.status_polling_stopped', { toolCallId: _toolCallId, code: polling.code })
           try {
@@ -134,7 +140,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
         const value = error as { code?: unknown, message?: unknown }
         const code = typeof value?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value.code) ? value.code : 'WORKFLOW_ACTION_REJECTED'
         runtimeState.traceHandoff?.(ctx, 'workflow.action_rejected', { toolCallId: _toolCallId, action: params.action, code, errorHash: fingerprint(value?.message) })
-        const rejection = observeRejection({ toolName: 'task_workflow', toolCallId: _toolCallId, action: params.action, code }, ctx)
+        const rejection = observeRejection({ toolName: 'task_workflow', toolCallId: _toolCallId, action: params.action, code, error }, ctx)
         if (rejection.stop) {
           if (!rejection.reviewOnly)
             userControl.suspend(ctx, 'repeated-rejection')

@@ -313,6 +313,120 @@ async function invokeTaskTool(h, name, args, execute) {
   return source
 }
 
+async function withCompletionHarness(run) {
+  await withTempDirectory(async (directory) => {
+    const h = await createTaskHarness(directory, { deferSendMessagePersistence: true })
+    const tool = h.tools.find(item => item.name === 'task_workflow')
+    const task = latestTaskMessage(h)
+    async function submit(args) {
+      const receipt = await invokeTaskTool(h, 'task_workflow', args, async (id) => {
+        try {
+          return await tool.execute(id, args, undefined, undefined, h.context)
+        }
+        catch (error) {
+          assert.equal(error.code, args.action === 'checkpoint' ? 'TASK_MEMORY_SOURCE_MISSING' : 'TASK_MEMORY_VERIFICATION_INVALID')
+          return { content: [{ type: 'text', text: error.message }], isError: true }
+        }
+      })
+      return h.branch.find(entry => entry.id === receipt).message
+    }
+    try {
+      await emitExtensionEvent(h, 'agent_start')
+      await emitExtensionEvent(h, 'message_start', taskMessageEvent(task))
+      h.persistSentMessage(task)
+      await run(h, submit, taskResult(task.details))
+    }
+    finally {
+      await emitExtensionEvent(h, 'session_shutdown')
+    }
+  })
+}
+
+test('完成任务时逐项修正六个无效来源，全部核验后才允许完成', async () => {
+  await withCompletionHarness(async (h, submit, completion) => {
+    const verified = [await invokeTaskTool(h, 'read', { path: 'src/first.ts' })]
+    const missing = Array.from({ length: 6 }, (_, i) => 'missing-' + i)
+    for (let i = 0; i < missing.length; i++) {
+      const result = await submit({ ...completion, evidenceIds: [...verified, ...missing.slice(i)] })
+      assert.equal(latestWorkflow(h).status, 'running', `第 ${i + 1} 次提交仍在修正来源，不应暂停或提前完成`)
+      assert.equal(result.isError, true)
+      verified.push(await invokeTaskTool(h, 'read', { path: 'src/part-' + i + '.ts' }))
+    }
+    await submit({ ...completion, evidenceIds: verified })
+    assert.equal(latestWorkflow(h).status, 'completed')
+    assert.deepEqual(latestWorkflow(h).tasks[0].verificationEvidenceIds, verified)
+  })
+})
+
+test('执行中轮换不存在的来源只结束空转回合，不代交结果、不设置用户停止', async () => {
+  await withCompletionHarness(async (h, submit) => {
+    const before = structuredClone(latestWorkflow(h))
+    for (let i = 1; i <= 7; i++) {
+      const result = await submit({ action: 'status', evidenceIds: ['missing-' + i] })
+      assert.equal(result.details.taskMemory.reason, 'TASK_MEMORY_SOURCE_MISSING')
+      assert.equal(result.content.some(part => part.text.includes('重复查询没有获得新信息')), i === 4)
+      assert.equal(Boolean(result.terminate), i === 7)
+    }
+    assert.deepEqual(latestWorkflow(h), before)
+    assert.equal(h.branch.some(entry => entry.customType === 'pi-init-user-control'), false)
+  })
+})
+
+function stageCheckpoint(revision, source, step = revision) {
+  return { action: 'checkpoint', expectedMemoryRevision: revision, checkpoint: {
+    step: '核对阶段 ' + step,
+    accomplished: [{ summary: '已核对文件', evidenceIds: [source] }],
+    remaining: ['完成验收'],
+    blockers: [],
+    nextStep: '继续核对',
+  } }
+}
+
+test('每阶段纠正来源并保存新成果后，下个阶段的检查点仍可纠错', async () => {
+  await withCompletionHarness(async (h, submit) => {
+    for (let i = 0; i < 3; i++) {
+      const source = await invokeTaskTool(h, 'read', { path: 'src/part-' + i + '.ts' })
+      const rejected = await submit(stageCheckpoint(i, 'missing-' + i))
+      assert.equal(latestWorkflow(h).status, 'running', `第 ${i + 1} 阶段首次缺来源不应触发暂停`)
+      assert.equal(rejected.isError, true)
+      const saved = await submit(stageCheckpoint(i, source))
+      assert.equal(saved.details.taskMemory.memory.progressRevision, i + 1)
+    }
+  })
+})
+
+test('重复保存同一检查点或仅改说明，不能清除检查点来源拒绝记录', async () => {
+  await withCompletionHarness(async (h, submit) => {
+    const source = await invokeTaskTool(h, 'read', { path: 'src/first.ts' })
+    await submit(stageCheckpoint(0, source))
+    for (const step of [0, 1]) {
+      const rejected = await submit(stageCheckpoint(1, 'missing'))
+      assert.equal(rejected.isError, true)
+      const saved = await submit(stageCheckpoint(1, source, step))
+      assert.equal(saved.details.taskMemory.memory.progressRevision, 1)
+      assert.equal(saved.details.taskMemory.memory.revision, step + 1)
+    }
+    const stopped = await submit(stageCheckpoint(2, 'missing'))
+    assert.equal(stopped.details.rejectionStopped, true)
+    assert.equal(latestWorkflow(h).status, 'paused')
+  })
+})
+
+test('完成任务时轮换无效来源，保存其他进展不能绕过重复拒绝保护', async () => {
+  await withCompletionHarness(async (h, submit, completion) => {
+    for (let i = 0; i < 3; i++) {
+      const source = await invokeTaskTool(h, 'read', { path: 'src/part-' + i + '.ts' })
+      const saved = await submit(stageCheckpoint(i, source))
+      assert.equal(saved.details.taskMemory.memory.progressRevision, i + 1)
+      const result = await submit({ ...completion, evidenceIds: ['missing-' + i] })
+      assert.equal(latestWorkflow(h).status, i < 2 ? 'running' : 'paused')
+      if (i === 2)
+        assert.equal(result.details.rejectionStopped, true)
+    }
+    assert.equal(h.branch.findLast(entry => entry.customType === 'pi-init-user-control').data.reason, 'repeated-rejection')
+  })
+})
+
 test('真实阶段检查点让长任务跨越三轮继续，重复旧成果仍有限暂停', async () => {
   await withTempDirectory(async (directory) => {
     const h = await createTaskHarness(directory, { deferSendMessagePersistence: true })
