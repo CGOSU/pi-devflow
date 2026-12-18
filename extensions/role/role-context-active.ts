@@ -61,7 +61,7 @@ function canRetainInitialPlanningPrefix(
   )
 }
 
-export function activeContextView(state: ExtensionRuntimeState, event: ContextEvent, ctx: ExtensionContext): ContextEventResult | undefined {
+export function activeContextView(state: ExtensionRuntimeState, event: ContextEvent, ctx: ExtensionContext, onContinuous?: () => void): ContextEventResult | undefined {
   let managedWork: boolean
   try {
     managedWork = hasManagedWork(state)
@@ -210,7 +210,10 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     omittedGroups: reused.omittedGroups,
   })
   // A no-op must not ask the host to remap its system-message history.
-  if (messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index]))
+  if (messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index])) {
+    if (continuous)
+      onContinuous?.()
     return undefined
+  }
   return { messages }
 }

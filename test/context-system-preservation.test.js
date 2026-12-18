@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ExtensionRunner } from '@earendil-works/pi-coding-agent'
 import { getCurrentSystemMessage, getCurrentTools } from '@earendil-works/pi-ai'
-import { completeWorkflowTask, createWorkflowState, setWorkflowHandoffPhase, startWorkflowTask } from '../src/workflow.ts'
+import { completeWorkflowTask, createWorkflowState, setWorkflowHandoffPhase, startWorkflowTask, workflowHandoffIdentity } from '../src/workflow.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
-import { ROLE_RECOVERY_MESSAGE_TYPE } from '../extensions/role/role-recovery.ts'
+import { createRoleRecovery, ROLE_RECOVERY_MESSAGE_TYPE } from '../extensions/role/role-recovery.ts'
 import { createRoleContextPipeline } from '../extensions/role/role-context-pipeline.ts'
+import { createRoleContextView } from '../extensions/role/role-context-view.ts'
 import { createRuntimeRoutingContext } from '../extensions/role/runtime-routing-context.ts'
 import { createWorkflowDelivery } from '../extensions/workflow/workflow-delivery.ts'
 
@@ -168,7 +169,7 @@ function diffSections(previous, current) {
   return Object.keys(patch).length > 0 ? patch : undefined
 }
 
-async function resumeThenConfirmArchitect() {
+async function resumeThenConfirmArchitect({ temporaryRuntime = false } = {}) {
   const f = fixture()
   const messages = []
   const branch = []
@@ -186,13 +187,16 @@ async function resumeThenConfirmArchitect() {
   const profile = { provider: 'test', model: 'test', role: 'developer-test', thinkingLevel: 'medium' }
   Object.assign(f.state, { activeRole: profile, roleRecoveryPending: true, roleContextGeneration: 1, roleTransitionGeneration: 1 })
   let isolated = false
-  createRoleContextPipeline(f.pi, f.state, { contextView: event => isolated ? { messages: event.messages.slice(-1) } : undefined })
+  const view = createRoleContextView(f.state)
+  createRoleContextPipeline(f.pi, f.state, { contextView: (event, ...args) => isolated ? { messages: event.messages.slice(-1) } : view.context(event, ...args) })
   const routing = createRuntimeRoutingContext(f.state, { getActiveRole: () => f.state.activeRole })
   f.pi.on('context_with_system', routing.contextWithSystem)
-  function startRun() {
+  function startRun(keepRuntime = false) {
     const start = { type: 'before_agent_start', systemPromptOptions: { sections: {} } }
     routing.beforeAgentStart(start, f.ctx)
     const sections = wrapSections(start.systemPromptOptions.sections)
+    if (keepRuntime)
+      sections.pi_init_runtime = getCurrentSystemMessage(messages).sections.pi_init_runtime
     add({ role: 'system', content: '', sections: diffSections(getCurrentSystemMessage(messages)?.sections ?? {}, sections), timestamp: branch.length })
   }
 
@@ -200,19 +204,132 @@ async function resumeThenConfirmArchitect() {
   startRun()
   add({ role: 'user', content: 'Plan the implementation', timestamp: 2 })
   const recovering = await f.runner.emitContext(messages)
-  const switchRole = { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'switch', name: 'switch_role', arguments: { role: 'architect' } }], timestamp: 3 }
+  const switchRole = { role: 'assistant', provider: 'test', model: 'test', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'switch', name: 'switch_role', arguments: { role: 'architect' } }], timestamp: 3 }
   await f.runner.emit({ type: 'message_end', message: switchRole })
   add(switchRole)
   Object.assign(f.state, { activeRole: { ...profile, role: 'architect', thinkingLevel: 'max' }, roleRecoveryPending: false, roleTransitionGeneration: 2 })
   append({ type: 'custom', customType: 'pi-init-role-recovery', data: { status: 'acknowledged', role: 'architect' } })
   const identity = { sessionId: f.ctx.sessionManager.getSessionId(), handoffId: 'handoff', fromRole: 'developer-test', role: 'architect', contextGeneration: 1, roleTransitionGeneration: 2 }
   add({ role: 'toolResult', toolCallId: 'switch', toolName: 'switch_role', content: [{ type: 'text', text: 'Confirmed' }], isError: false, details: { ...f.state.activeRole, requestedRole: 'architect', reused: false, terminate: true, handoffId: identity.handoffId }, timestamp: 4 })
-  startRun()
+  startRun(temporaryRuntime)
   add({ role: 'custom', customType: 'pi-init-role-handoff', content: 'Architect handoff', details: identity, display: false, timestamp: 5 })
-  return { ...f, add, messages, branch, recovering, isolate() {
+  return { ...f, add, startRun, messages, branch, recovering, isolate() {
     isolated = true
   } }
 }
+
+async function dispatchAfterRecovery({ keepRuntime = false } = {}) {
+  const f = await resumeThenConfirmArchitect({ temporaryRuntime: true })
+  const confirmed = await f.runner.emitContext(f.messages)
+  assert.equal(confirmed.at(-2).customType, 'pi-init-role-recovery-confirmed')
+  assert.match(confirmed.at(-1).sections.pi_init_runtime, /当前职责：架构设计/)
+  f.add({ ...assistant('Plan ready'), provider: 'test', model: 'test', stopReason: 'stop', timestamp: 6 })
+  const prefix = await f.runner.emitContext(f.messages)
+  assert.deepEqual(prefix.slice(0, confirmed.length), confirmed)
+  const plan = createWorkflowState({
+    sessionId: f.ctx.sessionManager.getSessionId(),
+    summary: 'Implement the plan',
+    tasks: [{ id: 'new-task', role: 'developer-test', task: 'Implement', files: ['src'], acceptanceCriteria: ['Verified'] }],
+  })
+  const workflow = setWorkflowHandoffPhase(startWorkflowTask(plan), 'executing')
+  f.add({ role: 'assistant', provider: 'test', model: 'test', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'plan', name: 'task_workflow', arguments: { action: 'plan' } }], timestamp: 7 })
+  f.add({ role: 'toolResult', toolCallId: 'plan', toolName: 'task_workflow', content: [{ type: 'text', text: 'Planned' }], isError: false, details: workflow, timestamp: 8 })
+  f.state.workflowState = workflow
+  f.state.activeRole = { ...f.state.activeRole, role: 'developer-test', thinkingLevel: 'high' }
+  f.state.roleTransitionGeneration++
+  f.startRun(keepRuntime)
+  f.add({ role: 'custom', customType: 'pi-init-workflow-task', content: 'New task', details: workflowHandoffIdentity(workflow), display: false, timestamp: 10 })
+  return { ...f, prefix }
+}
+
+test('同模型派单保留恢复提示、确认和原运行状态，最新职责生效且后续只追加', async () => {
+  const f = await dispatchAfterRecovery()
+  const original = structuredClone(f.messages)
+  const task = structuredClone(f.state.workflowState)
+  const dispatched = await f.runner.emitContext(f.messages)
+  assert.deepEqual(dispatched.slice(0, f.prefix.length), f.prefix)
+  assert.equal(dispatched.length, original.length + 3)
+  assert.match(getCurrentSystemMessage(dispatched).sections.pi_init_runtime, /开发测试.*\n.*new-task/)
+  assert.equal(dispatched.at(-1).details.handoffId, task.handoff.handoffId)
+  assert.deepEqual(await f.runner.emitContext(dispatched), dispatched)
+  assert.deepEqual(await f.runner.emitContext(f.messages), dispatched)
+  assert.deepEqual(f.messages, original)
+  assert.deepEqual(f.state.workflowState, task)
+  const reply = { ...assistant('Current task only'), provider: 'test', model: 'test', timestamp: 11 }
+  f.add(reply)
+  assert.deepEqual(await f.runner.emitContext(f.messages), [...dispatched, reply])
+  assert.deepEqual(f.errors, [])
+})
+
+test('派单时宿主还未写入新状态，沿用原前缀并在末尾补齐最新职责', async () => {
+  const f = await dispatchAfterRecovery({ keepRuntime: true })
+  const dispatched = await f.runner.emitContext(f.messages)
+  assert.deepEqual(dispatched.slice(0, f.prefix.length), f.prefix)
+  assert.match(dispatched.at(-1).sections.pi_init_runtime, /开发测试.*\n.*new-task/)
+  assert.equal(dispatched.at(-2).customType, 'pi-init-workflow-task')
+  assert.deepEqual(await f.runner.emitContext(f.messages), dispatched)
+  assert.deepEqual(f.errors, [])
+})
+
+test('恢复历史不能跨模型、重试或失效的任务身份，新的恢复门始终优先', async () => {
+  for (const problem of ['provider', 'model', 'mixed', 'retry', 'missing', 'pending', 'failed', 'branch']) {
+    const f = await dispatchAfterRecovery()
+    if (problem === 'provider' || problem === 'model') {
+      f.ctx.model[problem === 'model' ? 'id' : 'provider'] = 'other'
+      f.state.activeRole[problem] = 'other'
+    }
+    if (problem === 'mixed')
+      f.messages.find(message => message.role === 'assistant').model = 'other'
+    if (problem === 'retry')
+      f.state.workflowState.recoveryGeneration++
+    if (problem === 'missing')
+      f.branch.pop()
+    if (problem === 'pending')
+      f.state.roleRecoveryPending = true
+    if (problem === 'failed')
+      f.state.roleRecoveryPersistenceFailed = true
+    if (problem === 'branch')
+      await f.runner.emit({ type: 'session_tree', oldLeafId: 'old', newLeafId: 'new' })
+    const output = await f.runner.emitContext(f.messages)
+    assert.ok(!output.some(message => message.customType === 'pi-init-role-recovery-confirmed'), problem)
+    assert.equal(output.filter(message => message.customType === ROLE_RECOVERY_MESSAGE_TYPE).length, problem === 'pending' ? 1 : 0, problem)
+    assert.ok(!output.some(message => message.sections?.pi_init_runtime?.includes('当前职责：架构设计')), problem)
+    if (problem === 'pending') {
+      assert.match(getCurrentSystemMessage(output).sections.pi_init_runtime, /职责恢复：pending/)
+      assert.equal(f.state.roleRecoveryPending, true)
+    }
+    assert.deepEqual(f.errors, [])
+  }
+})
+
+test('已核对的末任务完成后继续追加，再次压缩必须重新确认才能写入', async () => {
+  const f = await dispatchAfterRecovery()
+  const dispatched = await f.runner.emitContext(f.messages)
+  f.state.workflowState = completeWorkflowTask(f.state.workflowState, {
+    taskId: 'new-task',
+    completionSummary: 'Implemented',
+    implementationRationale: 'Reuse the current API',
+    verification: [{ check: 'test', status: 'passed', details: 'Passed' }],
+  })
+  f.add({ role: 'assistant', provider: 'test', model: 'test', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'done', name: 'task_workflow', arguments: { action: 'complete' } }], timestamp: 11 })
+  f.add({ role: 'toolResult', toolCallId: 'done', toolName: 'task_workflow', content: [{ type: 'text', text: 'Done' }], isError: false, details: f.state.workflowState, timestamp: 12 })
+  f.startRun()
+  f.add({ role: 'user', content: 'What changed?', timestamp: 13 })
+  const follow = await f.runner.emitContext(f.messages)
+  assert.deepEqual(follow.slice(0, dispatched.length), dispatched)
+  assert.match(getCurrentSystemMessage(follow).sections.pi_init_runtime, /无活动工作流/)
+
+  const recovery = createRoleRecovery({ ...f.pi, appendEntry() {} }, f.state)
+  await f.runner.emit({ type: 'session_compact', reason: 'threshold' })
+  const pending = await f.runner.emitContext(f.messages)
+  assert.equal(pending.filter(message => message.customType === ROLE_RECOVERY_MESSAGE_TYPE).length, 1)
+  assert.ok(!pending.some(message => message.customType === 'pi-init-role-recovery-confirmed'))
+  assert.match(getCurrentSystemMessage(pending).sections.pi_init_runtime, /职责恢复：pending/)
+  assert.equal(recovery.guardToolCall({ toolName: 'write' }, f.ctx)?.code, 'ROLE_RECOVERY_REQUIRED')
+  recovery.acknowledge('developer-test')
+  assert.equal(recovery.guardToolCall({ toolName: 'write' }, f.ctx), undefined)
+  assert.deepEqual(f.errors, [])
+})
 
 test('recovered same-model architect handoff retains the original recovery notice and appends confirmation once', async () => {
   const f = await resumeThenConfirmArchitect()
