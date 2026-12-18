@@ -5,6 +5,9 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTaskMemoryRuntime, readTaskSourceObservation, taskMemoryText } from '../extensions/workflow/task-memory-runtime.ts'
+import { registerSourceReceipts, sourceReceiptsOnBranch } from '../extensions/workflow/source-receipts.ts'
+import { registerObservations } from '../extensions/observations.ts'
+import { OBSERVATION_ENTRY, observationRecord } from '../extensions/session/observation-archive.ts'
 import { createRoleContextPipeline } from '../extensions/role/role-context-pipeline.ts'
 import { createRoleContextView } from '../extensions/role/role-context-view.ts'
 import { createWorkflowToolBinding } from '../extensions/workflow/workflow-tool-binding.ts'
@@ -77,6 +80,113 @@ function fixture() {
 function checkpoint(id) {
   return { step: 'package', accomplished: [{ summary: 'Historical test result', evidenceIds: [id] }], remaining: ['generate patch'], blockers: [], nextStep: 'generate patch' }
 }
+
+test('来源 ID 跟随已落盘的结果，精简、换角色和重载均不回填旧历史或改写正文', async () => {
+  const f = fixture()
+  const old = (await f.commit()).toolResults[0]
+  registerSourceReceipts(f.pi, f.state, f.binding)
+  registerObservations({ ...f.pi, registerTool() {} }, f.state)
+  const text = 'verify snapshot\n'.repeat(900)
+  const event = await f.commit(text)
+  const [result] = event.toolResults
+  const [id] = event.toolResultEntryIds
+  const length = f.branch.length
+  await f.emit('turn_end', event)
+  assert.equal(f.branch.length, length)
+  const archive = observationRecord({ root: result.toolCallId, call: result.toolCallId, tool: 'bash', scope: 'test' }, text, 'session')
+  f.pi.appendEntry(OBSERVATION_ENTRY, archive)
+  const raw = [old, result]
+  async function project(messages) {
+    return (await f.emit('context_with_system', { messages })).messages
+  }
+  const first = await project(raw)
+  assert.deepEqual(first[0], old)
+  assert.match(first[1].content[0].text, new RegExp(archive.id))
+  assert.ok(first[1].content[0].text.length < text.length)
+  assert.deepEqual(first[1].content.slice(1), [{ type: 'text', text: '来源ID=' + id }])
+  assert.deepEqual(result.content, [{ type: 'text', text }])
+  assert.equal(f.runtime.read(f.ctx, [id]).evidence[0].text.includes('来源ID='), false)
+  f.state.activeRole = undefined
+  f.setBranch(structuredClone(f.branch))
+  assert.deepEqual(await project(structuredClone(raw)), first)
+  assert.deepEqual(await project(first), first)
+  const altered = { ...result, content: [{ type: 'text', text: 'other' }] }
+  assert.deepEqual(await project([altered]), [altered])
+  f.branch.push({ type: 'context_edit', targetId: id })
+  assert.equal((await project(raw))[1].content.length, 1)
+})
+
+test('失败、未知结果、控制调用和纯回查不附来源，混合脚本附顶层结果 ID', async () => {
+  const child = (name, n, status = 'ok') => ({ id: 'call-1/' + n, name, status, durationMs: 1, arguments: {} })
+  const script = (...calls) => ({ toolName: 'codemode', nestedCalls: { complete: true, calls } })
+  const recall = child('devflow_obs_recall', 1)
+  for (const metadata of [
+    { isError: true },
+    { details: { outcomeUnknown: true } },
+    { toolName: 'task_workflow' },
+    { toolName: 'devflow_obs' },
+    script(child('bash', 1, 'error')),
+    script(recall),
+    { toolName: 'codemode', details: { calls: [recall] } },
+  ]) {
+    const f = fixture()
+    registerSourceReceipts(f.pi, f.state, f.binding)
+    await f.commit('same output', false, 'test', metadata)
+    assert.equal(sourceReceiptsOnBranch(f.branch), undefined)
+  }
+  const f = fixture()
+  registerSourceReceipts(f.pi, f.state, f.binding)
+  const event = await f.commit('checked', false, 'test', script(recall, child('bash', 2)))
+  const [result] = event.toolResults
+  assert.equal(sourceReceiptsOnBranch(f.branch)(result, result).content.at(-1).text, '来源ID=result-1')
+})
+
+test('同一轮并行工具只标注成功的原始条目，重复回执不复用 ID', async () => {
+  const f = fixture()
+  registerSourceReceipts(f.pi, f.state, f.binding)
+  const calls = ['a', 'b', 'c'].map(id => ({ id, type: 'toolCall', name: 'bash', arguments: { command: id } }))
+  const message = { role: 'assistant', stopReason: 'toolUse', timestamp: 1, content: calls }
+  await f.emit('before_provider_request')
+  await f.emit('message_start', { message })
+  f.branch.push({ type: 'message', id: 'owner', message })
+  await f.emit('message_end', { message })
+  const toolResults = calls.map(({ id }) => ({
+    role: 'toolResult',
+    toolCallId: id,
+    toolName: 'bash',
+    isError: id === 'b',
+    timestamp: 2,
+    content: [{ type: 'text', text: 'same output' }],
+  }))
+  const toolResultEntryIds = toolResults.map(item => 'entry-' + item.toolCallId)
+  toolResults.forEach((result, index) => f.branch.push({ type: 'message', id: toolResultEntryIds[index], message: result }))
+  await f.emit('turn_end', { outcome: 'completed', message, messageEntryId: 'owner', toolResults, toolResultEntryIds })
+  const attach = sourceReceiptsOnBranch(f.branch)
+  const texts = [...toolResults, toolResults[0]].map(result => attach(result, result).content.at(-1).text)
+  assert.deepEqual(texts, ['来源ID=entry-a', 'same output', '来源ID=entry-c', 'same output'])
+})
+
+test('来源绑定失效、记录不匹配或标记写入失败均保留原来的执行和核验路径', async () => {
+  for (const reason of ['stale', 'mismatch', 'disk', 'recovery', 'trust']) {
+    const f = fixture()
+    const event = await f.commit()
+    const [id] = event.toolResultEntryIds
+    registerSourceReceipts(f.pi, f.state, reason === 'stale' ? { source: () => undefined } : f.binding)
+    if (reason === 'mismatch')
+      event.toolResults = [{ ...event.toolResults[0], timestamp: 999 }]
+    if (reason === 'disk')
+      f.setFail(true)
+    f.state.roleRecoveryPending = reason === 'recovery'
+    f.ctx.isProjectTrusted = () => reason !== 'trust'
+    await f.emit('turn_end', event)
+    assert.equal(sourceReceiptsOnBranch(f.branch), undefined)
+    assert.equal(f.stops, 0)
+    assert.equal(f.state.workflowState.tasks[0].status, 'in_progress')
+    f.state.roleRecoveryPending = false
+    f.ctx.isProjectTrusted = () => true
+    assert.deepEqual(f.runtime.verificationSources(f.ctx, [id]), [id])
+  }
+})
 
 test('来源纠错只认可超过历史最佳的有效来源，重复、删项和来回切换都不续期', async () => {
   const f = fixture()
@@ -476,6 +586,12 @@ test('registered extension records SDK results and binds checkpoint without inje
           messages = projected.messages
       }
       assert.equal(messages.filter(item => item.customType === TASK_MEMORY_MESSAGE).length, 0)
+      assert.deepEqual(messages.find(item => item.role === 'toolResult' && item.toolCallId === 'verify').content, [
+        { type: 'text', text: 'Tests 91 passed' },
+        { type: 'text', text: '来源ID=sdk-result' },
+      ])
+      assert.deepEqual(result.content, [{ type: 'text', text: 'Tests 91 passed' }])
+      assert.doesNotMatch(status.content[0].text, /来源ID=sdk-result/)
       assert.match(JSON.stringify(messages), /91 passed/)
       assert.match(JSON.stringify(messages), /generate patch/)
       assert.equal(h.branch.findLast(entry => entry.customType === 'pi-init-workflow').data.tasks[0].status, 'in_progress')
