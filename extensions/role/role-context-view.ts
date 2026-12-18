@@ -1,24 +1,64 @@
 import type { ContextEvent, ContextEventResult, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { activeContextView } from './role-context-active.ts'
-import { completedWorkflowBoundary } from './role-context-completed.ts'
+import { executingFinalTask, workflowHistoryScope } from './role-context-history.ts'
+import { prefixBoundarySignature } from './context-system-messages.ts'
 import { pausedContextView } from './role-context-paused.ts'
+import { hasCompleteToolPairs, type ContextMessage } from './role-context-protocol.ts'
 
-export function createRoleContextView(state: ExtensionRuntimeState, reporting?: (ctx: ExtensionContext) => boolean) {
+type RoleView = {
+  scope: string
+  length: number
+  boundary: string
+  selected: (number | ContextMessage)[]
+}
+
+// Keep only the positions that the last role saw. Always take the actual
+// messages from Pi, including any edits or redactions since the last request.
+function rememberRoleView(original: ContextMessage[], visible: ContextMessage[], scope: string): RoleView | undefined {
+  const positions = new Map(original.map((message, index) => [message, index]))
+  const selected = visible.map(message => positions.get(message) ?? message)
+  if (selected.some(item => typeof item !== 'number' && !(item.role === 'custom' && item.customType === 'pi-init-prior-tool-observations')))
+    return
+  return { scope, length: original.length, boundary: prefixBoundarySignature(original, original.length), selected }
+}
+
+function extendRoleView(view: RoleView, messages: ContextMessage[]) {
+  if (messages.length < view.length || prefixBoundarySignature(messages, view.length) !== view.boundary)
+    return
+  const history = view.selected.map(item => typeof item === 'number' ? messages[item] : item).concat(messages.slice(view.length))
+  if (hasCompleteToolPairs(history))
+    return { messages: history }
+}
+
+export function createRoleContextView(state: ExtensionRuntimeState) {
+  let lastView: RoleView | undefined
+
   function project(event: ContextEvent, ctx: ExtensionContext) {
     if (state.workflowState?.status === 'completed') {
-      // Only follow-ups retire completed work. Delivery reuses the last request.
-      if (reporting?.(ctx))
-        return
-      const boundary = completedWorkflowBoundary(state, event.messages, ctx)
-      if (!boundary)
-        return
-      return { messages: event.messages.filter(message => !boundary.omitted.has(message)) }
+      if (lastView && lastView.scope === workflowHistoryScope(state, state.workflowState)
+        && ctx.sessionManager.getSessionId() === state.workflowState.sessionId) {
+        const result = extendRoleView(lastView, event.messages)
+        if (result)
+          return result
+      }
+      lastView = undefined
+      return
     }
+    lastView = undefined
     if (state.workflowState?.status === 'paused')
       return pausedContextView(state, event.messages, ctx)
-    if (!state.roleRecoveryPending && !state.roleRecoveryPersistenceFailed)
-      return activeContextView(state, event, ctx)
+    if (state.roleRecoveryPending || state.roleRecoveryPersistenceFailed)
+      return
+    const result = activeContextView(state, event, ctx)
+    if (!result?.messages)
+      return result
+    const task = executingFinalTask(state)
+    if (task) {
+      const scope = workflowHistoryScope(state, task.workflow, task.workflow.recoveryGeneration + 1)
+      lastView = rememberRoleView(event.messages, result.messages, scope)
+    }
+    return result
   }
 
   function context(event: ContextEvent, ctx: ExtensionContext): ContextEventResult | undefined {

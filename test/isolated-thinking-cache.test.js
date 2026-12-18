@@ -253,8 +253,7 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     assert.equal(inTaskDelta.matched, true, `expected in-task thinking switch WS continuation, got ${inTaskDelta.reason}`)
     assert.deepEqual(inTaskDelta.delta.at(-1), { type: 'configuration_update', reasoning: { effort: 'high' } })
 
-    // Keep the exact executing request for the report. A later user turn can
-    // retire successful tool traffic without reusing the report-only directive.
+    // The same request prefix survives delivery and the next user turn.
     const completeId = 'call_c2|fc_c2'
     const completion = {
       ...task2Reply1,
@@ -307,8 +306,14 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     for (const id of ['call_c1', 'call_c2']) {
       assert.ok(followBody.input.some(item => item.type === 'function_call_output' && item.call_id === id))
     }
-    assert.ok(!followContext.some(message => message.customType === 'pi-init-workflow-task'))
-    assert.doesNotMatch(JSON.stringify(followBody.input), /Report-only phase/)
+    assert.deepEqual(followContext.slice(0, reportContext.length), reportContext)
+    const followDelta = webSocketDelta(model, reportBody, answer, followBody)
+    assert.equal(followDelta.matched, true, `expected follow-up WS continuation, got ${followDelta.reason}`)
+    assert.doesNotMatch(JSON.stringify(followDelta.delta), /Report-only phase/)
+    assert.equal(followContext.filter(message => message.customType === 'pi-init-workflow-task').length, 2)
+    assert.equal(followContext.filter(message => message.customType === 'pi-init-workflow-delivery-basis').length, 1)
+    assert.equal(followContext.findLast(message => message.role === 'user').content, 'What changed?')
+    assert.equal(await emitExtensionEvent(harness, 'tool_call', { toolName: 'read', input: { path: 'README.md' }, toolCallId: 'read-next' }), undefined)
 
     await emitExtensionEvent(harness, 'session_shutdown')
   })

@@ -231,6 +231,32 @@ test('report appends the entire completing group to the last projected request, 
   assert.deepEqual(f.messages, before)
 })
 
+test('completed report guidance stays with its original answer across role changes and expires on compaction', async () => {
+  const f = runningReport()
+  f.end()
+  const workflow = f.state.workflowState
+  const evidence = formatWorkflowCompletionText(createWorkflowCompletionView(workflow, workflow.tasks.at(-1)))
+  f.suffix.find(message => message.toolCallId === 'complete').content = [{ type: 'text', text: evidence }]
+  const { messages } = f.emit('context_with_system', { messages: f.messages })
+  const notice = messages.at(-1)
+  assert.match(notice.content, /expire after that reply/)
+  assert.doesNotMatch(notice.content, /Result 2/)
+  const reply = { ...final('Impact').message, timestamp: 101 }
+  f.emit('message_end', { message: reply })
+  await f.emit('agent_settled')
+  f.emit('agent_start')
+  const suffix = [reply, { role: 'user', content: 'Explain', timestamp: 102 }]
+  const history = [...messages.slice(0, -1), ...suffix]
+  const follow = () => f.emit('context_with_system', { messages: history })?.messages ?? history
+  assert.deepEqual(follow(), [...messages, ...suffix])
+  f.state.activeRole = { role: 'architect' }
+  f.state.roleTransitionGeneration++
+  assert.deepEqual(follow(), [...messages, ...suffix])
+  assert.equal(f.emit('tool_call', { toolName: 'read' }), undefined)
+  f.emit('session_compact')
+  assert.deepEqual(follow(), history)
+})
+
 async function assertLocalReport(f) {
   await f.emit('agent_settled')
   await f.emit('agent_settled')

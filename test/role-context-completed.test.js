@@ -11,6 +11,7 @@ import { hasCompleteToolPairs } from '../extensions/role/role-context-protocol.t
 import { createWorkflowDelivery } from '../extensions/workflow/workflow-delivery.ts'
 import { registerSourceCompaction } from '../extensions/session/source-compaction.ts'
 import { withTempDirectory } from './support/temp-directory.js'
+import { markWorkflowTaskStarted } from './support/workflow-fixtures.js'
 
 const text = value => [{ type: 'text', text: value }]
 const call = (id, name = 'read', args = {}) => ({ type: 'toolCall', id, name, arguments: args })
@@ -18,8 +19,7 @@ const assistant = (...content) => fauxAssistantMessage(content, { stopReason: 't
 const result = (id, content, options) => ({ role: 'toolResult', toolName: 'read', toolCallId: id, content: text(content), isError: false, timestamp: 2, ...options })
 const user = content => ({ role: 'user', content, timestamp: 3 })
 
-function fixture() {
-  const session = SessionManager.inMemory()
+function fixture(session = SessionManager.inMemory()) {
   const sent = []
   let aborted = false
   const ctx = { sessionManager: session, model: { contextWindow: 272000 }, abort() {
@@ -76,7 +76,25 @@ function fixture() {
   return { session, state, runner, errors, append, messages, finish, delivery, sent, aborted: () => aborted }
 }
 
-test('SDK follow-ups keep delivery evidence without restoring tool traffic from either finished workflow', async () => {
+// Only Pi's automatic, oversized summary can omit verified tool groups.
+// Supply the same projected messages that Pi passes to the summary hook.
+function oversizedSummary(f, messages = f.messages()) {
+  let beforeCompact
+  registerSourceCompaction({ on: (_, handler) => {
+    beforeCompact = handler
+  } }, f.state)
+  const sessionManager = {
+    getSessionId: () => f.session.getSessionId(),
+    getBranch: () => f.session.getBranch(),
+    getLeafId: () => f.session.getLeafId(),
+    buildSessionProjection: () => ({ messages }),
+  }
+  const preparation = { messagesToSummarize: messages, turnPrefixMessages: [], tokensBefore: 300000 }
+  beforeCompact({ reason: 'threshold', preparation, branchEntries: f.session.getBranch() }, { ...f.state.currentContext, sessionManager })
+  return preparation.messagesToSummarize
+}
+
+test('SDK follow-ups append to both finished workflows without retiring tools or triggering compaction', async () => {
   const f = fixture()
   f.append(user('Original constraint'))
   f.finish('first')
@@ -86,6 +104,7 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
   assert.equal(f.sent.length, 1)
   const [report] = f.sent
   f.session.appendCustomMessageEntry(report.customType, report.content, report.display, report.details)
+  const history = structuredClone(f.messages())
   await f.runner.emit({ type: 'input', source: 'interactive', text: 'What failed?' })
   await f.runner.emit({ type: 'agent_start' })
   f.append(user('What failed?'))
@@ -93,36 +112,85 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
   const before = structuredClone(source)
   const followup = await f.runner.emitContext(source)
   assert.deepEqual(f.errors, [])
-  assert.equal(followup.some(message => message.toolCallId === 'second'), false)
-  assert.deepEqual(followup.filter(message => message.role === 'toolResult').map(message => message.toolCallId), [
-    'first-failed',
-    'first-sibling',
-    'first-complete',
-    'ordinary',
-    'second-failed',
-    'second-sibling',
-    'second-complete',
-  ])
-  assert.deepEqual(followup.filter(message => message.role === 'user'), source.filter(message => message.role === 'user'))
-  assert.deepEqual(followup.filter(message => message.role === 'custom').map(message => message.customType), ['unknown-outcome', 'unknown-outcome', 'pi-init-workflow-delivery-report'])
-  assert.deepEqual(followup.slice(-2), source.slice(-2))
+  assert.deepEqual(followup, [...history, user('What failed?')])
   assert.ok(hasCompleteToolPairs(followup))
   assert.deepEqual(source, before)
-  const projections = []
   f.state.currentContext.model = { contextWindow: 32000, maxTokens: 30000 }
-  f.state.traceHandoff = (_ctx, event, data) => {
-    if (event === 'context.projected')
-      projections.push(data)
-  }
+  let compactions = 0
+  f.state.currentContext.compact = () => compactions++
   const suffix = [assistant(call('new')), result('new', 'new source '.repeat(20000)), user('Fix that')]
   f.append(...suffix)
   assert.deepEqual(await f.runner.emitContext(f.messages()), [...followup, ...suffix])
-  assert.equal(projections.at(-1).overBudget, true)
-  assert.equal(projections.at(-1).reason, 'sdk-token-budget')
+  assert.equal(compactions, 0)
   assert.deepEqual(f.messages(), [...before, ...suffix])
+  assert.deepEqual(f.errors, [])
 })
 
-test('follow-ups omit only uninterrupted successful planning reads tied to the completed plan', async () => {
+test('follow-ups extend the final role’s view and respect later redactions of visible reads', async () => {
+  const f = fixture()
+  const { session, state } = f
+  f.append(user('Keep the public API'))
+  const tasks = ['developer-test', 'docs-commit'].map(role => ({ id: role, role, task: role, files: ['src'], acceptanceCriteria: ['Checked'] }))
+  let now = 1
+  state.workflowState = createWorkflowState({ sessionId: session.getSessionId(), summary: 'Deliver', tasks }, now)
+  let lastRequest
+  let suffixStart
+  for (const { id, role } of tasks) {
+    state.activeRole = { role }
+    const running = startWorkflowTask(state.workflowState, id, ++now)
+    state.workflowState = markWorkflowTaskStarted(running, id, ++now)
+    session.appendCustomEntry('pi-init-workflow', state.workflowState)
+    session.appendCustomMessageEntry('pi-init-workflow-task', 'Run task', false, workflowHandoffIdentity(state.workflowState))
+    f.append(assistant(call(id)), result(id, role + ' source'))
+    if (role === 'developer-test')
+      f.append(assistant(call('failed')), result('failed', 'Keep failure', { isError: true }))
+    const messages = f.messages()
+    lastRequest = await f.runner.emitContext(messages)
+    suffixStart = messages.length
+    const complete = id + '-complete'
+    f.append(assistant(call(complete, 'task_workflow', { action: 'complete' })))
+    state.workflowState = completeWorkflowTask(state.workflowState, {
+      taskId: id,
+      completionSummary: 'Done',
+      implementationRationale: 'As requested',
+      verification: [{ check: 'unit', status: 'passed', details: 'Passed' }],
+    }, ++now)
+    session.appendCustomEntry('pi-init-workflow', state.workflowState)
+    f.append(result(complete, 'Done', { toolName: 'task_workflow', details: structuredClone(state.workflowState) }))
+  }
+  assert.deepEqual(lastRequest.filter(message => message.role === 'toolResult').map(message => message.toolCallId), ['failed', 'docs-commit'])
+  f.append(user('What changed?'))
+  const followup = [...lastRequest, ...f.messages().slice(suffixStart)]
+  assert.deepEqual(await f.runner.emitContext(f.messages()), followup)
+  const redact = messages => messages.map(message => message.toolCallId === 'docs-commit' ? { ...message, content: text('[redacted]') } : message)
+  assert.deepEqual(await f.runner.emitContext(redact(f.messages())), redact(followup))
+  // A native summary can shift the old indices even when later turns restore the same message count.
+  const summary = { role: 'compactionSummary', summary: 'Keep the public API', tokensBefore: 300000, timestamp: 4 }
+  const remaining = redact(f.messages())
+  remaining.splice(0, remaining.findIndex(message => message.toolCallId === 'failed') - 1, summary)
+  remaining.push(assistant(call('later')), result('later', 'Current source'), user('Continue'))
+  assert.deepEqual(await f.runner.emitContext(remaining), remaining)
+  assert.deepEqual(f.errors, [])
+})
+
+test('a reopened workflow keeps earlier planning reads and completion receipts before the recovery notice', () => withTempDirectory(async (cwd) => {
+  const f = fixture(SessionManager.create(cwd, cwd))
+  f.finish('verify', [], ['implement'], [user('Goal'), assistant(call('inspection')), result('inspection', 'Initial source')])
+  const previous = f.messages()
+  const resumed = fixture(SessionManager.open(f.session.getSessionFile(), cwd))
+  resumed.state.workflowState = resumed.session.getBranch().findLast(entry => entry.customType === 'pi-init-workflow').data
+  resumed.state.roleRecoveryPending = true
+  resumed.append(user('What changed?'))
+  const followup = await resumed.runner.emitContext(resumed.messages())
+  assert.equal(followup.length, previous.length + 2)
+  // JSONL omits undefined SDK fields.
+  assert.equal(JSON.stringify(followup.slice(0, -2)), JSON.stringify(previous))
+  assert.deepEqual(followup.at(-2), user('What changed?'))
+  assert.equal(followup.at(-1).customType, ROLE_RECOVERY_MESSAGE_TYPE)
+  assert.deepEqual(resumed.errors, [])
+}))
+
+test('oversized automatic summaries omit only uninterrupted successful planning reads tied to the completed plan', async () => {
   const f = fixture()
   const script = { complete: true, calls: [{ name: 'ffgrep', status: 'ok' }] }
   const planning = [
@@ -139,9 +207,11 @@ test('follow-ups omit only uninterrupted successful planning reads tied to the c
   f.finish('task', [], [], planning)
   const ids = messages => messages.filter(message => message.role === 'toolResult').map(message => message.toolCallId)
   await f.runner.emit({ type: 'agent_start' })
-  const followup = await f.runner.emitContext([...f.messages(), user('Follow up')])
-  assert.deepEqual(ids(followup), ['outside', 'failed', 'plan', 'task-failed', 'task-sibling', 'task-complete'])
-  assert.ok(hasCompleteToolPairs(followup))
+  const followup = [...f.messages(), user('Follow up')]
+  assert.deepEqual(await f.runner.emitContext(followup), followup)
+  const summary = oversizedSummary(f)
+  assert.deepEqual(ids(summary), ['outside', 'failed', 'plan', 'task-failed', 'task-sibling', 'task-complete'])
+  assert.ok(hasCompleteToolPairs(summary))
   for (const change of ['wrong-plan', 'missing-boundary', 'unsafe-nested', 'different-result']) {
     const source = structuredClone(f.messages())
     if (change === 'wrong-plan')
@@ -152,13 +222,13 @@ test('follow-ups omit only uninterrupted successful planning reads tied to the c
       source.find(message => message.toolCallId === 'lookup').nestedCalls.calls[0].name = 'write'
     if (change === 'different-result')
       source.find(message => message.toolCallId === 'lookup').content = text('replacement')
-    const projected = await f.runner.emitContext(source)
+    const projected = oversizedSummary(f, source)
     assert.ok(ids(projected).includes('lookup'), change)
   }
   assert.deepEqual(f.errors, [])
 })
 
-test('planning queries never cross user turns, commentary, writes or scripts with unverified reads', async () => {
+test('summary omissions never cross user turns, commentary, writes or scripts with unverified reads', () => {
   for (const boundary of [
     [user('Plan the change now')],
     [assistant(...text('Decision'), call('explained')), result('explained', 'Keep explanation')],
@@ -168,7 +238,7 @@ test('planning queries never cross user turns, commentary, writes or scripts wit
     const f = fixture()
     const prior = [assistant(call('earlier')), result('earlier', 'Earlier read'), ...boundary]
     f.finish('task', [], [], [...prior, assistant(call('recent')), result('recent', 'Planning read')])
-    const output = await f.runner.emitContext(f.messages())
+    const output = oversizedSummary(f)
     assert.deepEqual(output.slice(0, prior.length), prior)
     assert.equal(output.some(message => message.toolCallId === 'recent'), false)
     assert.deepEqual(f.errors, [])
@@ -210,7 +280,8 @@ test('a later status query cannot move the completion boundary of a multi-task w
     result('status', 'Completed', { toolName: 'task_workflow', details: structuredClone(f.state.workflowState) }),
   ]
   f.append(...suffix)
-  const projected = await f.runner.emitContext(f.messages())
+  assert.deepEqual(await f.runner.emitContext(f.messages()), f.messages())
+  const projected = oversizedSummary(f)
   assert.deepEqual(projected.filter(message => message.role === 'toolResult').map(message => message.toolCallId), [
     'implement-failed',
     'implement-sibling',
@@ -254,8 +325,7 @@ test('pending recovery keeps the gate, summaries, system changes, failed batches
   source.unshift(summary)
   const projected = await f.runner.emitContext(source)
   assert.equal(projected.at(-1).customType, ROLE_RECOVERY_MESSAGE_TYPE)
-  assert.equal(projected.some(message => message.toolCallId === 'task'), false)
-  assert.deepEqual(projected.slice(0, records.length + 1), [summary, ...records])
+  assert.deepEqual(projected.slice(0, -1), source)
   assert.equal(f.state.roleRecoveryPending, true)
   assert.deepEqual(f.errors, [])
 })
@@ -386,7 +456,7 @@ test('only oversized automatic summaries omit original pairs, retaining direct a
   assert.equal(prepare({}).turnPrefixMessages.length, 3)
 })
 
-test('unverifiable handoffs, snapshots or completion pairs preserve the full input', async () => {
+test('unverifiable handoffs, snapshots or completion pairs preserve the full summary input', () => {
   for (const problem of ['missing-anchor', 'duplicate-anchor', 'wrong-attempt', 'future-anchor', 'missing-result', 'stale-snapshot', 'status-call', 'other-call', 'aborted', 'stale-receipt', 'failed-complete', 'foreign-session', 'restore-error']) {
     const f = fixture()
     f.finish('task')
@@ -421,21 +491,23 @@ test('unverifiable handoffs, snapshots or completion pairs preserve the full inp
     if (problem === 'restore-error')
       f.state.workflowRestoreError = { code: 'UNVERIFIED', message: 'unavailable' }
     const before = structuredClone(source)
-    const output = await f.runner.emitContext(source)
+    const output = oversizedSummary(f, source)
     assert.equal(output.length, before.length, problem)
     assert.deepEqual(output, before, problem)
     assert.deepEqual(f.errors, [])
   }
 })
 
-test('a native summary can replace an earlier handoff without hiding newer verified boundaries', async () => {
+test('after native compaction, follow-ups keep the remaining transcript until the next oversized summary', async () => {
   const f = fixture()
   f.finish('earlier')
   f.finish('latest')
   const source = f.messages()
   const prior = source.slice(1, source.findIndex((message, index) => index > 0 && message.customType === 'pi-init-workflow-task'))
   const summary = { role: 'compactionSummary', summary: 'Earlier constraints', tokensBefore: 500000, timestamp: 0 }
-  const output = await f.runner.emitContext([summary, ...source.slice(1), user('Continue')])
+  const remaining = [summary, ...source.slice(1), user('Continue')]
+  assert.deepEqual(await f.runner.emitContext(remaining), remaining)
+  const output = oversizedSummary(f, remaining)
   assert.equal(output.some(message => message.toolCallId === 'latest'), false)
   assert.deepEqual(output.slice(0, 1 + prior.length), [summary, ...prior])
   assert.deepEqual(f.errors, [])

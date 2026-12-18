@@ -313,6 +313,34 @@ test('SDK runtime routing preserves leading and historical system prefix across 
   assert.deepEqual(f.errors, [])
 })
 
+test('a new Pi runtime update supersedes the completed task delta without removing it', async () => {
+  const f = fixture()
+  const routing = createRuntimeRoutingContext(f.state, { getActiveRole: () => f.state.activeRole })
+  f.pi.on('context_with_system', routing.contextWithSystem)
+  f.state.workflowState = { workflowId: 'finished', status: 'completed', tasks: [{ id: 'done', status: 'completed' }] }
+  const messages = [
+    { role: 'system', content: '', sections: { pi_init_runtime: 'Running' }, timestamp: 0 },
+    { role: 'user', content: 'Finish', timestamp: 1 },
+  ]
+  const report = await f.runner.emitContext(messages)
+  assert.match(report.at(-1).sections.pi_init_runtime, /无活动工作流/)
+  f.state.userStopRequested = true
+  const event = { systemPromptOptions: { sections: {} } }
+  routing.beforeAgentStart(event, f.ctx)
+  const suffix = [
+    assistant('Done'),
+    { role: 'system', content: '', sections: event.systemPromptOptions.sections, timestamp: 3 },
+    { role: 'user', content: 'What happened?', timestamp: 4 },
+  ]
+  messages.push(...suffix)
+  const follow = await f.runner.emitContext(messages)
+  assert.deepEqual(follow, [...report, ...suffix])
+  assert.match(getCurrentSystemMessage(follow).sections.pi_init_runtime, /自动执行已暂停/)
+  f.state.roleContextGeneration++
+  assert.deepEqual(await f.runner.emitContext(messages), messages)
+  assert.deepEqual(f.errors, [])
+})
+
 test('SDK in-run runtime updates stay anchored without mutating messages[0] across follow-up turns', async () => {
   const f = fixture()
   f.state.roleRecoveryPending = true

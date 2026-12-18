@@ -1,9 +1,23 @@
 import { calculateContextTokens, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { isDeepStrictEqual } from 'node:util'
+import { executingWorkflowTask, type RuntimeStateView, type WorkflowState } from '../runtime-state.ts'
 import { groupToolMessages, hasCompleteToolPairs, type ContextMessage } from './role-context-protocol.ts'
 import { sharedHistoryGroup } from './role-context-reuse.ts'
 
 type Model = { api?: string, contextWindow?: number, maxTokens?: number }
+
+export function executingFinalTask(state: RuntimeStateView, sessionId?: string) {
+  if (state.workflowState?.status !== 'running' || !Array.isArray(state.workflowState.tasks))
+    return
+  const active = executingWorkflowTask(state, sessionId)
+  if (active && active.workflow.tasks.every(task => task === active.task || task.status === 'completed'))
+    return active
+}
+
+// A role change can affect permissions without invalidating what was already sent.
+export function workflowHistoryScope(state: RuntimeStateView, workflow: WorkflowState, generation = workflow.recoveryGeneration) {
+  return JSON.stringify([state.roleContextGeneration, workflow.sessionId, workflow.workflowId, workflow.planVersion, generation])
+}
 
 export function physicalContextWindow(model: Model | undefined) {
   const window = model?.contextWindow

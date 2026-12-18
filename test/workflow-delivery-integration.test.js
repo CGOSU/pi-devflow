@@ -7,6 +7,8 @@ import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createRoleContextView } from '../extensions/role/role-context-view.ts'
 import { createRoleContextPipeline } from '../extensions/role/role-context-pipeline.ts'
 import { createWorkflowDelivery } from '../extensions/workflow/workflow-delivery.ts'
+import { createWorkflowCompletionView } from '../extensions/workflow/workflow-completion-view.ts'
+import { formatWorkflowCompletionText } from '../extensions/workflow/workflow-completion-renderer.ts'
 import { registerWorkflowTool } from '../extensions/workflow/workflow-tool.ts'
 import { createWorkflowState, markWorkflowTaskStarted } from './support/workflow-fixtures.js'
 import { withTempDirectory } from './support/temp-directory.js'
@@ -45,7 +47,7 @@ for (const mode of ['append', 'local', 'mixed', 'queued', 'followUp']) {
           if (event.toolName === 'task_workflow' && mode === 'followUp')
             await session.followUp('Next question')
         })
-        const view = createRoleContextView(state, ctx => delivery.isReporting(ctx))
+        const view = createRoleContextView(state)
         createRoleContextPipeline(pi, state, { contextView: view.context })
         const delivery = createWorkflowDelivery(pi, state)
         registerWorkflowTool(pi, state, {
@@ -60,7 +62,8 @@ for (const mode of ['append', 'local', 'mixed', 'queued', 'followUp']) {
               pi.appendEntry('pi-init-workflow', state.workflowState)
               if (mode === 'queued')
                 pi.sendUserMessage('Next question', { deliverAs: 'steer' })
-              return { content: [{ type: 'text', text: 'Complete receipt' }], details: state.workflowState, terminate: false }
+              const text = formatWorkflowCompletionText(createWorkflowCompletionView(state.workflowState, state.workflowState.tasks[0]))
+              return { content: [{ type: 'text', text }], details: state.workflowState, terminate: false }
             },
           },
         })
@@ -98,6 +101,21 @@ for (const mode of ['append', 'local', 'mixed', 'queued', 'followUp']) {
       if (mode === 'queued' || mode === 'followUp') {
         assert.match(JSON.stringify(requests[1].at(-1)), /Next question/)
         assert.doesNotMatch(JSON.stringify(requests[1]), /Report-only phase/)
+      }
+      if (mode === 'append' || mode === 'local') {
+        for (const question of ['Next question', 'Another question']) {
+          const previous = requests.at(-1)
+          provider.setResponses([(context) => {
+            requests.push(structuredClone(context.messages))
+            return fauxAssistantMessage('Answered')
+          }])
+          await session.prompt(question)
+          const current = requests.at(-1)
+          assert.deepEqual(current.slice(0, previous.length), previous)
+          assert.match(JSON.stringify(current.at(-1)), new RegExp(question))
+          assert.doesNotMatch(JSON.stringify(current.slice(previous.length)), /Report-only phase/)
+        }
+        assert.equal(manager.getBranch().filter(e => e.customType === 'pi-init-workflow-delivery-report').length, 1)
       }
     }
     finally {
