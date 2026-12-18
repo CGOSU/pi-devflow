@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { CodemodeResult, CodemodeTool } from '@earendil-works/pi-codemode'
 import { Type } from 'typebox'
+import { PREVIEW_LIMIT as DEFAULT_OUTPUT_BYTES } from '../../src/observation-text.ts'
 import type { RuntimeStateView } from '../runtime-state.ts'
 import { textOf } from '../runtime-state.ts'
 import { workflowRunBinding } from '../workflow/workflow-tool-binding.ts'
@@ -8,7 +9,6 @@ import { ARCHITECT_CODEMODE, type ArchitectToolRegistry, architectInspectionTool
 
 const MAX_TIMEOUT_MS = 60_000
 const MAX_MEMORY_BYTES = 64 * 1024 * 1024
-const DEFAULT_OUTPUT_BYTES = 8 * 1024
 const MAX_OUTPUT_TOKENS = 10_000
 const TRUNCATION_NOTICE = '\n[输出已截断]'
 const MAX_QUERIES = 256 // Pi's nested call receipt limit.

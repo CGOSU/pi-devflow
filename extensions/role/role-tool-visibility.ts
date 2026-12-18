@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { DIRECT_OBSERVATION } from '../../src/observation-tools.ts'
 import { isCoreReadOnlyTool } from '../../src/tool-classification.ts'
 import { onLifecycleReset, type RuntimeStateView } from '../runtime-state.ts'
-import { ARCHITECT_CODEMODE, architectCoreOnly, architectInspectionToolNames, architectToolSnapshot, canUseArchitectCodemode, isDevflowEntry } from './architect-permissions.ts'
+import { ARCHITECT_CODEMODE, architectCoreOnly, architectInspectionToolNames, architectToolSnapshot, canUseArchitectQueries, isDevflowEntry, observationRoute } from './architect-permissions.ts'
 
 type PrepareLoadout = NonNullable<ToolDefinition['prepareLoadout']>
 
@@ -28,30 +29,40 @@ export function createRoleToolVisibility(
     if (applied.has(loadout))
       return
     applied.add(loadout)
+    // getActiveTools() still reflects the previous selection during prepareLoadout.
     const declared = loadout.declared.map(tool => tool.name)
-    if (!context || state.runtimeDisposed || getActiveRole(context) !== 'architect')
-      return declared.includes(ARCHITECT_CODEMODE) ? { hiddenDeclarations: [ARCHITECT_CODEMODE] } : undefined
+    if (!context || state.runtimeDisposed || getActiveRole(context) !== 'architect') {
+      const hidden: string[] = declared.filter(name => name === ARCHITECT_CODEMODE)
+      if (declared.includes(DIRECT_OBSERVATION)) {
+        const snapshot = architectToolSnapshot(pi)
+        if (!snapshot || (context && !context.isProjectTrusted()) || observationRoute(snapshot, declared, false) !== DIRECT_OBSERVATION)
+          hidden.push(DIRECT_OBSERVATION)
+      }
+      return hidden.length ? { hiddenDeclarations: hidden } : undefined
+    }
 
-    const snapshot = architectToolSnapshot(pi)
-    if (!snapshot) {
+    const registry = architectToolSnapshot(pi)
+    if (!registry) {
       if (!warned) {
         warned = true
         context.ui.notify('暂时无法核对工具来源，架构师工具调用已阻止。下次将重新检查。', 'warning')
       }
       return { hiddenDeclarations: declared }
     }
-    // getActiveTools() still reflects the previous selection during prepareLoadout.
-    const registry = { ...snapshot, getActiveTools: () => declared }
     const controls = state.userStopRequested ? ['task_workflow'] : ['switch_role', 'task_workflow']
     const visible = new Set(controls.filter(name => isDevflowEntry(registry, name)))
     if (!state.roleRecoveryPending && !state.roleRecoveryPersistenceFailed) {
       const coreOnly = architectCoreOnly(state)
       for (const name of architectInspectionToolNames(registry)) {
-        if (!coreOnly || isCoreReadOnlyTool(name))
+        if (name !== DIRECT_OBSERVATION && (!coreOnly || isCoreReadOnlyTool(name)))
           visible.add(name)
       }
-      if (canUseArchitectCodemode(state, registry, context))
-        visible.add(ARCHITECT_CODEMODE)
+      if (canUseArchitectQueries(state, registry, context)) {
+        if (isDevflowEntry(registry, ARCHITECT_CODEMODE))
+          visible.add(ARCHITECT_CODEMODE)
+        if (observationRoute(registry, declared, true) === DIRECT_OBSERVATION)
+          visible.add(DIRECT_OBSERVATION)
+      }
     }
     return { hiddenDeclarations: declared.filter(name => !visible.has(name)) }
   }

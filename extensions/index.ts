@@ -326,7 +326,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
 
   registerProjectTool(pi, loadScaffoldRuntime)
-  const { archiveScript, willPreviewRead } = registerObservations(pi, runtimeState)
+  const { archiveScript, willPreviewRead } = registerObservations(pi, runtimeState, prepareLoadout)
   registerObservationUsage(pi)
   registerNoEditReadGuard(pi, willPreviewRead)
   registerArchitectCodemode(pi, runtimeState, prepareLoadout, archiveScript)

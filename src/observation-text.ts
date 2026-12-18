@@ -1,5 +1,7 @@
 export const ARCHIVE_LIMIT = 4 * 1024 * 1024
-export const PREVIEW_LIMIT = 8192
+export const PREVIEW_THRESHOLD = 6 * 1024
+// The architect's default output budget also bounds previews from older sessions.
+export const PREVIEW_LIMIT = 8 * 1024
 const PAGE_BYTES = 4096
 const EDGE_BYTES = 1536
 const FAILURE = /(?:\b(?:fail(?:ed|ures?)?|fatal|panic)\b|(?:errors?|exception)\b|失败|出错|错误|异常)/i
@@ -48,16 +50,18 @@ function diagnostics(middle: string) {
   return lines
 }
 
-export function previewText(text: string, id: string, tool: string) {
+export function previewText(text: string, id: string, tool: string, direct = false) {
   const data = Buffer.from(text)
-  if (data.length <= PREVIEW_LIMIT)
+  if (data.length <= PREVIEW_THRESHOLD)
     return text
   const head = boundary(data, EDGE_BYTES)
   const tail = boundary(data, data.length - EDGE_BYTES)
   const evidence = diagnostics(data.toString('utf8', head, tail))
   return [
     `[DevFlow 已精简 ${tool}，原文 ${data.length} 字节，归档 ${id}]`,
-    `tools.devflow_obs_recall({id:"${id}",offset:0}) 或 tools.devflow_obs_search({id:"${id}",query:"关键词"})`,
+    direct
+      ? `无脚本时直接调用 devflow_obs，传入 {"action":"recall","id":"${id}","offset":0} 或 {"action":"search","id":"${id}","query":"关键词"}`
+      : `tools.devflow_obs_recall({id:"${id}",offset:0}) 或 tools.devflow_obs_search({id:"${id}",query:"关键词"})`,
     data.toString('utf8', 0, head),
     '…',
     ...evidence,
