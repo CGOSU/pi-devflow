@@ -20,20 +20,26 @@ const user = content => ({ role: 'user', content, timestamp: 3 })
 
 function fixture() {
   const session = SessionManager.inMemory()
-  const ctx = { sessionManager: session, model: { contextWindow: 272000 } }
+  const sent = []
+  let aborted = false
+  const ctx = { sessionManager: session, model: { contextWindow: 272000 }, abort() {
+    aborted = true
+  } }
   const state = createExtensionRuntimeState()
   state.currentContext = ctx
   const handlers = new Map()
   const pi = { on(name, handler) {
     handlers.set(name, [...(handlers.get(name) ?? []), handler])
-  }, sendMessage() {} }
+  }, sendMessage(message) {
+    sent.push(message)
+  } }
   const errors = []
   const runner = new ExtensionRunner([{ path: 'completed', handlers }], {}, process.cwd(), session, {})
   runner.createContext = () => ctx
   runner.onError(error => errors.push(error))
   const view = createRoleContextView(state)
   createRoleContextPipeline(pi, state, { contextView: view.context })
-  const delivery = createWorkflowDelivery(pi, state, view.isCompletedView)
+  const delivery = createWorkflowDelivery(pi, state)
   const append = (...messages) => messages.forEach(message => session.appendMessage(message))
   const messages = () => session.buildSessionContext().messages
   function finish(last, observations = [], earlier = [], planning = []) {
@@ -67,7 +73,7 @@ function fixture() {
     state.workflowState = plan
     return last + '-complete'
   }
-  return { session, state, runner, errors, append, messages, finish, delivery }
+  return { session, state, runner, errors, append, messages, finish, delivery, sent, aborted: () => aborted }
 }
 
 test('SDK follow-ups keep delivery evidence without restoring tool traffic from either finished workflow', async () => {
@@ -76,12 +82,10 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
   f.finish('first')
   f.append({ ...assistant(...text('First answer')), stopReason: 'stop' }, user('Ordinary question'), assistant(call('ordinary')), result('ordinary', 'Unrelated answer'))
   f.delivery.prepare(f.finish('second'))
-  const report = await f.runner.emitContext(f.messages())
-  assert.equal(report.at(-1).customType, 'pi-init-workflow-delivery-basis')
-  const answer = { ...assistant(...text('Final answer')), stopReason: 'stop' }
-  f.append(answer)
-  await f.runner.emit({ type: 'message_end', message: answer })
   await f.runner.emit({ type: 'agent_settled' })
+  assert.equal(f.sent.length, 1)
+  const [report] = f.sent
+  f.session.appendCustomMessageEntry(report.customType, report.content, report.display, report.details)
   await f.runner.emit({ type: 'input', source: 'interactive', text: 'What failed?' })
   await f.runner.emit({ type: 'agent_start' })
   f.append(user('What failed?'))
@@ -89,7 +93,6 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
   const before = structuredClone(source)
   const followup = await f.runner.emitContext(source)
   assert.deepEqual(f.errors, [])
-  assert.deepEqual(report.slice(0, -1), followup.slice(0, -2), 'share history through complete, without the report-only instructions')
   assert.equal(followup.some(message => message.toolCallId === 'second'), false)
   assert.deepEqual(followup.filter(message => message.role === 'toolResult').map(message => message.toolCallId), [
     'first-failed',
@@ -101,8 +104,8 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
     'second-complete',
   ])
   assert.deepEqual(followup.filter(message => message.role === 'user'), source.filter(message => message.role === 'user'))
-  assert.deepEqual(followup.filter(message => message.role === 'custom').map(message => message.customType), ['unknown-outcome', 'unknown-outcome'])
-  assert.deepEqual(followup.slice(-2), [answer, user('What failed?')])
+  assert.deepEqual(followup.filter(message => message.role === 'custom').map(message => message.customType), ['unknown-outcome', 'unknown-outcome', 'pi-init-workflow-delivery-report'])
+  assert.deepEqual(followup.slice(-2), source.slice(-2))
   assert.ok(hasCompleteToolPairs(followup))
   assert.deepEqual(source, before)
   const projections = []
@@ -119,7 +122,7 @@ test('SDK follow-ups keep delivery evidence without restoring tool traffic from 
   assert.deepEqual(f.messages(), [...before, ...suffix])
 })
 
-test('the shared prefix omits only uninterrupted successful planning reads tied to the completed plan', async () => {
+test('follow-ups omit only uninterrupted successful planning reads tied to the completed plan', async () => {
   const f = fixture()
   const script = { complete: true, calls: [{ name: 'ffgrep', status: 'ok' }] }
   const planning = [
@@ -133,13 +136,11 @@ test('the shared prefix omits only uninterrupted successful planning reads tied 
     assistant(call('lookup', 'architect_codemode')),
     result('lookup', 'Matches', { toolName: 'architect_codemode', nestedCalls: script }),
   ]
-  f.delivery.prepare(f.finish('task', [], [], planning))
-  const report = await f.runner.emitContext(f.messages())
+  f.finish('task', [], [], planning)
   const ids = messages => messages.filter(message => message.role === 'toolResult').map(message => message.toolCallId)
-  assert.deepEqual(ids(report), ['outside', 'failed', 'plan', 'task-failed', 'task-sibling', 'task-complete'])
   await f.runner.emit({ type: 'agent_start' })
   const followup = await f.runner.emitContext([...f.messages(), user('Follow up')])
-  assert.deepEqual(report.slice(0, -1), followup.slice(0, -1))
+  assert.deepEqual(ids(followup), ['outside', 'failed', 'plan', 'task-failed', 'task-sibling', 'task-complete'])
   assert.ok(hasCompleteToolPairs(followup))
   for (const change of ['wrong-plan', 'missing-boundary', 'unsafe-nested', 'different-result']) {
     const source = structuredClone(f.messages())
@@ -174,7 +175,7 @@ test('planning queries never cross user turns, commentary, writes or scripts wit
   }
 })
 
-test('only a verified completion with room for the report can use the follow-up history', async () => {
+test('without the last request, a report never substitutes the follow-up history', async () => {
   for (const reason of ['over-budget', 'virtual', 'stale', 'wrong-call', 'recovery']) {
     const f = fixture()
     f.append(user('Goal'), assistant(call('outside')), result('outside', 'ordinary '.repeat(2500)))
@@ -189,10 +190,11 @@ test('only a verified completion with room for the report can use the follow-up 
       f.state.roleRecoveryPending = true
     f.delivery.prepare(reason === 'wrong-call' ? 'implement-complete' : id)
     const report = await f.runner.emitContext(f.messages())
-    assert.equal(report.some(message => message.toolCallId === 'outside'), false, reason)
-    assert.equal(report.at(-1).customType, 'pi-init-workflow-delivery-basis')
-    assert.ok(report.some(message => message.toolCallId === id))
+    assert.equal(f.aborted(), true, reason)
+    assert.ok(!report.some(message => message.customType === 'pi-init-workflow-delivery-basis'), reason)
     assert.ok(hasCompleteToolPairs(report))
+    await f.runner.emit({ type: 'agent_settled', aborted: true })
+    assert.equal(f.sent.length, 1)
     assert.deepEqual(f.errors, [])
   }
 })
@@ -273,7 +275,7 @@ test('Pi settles an oversized report once and the next user turn remains executa
       pi.registerProvider(provider.provider)
       const view = createRoleContextView(f.state)
       createRoleContextPipeline(pi, f.state, { contextView: view.context })
-      const delivery = createWorkflowDelivery(pi, f.state, view.isCompletedView)
+      const delivery = createWorkflowDelivery(pi, f.state)
       let prepared = false
       pi.on('agent_start', (_event, ctx) => {
         f.state.currentContext = ctx

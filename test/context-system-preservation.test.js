@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ExtensionRunner } from '@earendil-works/pi-coding-agent'
 import { getCurrentSystemMessage, getCurrentTools } from '@earendil-works/pi-ai'
+import { completeWorkflowTask, createWorkflowState, setWorkflowHandoffPhase, startWorkflowTask } from '../src/workflow.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { ROLE_RECOVERY_MESSAGE_TYPE } from '../extensions/role/role-recovery.ts'
 import { createRoleContextPipeline } from '../extensions/role/role-context-pipeline.ts'
@@ -119,23 +120,35 @@ test('SDK ordinary no-op context retains every system and conversation message',
 
 test('SDK completion-report projection preserves tool declarations and system changes', async () => {
   const f = fixture()
-  f.state.workflowState = {
-    workflowId: 'completed-workflow',
-    sessionId: 'system-history',
-    planVersion: 1,
-    recoveryGeneration: 0,
-    status: 'completed',
-    plan: { summary: 'Deliver the whole result', constraints: ['Keep the original instructions'] },
-    tasks: [{ id: 'task', task: 'Implement the result', status: 'completed', completionSummary: 'Result ready', implementationRationale: 'Local change', verification: [{ check: 'fixture check', status: 'passed', details: 'Targeted check passed' }] }],
-  }
+  const plan = createWorkflowState({
+    sessionId: f.ctx.sessionManager.getSessionId(),
+    summary: 'Deliver the whole result',
+    tasks: [{ id: 'task', role: 'developer-test', task: 'Implement the result', files: ['src'], acceptanceCriteria: ['checked'] }],
+  })
+  f.state.activeRole = { role: 'developer-test' }
+  f.state.workflowState = setWorkflowHandoffPhase(startWorkflowTask(plan), 'executing')
   const delivery = createWorkflowDelivery(f.pi, f.state)
-  delivery.prepare('complete')
   const messages = transcript()
-  messages.splice(5, 1, { role: 'assistant', content: [{ type: 'toolCall', id: 'complete', name: 'task_workflow', arguments: { action: 'complete' } }], timestamp: 3 }, { role: 'toolResult', toolCallId: 'complete', toolName: 'task_workflow', content: [{ type: 'text', text: 'Completed' }], isError: false, timestamp: 3 })
+  const branch = messages.map((message, index) => ({ type: 'message', id: String(index), message }))
+  f.ctx.sessionManager.getBranch = () => branch
+  f.ctx.sessionManager.getLeafId = () => branch.at(-1).id
+  const prefix = await f.runner.emitContext(messages)
+  const owner = { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'complete', name: 'task_workflow', arguments: { action: 'complete' } }], timestamp: 6 }
+  await f.runner.emit({ type: 'message_end', message: owner })
+  f.state.workflowState = completeWorkflowTask(f.state.workflowState, {
+    taskId: 'task',
+    completionSummary: 'Result ready',
+    implementationRationale: 'Local change',
+    verification: [{ check: 'fixture check', status: 'passed', details: 'Targeted check passed' }],
+  })
+  delivery.prepare('complete')
+  const receipt = { role: 'toolResult', toolCallId: 'complete', toolName: 'task_workflow', content: [{ type: 'text', text: 'Completed' }], isError: false, timestamp: 7 }
+  messages.push(owner, receipt)
+  branch.push({ type: 'message', id: 'owner', message: owner }, { type: 'message', id: 'receipt', message: receipt })
   const before = structuredClone(messages)
   const output = await f.runner.emitContext(messages)
   assertSystemHistory(before, output)
-  assert.deepEqual(output.slice(0, -1), [before[0], before[1], ...before.slice(3)])
+  assert.deepEqual(output.slice(0, -1), [...prefix, owner, receipt])
   assert.equal(output.at(-1).customType, 'pi-init-workflow-delivery-basis')
   assert.match(output.at(-1).content, /Result ready/)
   assert.deepEqual(messages, before)

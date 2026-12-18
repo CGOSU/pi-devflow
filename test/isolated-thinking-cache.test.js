@@ -90,6 +90,7 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     const harness = createExtensionHarness(branch, {
       cwd,
       trusted: true,
+      deferSendMessagePersistence: true,
       model,
       availableModels: [model],
       thinkingLevel: 'max',
@@ -160,6 +161,7 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     transcript.push({ role: 'custom', ...task1Handoff, timestamp: 5 })
     await emitExtensionEvent(harness, 'agent_start')
     await emitExtensionEvent(harness, 'message_start', { message: { role: 'custom', ...task1Handoff } })
+    harness.persistSentMessage(task1Handoff)
 
     // Option B2: Task 1 retains architect planning prefix append-only -> WS delta matches archBody!
     const task1Turn1Context = await runner.emitContext(transcript)
@@ -204,6 +206,7 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     transcript.push({ role: 'custom', ...task2Handoff, timestamp: 8 })
     await emitExtensionEvent(harness, 'agent_start')
     await emitExtensionEvent(harness, 'message_start', { message: { role: 'custom', ...task2Handoff } })
+    harness.persistSentMessage(task2Handoff)
 
     const task2Turn1Context = await runner.emitContext(transcript)
     const task2Turn1Body = await runner.emitBeforeProviderRequest(buildCodexBody(model, task2Turn1Context, harness.getThinkingLevel()))
@@ -250,8 +253,8 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     assert.equal(inTaskDelta.matched, true, `expected in-task thinking switch WS continuation, got ${inTaskDelta.reason}`)
     assert.deepEqual(inTaskDelta.delta.at(-1), { type: 'configuration_update', reasoning: { effort: 'high' } })
 
-    // The report and follow-up share the completed view through the last receipt.
-    // The report-only directive and each request's runtime delta stay outside it.
+    // Keep the exact executing request for the report. A later user turn can
+    // retire successful tool traffic without reusing the report-only directive.
     const completeId = 'call_c2|fc_c2'
     const completion = {
       ...task2Reply1,
@@ -270,13 +273,20 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     }, undefined, undefined, harness.context)
     const snapshot = branch.findLast(entry => entry.customType === 'pi-init-workflow')
     assert.equal(snapshot.data.status, 'completed')
+    assert.equal(complete2.terminate, true)
     snapshot.id = 'completed-workflow'
     pushTranscript({ role: 'toolResult', toolCallId: completeId, toolName: 'task_workflow', content: complete2.content, details: complete2.details, isError: false, timestamp: 12 })
     const reportContext = await runner.emitContext(transcript)
+    assert.deepEqual(reportContext.slice(0, task2Turn2Context.length), task2Turn2Context)
     assert.equal(reportContext.at(-1).customType, 'pi-init-workflow-delivery-basis')
     assert.equal(reportContext.at(-2).role, 'system')
     assert.match(reportContext.at(-2).sections.pi_init_runtime, /无活动工作流/)
     const reportBody = await runner.emitBeforeProviderRequest(buildCodexBody(model, reportContext, 'high'))
+    const reportDelta = webSocketDelta(model, task2Turn2Body, completion, reportBody)
+    assert.equal(reportDelta.matched, true, `expected completion WS continuation, got ${reportDelta.reason}`)
+    assert.equal(reportDelta.delta[0].type, 'function_call_output')
+    assert.equal(reportDelta.delta[0].call_id, 'call_c2')
+    assert.equal(harness.aborts.length, 0)
     const answer = {
       ...completion,
       stopReason: 'stop',
@@ -293,11 +303,11 @@ test('同角色交接保留规划与执行前缀、Codex 初始 effort 基线和
     pushTranscript({ role: 'user', content: 'What changed?', timestamp: 15 })
     const followContext = await runner.emitContext(transcript)
     const followBody = await runner.emitBeforeProviderRequest(buildCodexBody(model, followContext, 'high'))
-    const end = reportBody.input.findIndex(item => item.type === 'function_call_output' && item.call_id === 'call_c2')
-    assert.ok(end > 0)
     assert.equal(followBody.reasoning.effort, reportBody.reasoning.effort)
-    assert.deepEqual(followBody.input.slice(0, end + 1), reportBody.input.slice(0, end + 1))
-    assert.ok(followBody.input.some(item => item.type === 'function_call_output' && item.call_id === 'call_c1'))
+    for (const id of ['call_c1', 'call_c2']) {
+      assert.ok(followBody.input.some(item => item.type === 'function_call_output' && item.call_id === id))
+    }
+    assert.ok(!followContext.some(message => message.customType === 'pi-init-workflow-task'))
     assert.doesNotMatch(JSON.stringify(followBody.input), /Report-only phase/)
 
     await emitExtensionEvent(harness, 'session_shutdown')

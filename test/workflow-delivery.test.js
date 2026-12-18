@@ -37,7 +37,7 @@ function fixture(overrides = {}) {
   return { state, ctx, controller, sent, notifications, aborted: () => aborted, emit: (name, event = {}) => hooks.get(name)?.(event, ctx) }
 }
 const call = (...ids) => ({ role: 'assistant', content: ids.map(id => ({ type: 'toolCall', id, name: 'workflow', arguments: {} })) })
-const result = id => ({ role: 'toolResult', toolCallId: id, content: [] })
+const result = id => ({ role: 'toolResult', toolName: id === 'complete' ? 'task_workflow' : 'workflow', toolCallId: id, content: [], isError: false })
 const final = text => ({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } })
 
 test('root-only prepare and immutable whole-workflow evidence', () => {
@@ -162,30 +162,17 @@ test('只有同一报告在当前分支的 TUI 出现后，已创建的工具组
   }
 })
 
-test('context preserves all users/system and whole completing call group plus suffix', () => {
+function runningReport({ unreadableLeaf = false, observation = 'Retained observation', model = { contextWindow: 128000 }, usage, last = 1 } = {}) {
   const f = fixture()
-  f.controller.prepare('complete')
-  const summary = { role: 'compactionSummary', summary: 'Prior constraints', tokensBefore: 10000, timestamp: 0 }
-  const messages = [{ role: 'system', content: 'host' }, summary, { role: 'user', content: 'goal' }, call('old'), result('old'), call('sibling', 'complete'), result('sibling'), result('complete'), { role: 'custom', content: 'suffix' }]
-  const before = structuredClone(messages)
-  const out = f.emit('context_with_system', { messages }).messages
-  assert.deepEqual(out.slice(0, -1), [...messages.slice(0, 3), ...messages.slice(5)])
-  assert.ok(hasCompleteToolPairs(out.filter(m => m.role !== 'system')))
-  assert.match(out.at(-1).content, /Do not re-investigate/)
-  assert.match(out.at(-1).content, /one or two sentences/)
-  assert.doesNotMatch(out.at(-1).content, /verbatim|Copy the following/)
-  assert.equal(out.at(-1).content.match(/skipped 2/g)?.length, 1)
-  assert.deepEqual(messages, before)
-})
-
-function runningReport(unreadableLeaf = false, observation = 'Retained observation') {
-  const f = fixture()
-  f.ctx.model = { contextWindow: 128000 }
+  f.ctx.model = model
   const goal = { role: 'user', content: 'Goal' }
   const host = { role: 'system', content: 'Host with tools' }
+  const summary = { role: 'compactionSummary', summary: 'Prior constraints', tokensBefore: 10000, timestamp: 0 }
   const callGroup = call('sibling', 'complete')
   Object.assign(callGroup.content[1], { name: 'task_workflow', arguments: { action: 'complete' } })
   callGroup.stopReason = 'toolUse'
+  if (usage)
+    callGroup.usage = usage
   const branch = [{ id: 'source', type: 'message', message: goal }]
   f.ctx.sessionManager.getLeafId = () => {
     if (unreadableLeaf)
@@ -195,11 +182,14 @@ function runningReport(unreadableLeaf = false, observation = 'Retained observati
   f.ctx.sessionManager.getBranch = () => branch
   f.state.activeRole = { role: 'developer-test' }
   const workflow = f.state.workflowState
-  const task = workflow.tasks[1]
+  const task = workflow.tasks[last]
   const handoff = { workflowId: 'w', planVersion: 1, sessionId: 's', recoveryGeneration: 0, taskId: task.id, attemptId: 'attempt', handoffId: 'handoff', phase: 'executing' }
   Object.assign(task, { role: 'developer-test', status: 'in_progress' })
   Object.assign(workflow, { status: 'running', currentTaskId: task.id, handoff })
-  const prefix = [host, goal, { role: 'custom', content: observation }, call('recent'), result('recent'), { role: 'system', content: 'Running task' }]
+  const prefix = [host, summary, goal, { role: 'custom', content: observation }, call('recent'), result('recent'), { role: 'system', content: 'Running task' }]
+  const toolResults = [result('sibling'), result('complete')]
+  const suffix = [callGroup, ...toolResults, { role: 'system', content: 'Completed' }]
+  const messages = [host, summary, goal, call('archived'), result('archived'), call('recent'), result('recent'), ...suffix]
   f.emit('context_with_system', { messages: structuredClone(prefix) })
   f.emit('before_provider_request')
   const end = () => {
@@ -210,82 +200,119 @@ function runningReport(unreadableLeaf = false, observation = 'Retained observati
     delete workflow.currentTaskId
     delete workflow.handoff
     task.status = 'completed'
-    f.controller.prepare('complete')
+    f.controller.prepare('complete', task.id)
+    for (const message of toolResults)
+      branch.push({ id: 'receipt-' + message.toolCallId, type: 'message', message })
   }
-  const suffix = [callGroup, result('sibling'), result('complete'), { role: 'system', content: 'Completed' }, { role: 'user', content: 'New constraint' }]
-  const messages = [host, goal, call('archived'), result('archived'), call('recent'), result('recent'), ...suffix]
-  return { ...f, branch, handoff, end, prefix, suffix, messages }
+  const turnEnd = (context = {}) => f.emit('turn_end', {
+    message: callGroup,
+    toolResults,
+    outcome: 'completed',
+    context: { canContinue: true, pendingMessages: [], ...context },
+  })
+  return { ...f, branch, handoff, end, prefix, suffix, messages, turnEnd }
 }
 
-test('the final task prefix also needs room for the report and its answer', () => {
-  for (const model of [{ contextWindow: 32000, maxTokens: 30000 }, { api: 'pi-virtual', contextWindow: 128000 }]) {
-    const f = runningReport(false, 'retained '.repeat(4000))
-    f.ctx.model = model
-    f.end()
-    const { messages } = f.emit('context_with_system', { messages: f.messages })
-    assert.equal(messages.some(message => message.role === 'custom' && message.content.startsWith('retained ')), false)
-    assert.deepEqual(messages.slice(0, -1), [...f.messages.slice(0, 2), ...f.suffix])
-    assert.equal(f.aborted(), 0)
-  }
-})
-
-test('a fallback report preserves earlier failures as complete groups even if the sampled prefix lacks them', () => {
+test('report appends the entire completing group to the last projected request, preserving constraints and system messages', async () => {
   const f = runningReport()
-  const failed = [call('succeeded', 'failed'), result('succeeded'), { ...result('failed'), isError: false, details: { exit_code: 7 } }]
-  f.messages.splice(2, 0, ...failed)
   f.end()
+  assert.equal((await f.turnEnd())?.continue, true)
+  const before = structuredClone(f.messages)
   const { messages } = f.emit('context_with_system', { messages: f.messages })
-  assert.deepEqual(messages.slice(0, -1), [...f.messages.slice(0, 2), ...failed, ...f.suffix])
-  assert.ok(hasCompleteToolPairs(messages.filter(message => message.role !== 'system')))
+  assert.deepEqual(messages.slice(0, -1), [...f.prefix, ...f.suffix])
+  assert.equal(f.aborted(), 0)
+  assert.ok(hasCompleteToolPairs(messages.filter(m => m.role !== 'system')))
+  const prompt = messages.at(-1).content
+  assert.match(prompt, /Do not re-investigate/)
+  assert.match(prompt, /one or two sentences/)
+  assert.doesNotMatch(prompt, /verbatim|Copy the following/)
+  assert.match(prompt, /Result 2/)
+  assert.equal(prompt.match(/skipped 2/g)?.length, 1)
+  assert.deepEqual(f.messages, before)
 })
 
-test('a report too large even with only protected history settles once without dropping a constraint', async () => {
-  const f = fixture()
-  f.ctx.model = { contextWindow: 32000, maxTokens: 30000 }
-  f.controller.prepare('complete')
-  const constraint = { role: 'user', content: 'Do not edit '.repeat(2000) }
-  const input = [constraint, call('complete'), result('complete')]
-  const { messages } = f.emit('context_with_system', { messages: input })
-  assert.deepEqual(messages.slice(0, -1), input)
-  assert.equal(f.aborted(), 1)
-  await f.emit('agent_settled', { aborted: true })
-  await f.emit('agent_settled', { aborted: true })
+async function assertLocalReport(f) {
+  await f.emit('agent_settled')
+  await f.emit('agent_settled')
   assert.equal(f.sent.length, 1)
   assert.equal(f.sent[0][0].content, formatWorkflowCompletionSummaryText(createWorkflowCompletionView(f.state.workflowState)))
+  assert.deepEqual(f.sent[0][1], { triggerTurn: false })
   assert.equal(f.state.workflowState.status, 'completed')
   assert.equal(f.state.userStopRequested, false)
-})
+}
 
-test('an unavailable abort or queued input preserves the minimal report request and leaves the queue alone', () => {
-  for (const reason of ['pending', 'abort-unavailable', 'unknown-route']) {
-    const f = fixture()
-    f.ctx.model = { contextWindow: 32000, maxTokens: 30000, api: reason === 'unknown-route' ? 'pi-virtual' : 'faux' }
-    f.ctx.hasPendingMessages = () => reason === 'pending'
-    if (reason === 'abort-unavailable')
-      f.ctx.abort = () => {
-        throw new Error('Host unavailable')
-      }
-    f.controller.prepare('complete')
-    const input = [{ role: 'user', content: 'Keep '.repeat(4000) }, call('complete'), result('complete')]
-    const { messages } = f.emit('context_with_system', { messages: input })
-    assert.deepEqual(messages.slice(0, -1), input)
+test('no report turn is scheduled if the full prefix cannot fit or the model window is unknown', async () => {
+  for (const options of [
+    { model: { contextWindow: 32000, maxTokens: 30000 }, observation: 'retained '.repeat(4000) },
+    { model: { api: 'pi-virtual', contextWindow: 128000 } },
+    { model: { contextWindow: 272000, maxTokens: 128000 }, usage: { input: 440, output: 503, cacheRead: 250404, cacheWrite: 0, totalTokens: 251347 } },
+    // One token left after output reserve, before appending the new receipts and directive.
+    { model: { contextWindow: 272000, maxTokens: 128000 }, usage: { input: 440, output: 503, cacheRead: 143056, cacheWrite: 0, totalTokens: 0 } },
+  ]) {
+    const f = runningReport(options)
+    f.end()
+    assert.notEqual((await f.turnEnd())?.continue, true)
     assert.equal(f.aborted(), 0)
+    await assertLocalReport(f)
   }
 })
 
-test('report keeps the completing request projection in order and appends the whole completion group with new directives', () => {
+test('a queued prompt gets the report once without being blocked or triggering an extra turn', async () => {
+  for (const queued of ['turn', 'host']) {
+    const f = runningReport()
+    f.end()
+    f.ctx.hasPendingMessages = () => queued === 'host'
+    const pendingMessages = queued === 'turn' ? [{ role: 'user', content: 'Next question' }] : []
+    assert.notEqual((await f.turnEnd({ pendingMessages }))?.continue, true)
+    assert.equal(f.sent.length, 1)
+    assert.equal(f.emit('tool_call', { toolName: 'read' }), undefined)
+    assert.equal(f.emit('context_with_system', { messages: f.messages }), undefined)
+    assert.equal(f.aborted(), 0)
+    await assertLocalReport(f)
+  }
+})
+
+test('a turn that cannot continue settles locally', async () => {
   const f = runningReport()
   f.end()
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const { messages } = f.emit('context_with_system', { messages: structuredClone(f.messages) })
-    assert.deepEqual(messages.slice(0, -1), [...f.prefix, ...f.suffix])
-    assert.match(messages.at(-1).content, /Result 2/)
-  }
+  assert.notEqual((await f.turnEnd({ canContinue: false }))?.continue, true)
+  await assertLocalReport(f)
 })
 
-test('report falls back to its bounded evidence when source branch, attempt or completion ID differ', () => {
-  for (const change of ['branch', 'attempt', 'call', 'constraint', 'leaf-read', 'branch-read']) {
-    const f = runningReport(change === 'leaf-read')
+test('a later report hook cannot replace earlier failures with a recalled prefix that lacks them', async () => {
+  const f = runningReport()
+  const failed = [call('succeeded', 'failed'), result('succeeded'), { ...result('failed'), details: { exit_code: 7 } }]
+  f.messages.splice(3, 0, ...failed)
+  f.end()
+  const before = structuredClone(f.messages)
+  assert.equal(f.emit('context_with_system', { messages: f.messages }), undefined)
+  assert.equal(f.aborted(), 1)
+  assert.deepEqual(f.messages, before)
+  await assertLocalReport(f)
+})
+
+test('if Pi still asks for an oversized report it stops before sending a shortened replacement', async () => {
+  const f = runningReport({ model: { contextWindow: 32000, maxTokens: 30000 }, observation: 'Do not edit '.repeat(2000) })
+  f.end()
+  assert.equal(f.emit('context_with_system', { messages: f.messages }), undefined)
+  assert.equal(f.aborted(), 1)
+  await assertLocalReport(f)
+})
+
+test('an unavailable abort never causes a truncated fallback or duplicate delivery', async () => {
+  const f = fixture()
+  f.ctx.abort = () => {
+    throw new Error('Host unavailable')
+  }
+  f.controller.prepare('complete')
+  const messages = [{ role: 'user', content: 'Keep '.repeat(4000) }, call('complete'), result('complete')]
+  assert.equal(f.emit('context_with_system', { messages }), undefined)
+  await assertLocalReport(f)
+})
+
+test('source, attempt or completion mismatch prevents reusing or replacing the old request', async () => {
+  for (const change of ['branch', 'attempt', 'call', 'constraint', 'redaction', 'context_edit', 'compaction', 'leaf-read', 'branch-read']) {
+    const f = runningReport({ unreadableLeaf: change === 'leaf-read' })
     if (change === 'attempt')
       f.handoff.attemptId = 'another-attempt'
     if (change === 'call')
@@ -295,29 +322,37 @@ test('report falls back to its bounded evidence when source branch, attempt or c
       f.branch.shift()
     if (change === 'constraint')
       f.messages.splice(1, 0, { role: 'user', content: 'Changed before completing' })
+    if (change === 'redaction')
+      f.messages.find(message => message.toolCallId === 'recent').content = [{ type: 'text', text: '[redacted]' }]
+    if (change === 'context_edit' || change === 'compaction')
+      f.branch.push({ type: change, id: 'changed' })
     if (change === 'branch-read') {
       f.ctx.sessionManager.getBranch = () => {
         throw new Error('Session branch unavailable')
       }
     }
-    const { messages } = f.emit('context_with_system', { messages: f.messages })
-    assert.ok(!messages.some(message => message.content === 'Retained observation'), change)
-    assert.ok(!messages.some(message => message.toolCallId === 'archived'), change)
-    if (change === 'constraint')
-      assert.ok(messages.some(message => message.content === 'Changed before completing'))
-    assert.deepEqual(messages.slice(-2)[0], f.suffix.at(-1))
+    const before = structuredClone(f.messages)
+    assert.equal(f.emit('context_with_system', { messages: f.messages }), undefined, change)
+    assert.equal(f.aborted(), 1, change)
+    assert.deepEqual(f.messages, before, change)
+    await assertLocalReport(f)
   }
 })
 
-test('unsafe or missing call boundary keeps original context intact', () => {
-  for (const messages of [[call('other'), result('other')], [call('complete', 'missing'), result('complete')], [result('orphan'), call('complete'), result('complete')]]) {
-    const f = fixture()
-    f.controller.prepare('complete')
-    const out = f.emit('context_with_system', { messages }).messages
-    // An orphan before a safe completing group may be removed, never introduced.
-    if (messages[0].role !== 'toolResult')
-      assert.deepEqual(out.slice(0, -1), messages)
-    else assert.ok(hasCompleteToolPairs(out))
+test('missing or incomplete tool groups never produce a model report', () => {
+  for (const change of ['other-call', 'missing-sibling', 'failed', 'orphan']) {
+    const f = runningReport()
+    f.end()
+    if (change === 'other-call')
+      f.messages.splice(-4, 3, call('other'), result('other'))
+    if (change === 'missing-sibling')
+      f.messages.splice(-3, 1)
+    if (change === 'failed')
+      f.messages.at(-2).isError = true
+    if (change === 'orphan')
+      f.messages.push(result('orphan'))
+    assert.equal(f.emit('context_with_system', { messages: f.messages }), undefined, change)
+    assert.equal(f.aborted(), 1, change)
   }
 })
 
@@ -431,16 +466,17 @@ test('flat cancelled work and unknown effects remain visible without replay', as
 })
 
 test('只复用本次完整交付回执，末任务按实际调度顺序取，程序直接交付待办', async () => {
-  const f = fixture()
+  const f = runningReport({ last: 0 })
   const task = f.state.workflowState.tasks[0]
   task.delivery = { followUps: ['核对迁移窗口'], receipts: [{ summary: 'build 782', evidenceId: 'source' }] }
+  f.end()
   const report = formatWorkflowCompletionText(createWorkflowCompletionView(f.state.workflowState, task))
-  f.controller.prepare('complete', task.id)
-  for (const [id, text] of [['complete', report], ['complete', 'truncated'], ['other', report]]) {
-    const receipt = { ...result(id), toolName: 'task_workflow', content: [{ type: 'text', text }] }
-    const out = f.emit('context_with_system', { messages: [call(id), receipt] }).messages
+  for (const text of [report, 'truncated']) {
+    const receipt = f.messages.find(message => message.toolCallId === 'complete')
+    receipt.content = [{ type: 'text', text }]
+    const out = f.emit('context_with_system', { messages: f.messages }).messages
     const prompt = out.at(-1).content
-    if (id === 'complete' && text === report) {
+    if (text === report) {
       assert.doesNotMatch(prompt, /build 782|核对迁移窗口|skipped 1|总耗时/)
       assert.ok(out.includes(receipt))
     }
@@ -456,13 +492,13 @@ test('只复用本次完整交付回执，末任务按实际调度顺序取，�
 })
 
 test('model basis preserves full immutable evidence while the program delivers its concise projection', async () => {
-  const f = fixture()
+  const f = runningReport()
+  f.end()
   const view = createWorkflowCompletionView(f.state.workflowState)
   const report = formatWorkflowCompletionText(view)
   const summary = formatWorkflowCompletionSummaryText(view)
-  f.controller.prepare('complete')
   f.state.workflowState.tasks[0].completionSummary = 'Later mutation'
-  const basis = f.emit('context_with_system', { messages: [] }).messages.at(-1).content
+  const basis = f.emit('context_with_system', { messages: f.messages }).messages.at(-1).content
   assert.ok(basis.endsWith(report))
   await f.emit('agent_settled')
   assert.equal(f.sent[0][0].content, summary)

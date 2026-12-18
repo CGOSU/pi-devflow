@@ -95,7 +95,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     },
   })
   const { activityStatus, observeHistory } = registerActivityStatusSources(pi, runtimeState)
-  const roleContextView = createRoleContextView(runtimeState)
+  const roleContextView = createRoleContextView(runtimeState, ctx => workflowDelivery.isReporting(ctx))
   registerContextCapacity(pi, runtimeState)
   registerSourceCompaction(pi, runtimeState)
   const roleRecovery = createRoleRecovery(pi, runtimeState, (event, ctx, code) => {
@@ -352,7 +352,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
   const statusPollingGuard = createWorkflowStatusPollingGuard(pi, runtimeState)
   const rejectionGuard = createRepeatedRejectionGuard(pi, runtimeState, ctx => userControl.suspend(ctx, 'repeated-guard-rejection'))
-  const workflowDelivery = createWorkflowDelivery(pi, runtimeState, roleContextView.isCompletedView)
+  const workflowDelivery = createWorkflowDelivery(pi, runtimeState)
   pi.on('context_with_system', codexEffortBaseline.observeProjected)
   pi.on('before_provider_request', codexEffortBaseline.beforeProviderRequest)
   const diagnostics = createHandoffDiagnostics(pi, runtimeState)

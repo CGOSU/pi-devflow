@@ -649,13 +649,13 @@ test('结果未知恢复不接受模型自签确认，用户重试命令仍可�
   })
 })
 
-test('root workflow completion leaves the current run open for its final user report', async () => {
+test('root completion yields to the report budget check and settles locally without a request prefix', async () => {
   await withTempDirectory(async (directory) => {
     const harness = await taskHarness(directory)
     const workflow = harness.tools.find(tool => tool.name === 'task_workflow')
     const result = await workflow.execute('final-complete', completeParams(workflowMessageIdentity(harness)), undefined, undefined, harness.context)
     assert.equal(result.details.status, 'completed')
-    assert.equal(result.terminate, false)
+    assert.equal(result.terminate, true)
     await emitExtensionEvent(harness, 'agent_settled')
     const report = harness.sentMessages.find(({ message }) => message.customType === 'pi-init-workflow-delivery-report')
     assert.ok(report)

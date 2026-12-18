@@ -4,19 +4,16 @@ import { activeContextView } from './role-context-active.ts'
 import { completedWorkflowBoundary } from './role-context-completed.ts'
 import { pausedContextView } from './role-context-paused.ts'
 
-export function createRoleContextView(state: ExtensionRuntimeState) {
-  // Pi shares one context across the hooks of a single request. Never cache the conversation.
-  const verified = new WeakMap<ExtensionContext, string>()
-
+export function createRoleContextView(state: ExtensionRuntimeState, reporting?: (ctx: ExtensionContext) => boolean) {
   function project(event: ContextEvent, ctx: ExtensionContext) {
     if (state.workflowState?.status === 'completed') {
+      // Only follow-ups retire completed work. Delivery reuses the last request.
+      if (reporting?.(ctx))
+        return
       const boundary = completedWorkflowBoundary(state, event.messages, ctx)
       if (!boundary)
         return
-      const messages = event.messages.filter(message => !boundary.omitted.has(message))
-      if (!state.roleRecoveryPending)
-        verified.set(ctx, boundary.toolCallId)
-      return { messages }
+      return { messages: event.messages.filter(message => !boundary.omitted.has(message)) }
     }
     if (state.workflowState?.status === 'paused')
       return pausedContextView(state, event.messages, ctx)
@@ -25,7 +22,6 @@ export function createRoleContextView(state: ExtensionRuntimeState) {
   }
 
   function context(event: ContextEvent, ctx: ExtensionContext): ContextEventResult | undefined {
-    verified.delete(ctx)
     if (!Array.isArray(event.messages)) {
       ctx.ui.notify('请求局部上下文视图无法识别 Pi 消息数组；未修改输入，保留宿主完整上下文。', 'warning')
       return undefined
@@ -40,11 +36,7 @@ export function createRoleContextView(state: ExtensionRuntimeState) {
     return result
   }
 
-  function isCompletedView(ctx: ExtensionContext, toolCallId: string) {
-    return verified.get(ctx) === toolCallId
-  }
-
-  return { context, isCompletedView }
+  return { context }
 }
 
 export type RoleContextView = ReturnType<typeof createRoleContextView>
