@@ -48,7 +48,7 @@ function diagnostics(middle: string) {
   return lines
 }
 
-export function previewText(text: string, id: string, tool: string) {
+export function previewText(text: string, id: string, tool: string, direct = false) {
   const data = Buffer.from(text)
   if (data.length <= PREVIEW_LIMIT)
     return text
@@ -57,7 +57,9 @@ export function previewText(text: string, id: string, tool: string) {
   const evidence = diagnostics(data.toString('utf8', head, tail))
   return [
     `[DevFlow 已精简 ${tool}，原文 ${data.length} 字节，归档 ${id}]`,
-    `tools.devflow_obs_recall({id:"${id}",offset:0}) 或 tools.devflow_obs_search({id:"${id}",query:"关键词"})`,
+    direct
+      ? `无脚本时直接调用 devflow_obs，传入 {"action":"recall","id":"${id}","offset":0} 或 {"action":"search","id":"${id}","query":"关键词"}`
+      : `tools.devflow_obs_recall({id:"${id}",offset:0}) 或 tools.devflow_obs_search({id:"${id}",query:"关键词"})`,
     data.toString('utf8', 0, head),
     '…',
     ...evidence,

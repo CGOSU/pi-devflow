@@ -5,6 +5,7 @@ import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { registerObservations } from '../extensions/observations.ts'
 import { OBSERVATION_ENTRY } from '../extensions/session/observation-archive.ts'
 import { observationUsage, registerObservationUsage } from '../extensions/session/observation-usage.ts'
+import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
 import { withTempDirectory } from './support/temp-directory.js'
 
 const text = 'head\n' + '中'.repeat(3000) + '\nMIDDLE\n' + 'x'.repeat(8800) + 'tail'
@@ -56,8 +57,101 @@ function fixture(dir) {
     return tools.get(toolName).execute(toolCallId, input, undefined, undefined, ctx)
   }
   const render = entry => renderers.get(OBSERVATION_ENTRY)(entry, {}, { fg: (_color, text) => text })
-  return { branch, ctx, state, pi, start, finish, project, query, emit, render }
+  const direct = (callId, params = { action: 'list' }) => tools.get(DIRECT_OBSERVATION).execute(callId, params, undefined, undefined, ctx)
+  return { branch, ctx, state, pi, start, finish, project, query, direct, emit, render }
 }
+
+function withoutScripts(h) {
+  const standalone = h.pi.getAllTools().filter(tool => tool.name !== 'codemode' && !OBSERVATION_TOOLS.includes(tool.name))
+  h.pi.getAllTools = () => standalone
+  h.pi.getActiveTools = () => ['read', 'bash', DIRECT_OBSERVATION]
+  return standalone.find(tool => tool.name === DIRECT_OBSERVATION)
+}
+
+test('无脚本工具时可直接回查旧归档，历史提示不改写，回查结果不再精简', async () => {
+  const h = fixture()
+  h.start('read', 'old')
+  const original = await h.finish('read', 'old')
+  const historical = h.project([original])
+  assert.match(historical[0].content[0].text, /tools\.devflow_obs_recall/)
+  withoutScripts(h)
+  h.branch.splice(0, h.branch.length, ...structuredClone(h.branch))
+  assert.deepEqual(h.project([original]), historical)
+  const { id } = h.branch.find(entry => entry.type === 'custom').data
+  h.start(DIRECT_OBSERVATION, 'lookup')
+  assert.equal((await h.direct('lookup', { action: 'recall', id })).structuredContent.text.startsWith('head'), true)
+  const raw = await h.finish(DIRECT_OBSERVATION, 'lookup')
+  assert.deepEqual(h.project([raw]), [raw])
+  h.start('bash', 'new')
+  const next = await h.finish('bash', 'new')
+  assert.match(h.project([next])[0].content[0].text, /直接调用 devflow_obs/)
+  assert.equal(observationUsage(h.ctx).count, 2)
+  h.start(DIRECT_OBSERVATION, 'list')
+  assert.deepEqual((await h.direct('list')).structuredContent.items.map(item => item.tool), ['bash', 'read'])
+})
+
+test('直接回查只接受真实的一次顶层调用，异步读取后重新核对权限和分支', async () => {
+  const h = fixture()
+  withoutScripts(h)
+  h.start('read', 'one')
+  await h.finish('read', 'one')
+  const { id } = h.branch.find(entry => entry.type === 'custom').data
+  const params = { action: 'recall', id }
+  assert.equal((await h.direct('absent')).isError, true)
+  const nested = { toolName: DIRECT_OBSERVATION, input: params, toolCallId: 'child', parentToolCallId: 'one' }
+  assert.equal(h.emit('tool_call', nested)?.block, true)
+  assert.equal((await h.direct('child', params)).isError, true)
+  h.start(DIRECT_OBSERVATION, 'ok', params)
+  assert.ok((await h.direct('ok', params)).structuredContent.text)
+  assert.equal((await h.direct('ok', params)).isError, true)
+  h.start(DIRECT_OBSERVATION, 'pending', params)
+  const pending = h.direct('pending', params)
+  h.state.roleTransitionGeneration++
+  assert.equal((await pending).isError, true)
+  h.start(DIRECT_OBSERVATION, 'edited', params)
+  h.branch.push({ type: 'context_edit', targetId: 'result-one' })
+  assert.equal((await h.direct('edited', params)).isError, true)
+  h.branch.pop()
+  h.ctx.sessionManager.getSessionId = () => 'fork'
+  h.start(DIRECT_OBSERVATION, 'fork', params)
+  assert.equal((await h.direct('fork', params)).isError, true)
+})
+
+test('直接入口被替换、暂停或恢复中保留全文并拒绝回查', async () => {
+  for (const change of [
+    (_h, tool) => {
+      tool.sourceInfo.path = '/other/index.ts'
+    },
+    (_h, tool) => {
+      tool.exposure = 'direct'
+    },
+    (_h, tool) => {
+      tool.namespace = { name: 'external' }
+    },
+    (h) => {
+      h.ctx.isProjectTrusted = () => false
+    },
+    (h) => {
+      h.state.userStopRequested = true
+    },
+    (h) => {
+      h.state.roleRecoveryPending = true
+    },
+    (h) => {
+      h.state.workflowState = { sessionId: 'current', status: 'paused' }
+    },
+  ]) {
+    const h = fixture()
+    const tool = withoutScripts(h)
+    h.start('read', 'r')
+    change(h, tool)
+    const result = await h.finish('read', 'r')
+    assert.deepEqual(h.project([result]), [result])
+    const call = { toolName: DIRECT_OBSERVATION, toolCallId: 'list', input: { action: 'list' } }
+    assert.equal(h.emit('tool_call', call)?.block, true)
+    assert.equal((await h.direct('list')).isError, true)
+  }
+})
 
 test('精简估算仅在工具行展示，重复投影、渲染和分支切换不增加计数', async () => {
   const h = fixture()

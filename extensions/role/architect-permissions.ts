@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { OBSERVATION_TOOLS } from '../../src/observation-tools.ts'
+import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../../src/observation-tools.ts'
 import { type EXTENSION_READ_ONLY_TOOLS, isArchitectReadOnlyTool, isCoreReadOnlyTool, resolveArchitectReadOnlyTools } from '../../src/tool-classification.ts'
 import { isRecord } from '../../src/value-guards.ts'
 import { workflowReplanIdentity } from '../../src/workflow.ts'
@@ -65,8 +65,9 @@ function localQuery(tool: Tool, trusted: Record<string, unknown>, tools: Tool[])
     return false
   if (isCoreReadOnlyTool(name))
     return !sourceInfo || sourceInfo.path === `builtin:${name}`
-  if (OBSERVATION_TOOLS.some(query => query === name))
-    return tool.exposure === 'codemode' && annotations?.readOnlyHint === true && annotations.openWorldHint === false
+  if (name === DIRECT_OBSERVATION || OBSERVATION_TOOLS.some(query => query === name))
+    return tool.exposure === (name === DIRECT_OBSERVATION ? 'model-only' : 'codemode')
+      && annotations?.readOnlyHint === true && annotations.openWorldHint === false
       && typeof sourceInfo?.path === 'string' && isAbsolute(sourceInfo.path)
       && ['switch_role', 'task_workflow'].every(entry => devflowEntryPath(tools.find(item => item.name === entry)) === sourceInfo.path)
   if (sourceInfo?.scope !== 'user' || typeof sourceInfo.path !== 'string' || !isAbsolute(sourceInfo.path))
@@ -130,6 +131,7 @@ function architectDirectQueries(pi: ArchitectToolRegistry, coreOnly: boolean) {
     return coreOnly ? '本轮可见的核心读取工具' : '本轮可见的查询工具'
   return architectInspectionToolNames(pi)
     .filter(name => (!active || active.includes(name)) && (!coreOnly || isCoreReadOnlyTool(name)))
+    .filter(name => name !== DIRECT_OBSERVATION || observationRoute(pi, active, true) === DIRECT_OBSERVATION)
     .join('、') || '无'
 }
 
@@ -158,9 +160,20 @@ function hasArchitectCodemode(pi: Pick<ExtensionAPI, 'getAllTools' | 'getActiveT
   return pi.getActiveTools?.().includes(ARCHITECT_CODEMODE) && isDevflowEntry(pi, ARCHITECT_CODEMODE)
 }
 
-export function canUseArchitectCodemode(state: RuntimeStateView, pi: ArchitectToolRegistry, ctx: ExtensionContext) {
+// Use the same inventory for declarations and execution. Code Mode's private
+// tools are callable without being active. The standalone tool must be active.
+export function observationRoute(pi: ArchitectToolRegistry, active: string[] | undefined, architect: boolean) {
+  const script = architect ? ARCHITECT_CODEMODE : 'codemode'
+  if (active?.includes(script) && OBSERVATION_TOOLS.every(name => isArchitectInspectionTool(pi, name))
+    && (architect ? isDevflowEntry(pi, script) : pi.getAllTools().find(tool => tool.name === script)?.sourceInfo?.path === 'builtin:codemode'))
+    return script
+  if (active?.includes(DIRECT_OBSERVATION) && isArchitectInspectionTool(pi, DIRECT_OBSERVATION))
+    return DIRECT_OBSERVATION
+}
+
+export function canUseArchitectQueries(state: RuntimeStateView, pi: ArchitectToolRegistry, ctx: ExtensionContext) {
   if (!ctx.isProjectTrusted() || isExecutionBlockedState(state) || state.activeRole?.role !== 'architect'
-    || !activeRoleMatches(state, ctx, pi.getThinkingLevel()) || !hasArchitectCodemode(pi))
+    || !activeRoleMatches(state, ctx, pi.getThinkingLevel()))
     return false
   const workflow = state.workflowState
   if (!isWorkflowUnfinished(workflow))
@@ -169,6 +182,10 @@ export function canUseArchitectCodemode(state: RuntimeStateView, pi: ArchitectTo
     return false
   const identity = workflowReplanIdentity(workflow)
   return Boolean(identity && branchContainsExactlyOneAnchor(ctx.sessionManager.getBranch(), WORKFLOW_REPLAN_MESSAGE_TYPE, identity))
+}
+
+export function canUseArchitectCodemode(state: RuntimeStateView, pi: ArchitectToolRegistry, ctx: ExtensionContext) {
+  return hasArchitectCodemode(pi) && canUseArchitectQueries(state, pi, ctx)
 }
 
 export function architectCoreOnly(state: RuntimeStateView) {

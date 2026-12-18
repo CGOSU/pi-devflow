@@ -14,6 +14,8 @@ type Observation = Source & {
   id: string
   bytes: number
   storage: 'session' | 'file'
+  // Keep the first preview's instructions even after switching modes or reloading.
+  direct?: true
   // Local display metadata. Older entries and unabridged child calls have neither.
   previewBytes?: number
   nestedCount?: number

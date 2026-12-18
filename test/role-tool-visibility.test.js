@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRoleToolVisibility } from '../extensions/role/role-tool-visibility.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
+import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
 import { createExtensionHarness, emitExtensionEvent } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
 
@@ -66,6 +67,29 @@ test('架构师只展示当前启用且来源获准的工具，实时响应开�
   assert.deepEqual(f.visible(), controls)
   f.tools.find(tool => tool.name === 'switch_role').sourceInfo.path = 'builtin:mcp'
   assert.deepEqual(f.visible(), [])
+})
+
+test('仅在对应脚本无法回查时展示顶层归档入口，尊重启用列表和架构权限', () => {
+  const f = fixture()
+  const local = {
+    sourceInfo: { path: '/devflow/index.ts' },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }
+  const direct = { ...local, name: DIRECT_OBSERVATION, exposure: 'model-only' }
+  f.tools.push(direct, ...OBSERVATION_TOOLS.map(name => ({ ...local, name, exposure: 'codemode' })))
+  for (const [role, entry] of [['architect', script], ['developer-test', 'codemode']]) {
+    f.start(role)
+    const active = [...controls, ...queries, DIRECT_OBSERVATION]
+    assert.deepEqual(f.visible(active), active)
+    assert.ok(!f.visible([...active, entry]).includes(DIRECT_OBSERVATION))
+    assert.ok(!f.visible([...controls, ...queries]).includes(DIRECT_OBSERVATION))
+    direct.sourceInfo = { path: '/override/index.ts' }
+    assert.ok(!f.visible(active).includes(DIRECT_OBSERVATION))
+    direct.sourceInfo = local.sourceInfo
+  }
+  f.start('architect')
+  f.state.workflowState = { status: 'paused' }
+  assert.deepEqual(f.visible([...controls, 'read', DIRECT_OBSERVATION]), [...controls, 'read'])
 })
 
 test('清单读取失败时隐藏全部未核实的入口，提示一次并在下一次构造重试', () => {

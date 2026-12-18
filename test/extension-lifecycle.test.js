@@ -234,6 +234,7 @@ test('扩展注册工作流工具、命令和生命周期处理器', async () =>
   const toolNames = harness.tools.map(tool => tool.name).sort()
   assert.deepEqual(toolNames, [
     'architect_codemode',
+    'devflow_obs',
     'devflow_obs_list',
     'devflow_obs_recall',
     'devflow_obs_search',

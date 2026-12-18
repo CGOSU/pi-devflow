@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai'
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { OBSERVATION_TOOLS } from '../src/observation-tools.ts'
 import { observationUsage } from '../extensions/session/observation-usage.ts'
@@ -11,6 +11,51 @@ import { withTempDirectory } from './support/temp-directory.js'
 
 const batch = code => fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' })
 const confirmRole = () => fauxAssistantMessage(fauxToolCall('switch_role', { role: 'developer-test' }), { stopReason: 'toolUse' })
+
+function fixture(cwd, extensions = []) {
+  const provider = fauxProvider()
+  const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], compaction: { enabled: false } })
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: cwd,
+    settingsManager,
+    noContextFiles: true,
+    noSkills: true,
+    additionalExtensionPaths: [fileURLToPath(new URL('../extensions/index.ts', import.meta.url)), ...extensions],
+    extensionFactories: [
+      { name: 'codemode', builtin: true, factory: createCodemodeExtension({ models: false }) },
+      pi => pi.registerProvider(provider.provider),
+    ],
+  })
+  async function open(sessionManager, options = {}) {
+    await resourceLoader.reload()
+    const { session, extensionsResult } = await createAgentSession({ cwd, agentDir: cwd, model: provider.getModel(), resourceLoader, sessionManager, settingsManager, ...options })
+    assert.deepEqual(extensionsResult.errors, [])
+    await session.bindExtensions({})
+    return session
+  }
+  return { provider, open }
+}
+
+async function inspect(session, provider, responses) {
+  const requests = []
+  provider.setResponses([confirmRole(), fauxAssistantMessage('Ready')])
+  await session.prompt('Select developer-test')
+  provider.setResponses(responses.map(response => (context) => {
+    requests.push(structuredClone(context.messages))
+    return typeof response === 'function' ? response(context.messages) : response
+  }))
+  await session.prompt('Inspect large.txt')
+  assert.equal(requests.length, responses.length, session.messages.at(-1)?.errorMessage)
+  for (const [index, previous] of requests.slice(0, -1).entries())
+    assert.deepEqual(requests[index + 1].slice(0, previous.length), previous)
+  assert.doesNotMatch(JSON.stringify(requests), /previewBytes|nestedCount|预计节省|累计精简/)
+  return requests
+}
+
+function resultText(messages, name) {
+  return messages.findLast(item => item.role === 'toolResult' && item.toolName === name).content.map(part => part.text).join('\n')
+}
 
 test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复用预览并能按字节回查', () => withTempDirectory(async (cwd) => {
   const head = 'first line\n' + '甲'.repeat(4000) + '\n'
@@ -25,31 +70,12 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
       })
     }
   `)
-  const provider = fauxProvider()
-  const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], compaction: { enabled: false } })
+  const { open, provider } = fixture(cwd, [redactor])
   const sessionManager = SessionManager.create(cwd, cwd)
-  const resourceLoader = new DefaultResourceLoader({
-    cwd,
-    agentDir: cwd,
-    settingsManager,
-    noContextFiles: true,
-    noSkills: true,
-    additionalExtensionPaths: [fileURLToPath(new URL('../extensions/index.ts', import.meta.url)), redactor],
-    extensionFactories: [
-      { name: 'codemode', builtin: true, factory: createCodemodeExtension({ models: false }) },
-      pi => pi.registerProvider(provider.provider),
-    ],
-  })
-  await resourceLoader.reload()
-  const { session, extensionsResult } = await createAgentSession({ cwd, agentDir: cwd, model: provider.getModel(), resourceLoader, sessionManager, settingsManager })
-  const requests = []
-  let totals
+  const session = await open(sessionManager)
+  let totals, requests
   try {
-    assert.deepEqual(extensionsResult.errors, [])
-    await session.bindExtensions({})
-    provider.setResponses([confirmRole(), fauxAssistantMessage('Ready')])
-    await session.prompt('Select developer-test')
-    const responses = [
+    requests = await inspect(session, provider, [
       fauxAssistantMessage(fauxToolCall('read', { path: 'large.txt' }), { stopReason: 'toolUse' }),
       batch(`
         const value = await tools.read({ path: 'large.txt' })
@@ -68,16 +94,9 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
       `),
       batch('text("x".repeat(5000) + "hidden-in-script" + "y".repeat(5000))'),
       fauxAssistantMessage('Done'),
-    ]
-    provider.setResponses(responses.map(response => (context) => {
-      requests.push(structuredClone(context.messages))
-      return response
-    }))
-    await session.prompt('Inspect large.txt')
-    assert.equal(requests.length, responses.length)
-    for (const [index, previous] of requests.slice(0, -1).entries())
-      assert.deepEqual(requests[index + 1].slice(0, previous.length), previous)
-    const preview = requests[1].find(item => item.role === 'toolResult' && item.toolName === 'read').content.map(part => part.text).join('\n')
+    ])
+    assert.ok(requests.every(messages => !getCurrentTools(messages).some(tool => tool.name === 'devflow_obs')))
+    const preview = resultText(requests[1], 'read')
     assert.match(preview, /df_[a-f0-9]{24}/)
     assert.doesNotMatch(preview, /middle-marker/)
     assert.ok(Buffer.byteLength(preview) <= 8192)
@@ -96,7 +115,6 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
     const projected = tokens(preview) + tokens(scriptPreview.content[0].text)
     totals = { count: 2, nested: 1, original, preview: projected, saved: original - projected }
     assert.deepEqual(observationUsage({ sessionManager }), totals)
-    assert.doesNotMatch(JSON.stringify(requests), /previewBytes|nestedCount|预计节省|累计精简/)
     assert.equal(nested.nestedCalls.complete, true)
     assert.equal(nested.nestedCalls.calls[0].name, 'read')
     assert.deepEqual(JSON.parse(nested.content.at(-1).text), { full: true, names: OBSERVATION_TOOLS })
@@ -119,11 +137,8 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
   }
 
   const reopened = SessionManager.open(sessionManager.getSessionFile(), cwd)
-  await resourceLoader.reload()
-  const resumed = await createAgentSession({ cwd, agentDir: cwd, model: provider.getModel(), resourceLoader, sessionManager: reopened, settingsManager })
+  const resumed = await open(reopened)
   try {
-    assert.deepEqual(resumed.extensionsResult.errors, [])
-    await resumed.session.bindExtensions({})
     let history
     provider.setResponses([
       (context) => {
@@ -142,7 +157,7 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
         `),
       fauxAssistantMessage('Done'),
     ])
-    await resumed.session.prompt('Recall the previous results')
+    await resumed.prompt('Recall the previous results')
     // Pi omits optional undefined fields when persisting the JSONL receipts.
     assert.equal(JSON.stringify(history.slice(0, requests.at(-1).length)), JSON.stringify(requests.at(-1)))
     const last = reopened.getBranch().findLast(entry => entry.type === 'message' && entry.message.role === 'toolResult').message
@@ -151,6 +166,67 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
     assert.deepEqual(observationUsage({ sessionManager: reopened }), totals)
   }
   finally {
-    resumed.session.dispose()
+    resumed.dispose()
+  }
+}))
+
+test('两个脚本均关闭时直接检索归档，重开 Code Mode 后沿用同一预览和编号', () => withTempDirectory(async (cwd) => {
+  const head = '甲'.repeat(4000) + '\n'
+  const source = head + 'needle\n' + '乙'.repeat(4000)
+  await writeFile(join(cwd, 'large.txt'), source)
+  const { open, provider } = fixture(cwd)
+  const manager = SessionManager.create(cwd, cwd)
+  const session = await open(manager, { tools: ['-codemode'], excludeTools: ['architect_codemode'] })
+  const lookup = args => fauxAssistantMessage(fauxToolCall('devflow_obs', args), { stopReason: 'toolUse' })
+  let id, offset, preview
+  try {
+    const requests = await inspect(session, provider, [
+      fauxAssistantMessage(fauxToolCall('read', { path: 'large.txt' }), { stopReason: 'toolUse' }),
+      lookup({ action: 'list' }),
+      (messages) => {
+        id = JSON.parse(resultText(messages, 'devflow_obs')).items[0].id
+        return lookup({ action: 'search', id, query: 'needle' })
+      },
+      (messages) => {
+        offset = JSON.parse(resultText(messages, 'devflow_obs')).matches[0].offset
+        return lookup({ action: 'recall', id, offset })
+      },
+      fauxAssistantMessage('Done'),
+    ])
+    assert.equal(session.getAllTools().find(tool => tool.name === 'devflow_obs').exposure, 'model-only')
+    for (const messages of requests) {
+      const names = new Set(getCurrentTools(messages).map(tool => tool.name))
+      assert.ok(names.has('devflow_obs'))
+      assert.ok(!['codemode', 'architect_codemode', ...OBSERVATION_TOOLS].some(name => names.has(name)))
+    }
+    preview = resultText(requests[1], 'read')
+    assert.equal(preview.match(/df_[a-f0-9]{24}/)?.[0], id)
+    assert.doesNotMatch(preview, /needle/)
+    assert.equal(offset, Buffer.byteLength(head))
+    const page = resultText(requests.at(-1), 'devflow_obs')
+    const end = page.indexOf('\n')
+    const body = page.slice(end + 1)
+    assert.match(body, /^needle\n乙+/)
+    assert.equal(body, source.slice(head.length, head.length + body.length))
+    assert.ok(Buffer.byteLength(body) <= 4096)
+    assert.equal(Number(page.slice(0, end).match(/nextOffset\D+(\d+)/)?.[1]), offset + Buffer.byteLength(body))
+    assert.equal(observationUsage({ sessionManager: manager }).count, 1)
+  }
+  finally {
+    session.dispose()
+  }
+
+  const resumed = await open(SessionManager.open(manager.getSessionFile(), cwd), { tools: ['+codemode'] })
+  try {
+    const [history, result] = await inspect(resumed, provider, [
+      batch(`text((await tools.devflow_obs_recall({ id: "${id}", offset: ${offset} })).text.slice(0, 6))`),
+      fauxAssistantMessage('Done'),
+    ])
+    assert.equal(resultText(history, 'read'), preview)
+    assert.ok(!getCurrentTools(history).some(tool => tool.name === 'devflow_obs'))
+    assert.match(resultText(result, 'codemode'), /needle/)
+  }
+  finally {
+    resumed.dispose()
   }
 }))

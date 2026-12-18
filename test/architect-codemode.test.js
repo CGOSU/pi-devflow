@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runToolCall } from '@earendil-works/pi-agent-core'
-import { OBSERVATION_TOOLS } from '../src/observation-tools.ts'
+import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
 import { observationUsage } from '../extensions/session/observation-usage.ts'
 import { callToolCall, createExtensionHarness, emitExtensionEvent, emitToolResult } from './support/extension-harness.js'
 import { withTempDirectory } from './support/temp-directory.js'
@@ -19,12 +19,13 @@ async function fixture(cwd) {
   for (const control of ['switch_role', 'task_workflow'])
     tools.find(tool => tool.name === control).sourceInfo = { path: '/devflow/index.ts' }
   tools.push({ name, exposure: 'model-only', sourceInfo: { path: '/devflow/index.ts' } })
+  const activeTools = tools.map(tool => tool.name)
   const h = createExtensionHarness([], {
     cwd,
     trusted: true,
     model: { provider: 'openai-codex', id: 'gpt-5.6-sol', reasoning: true, thinkingLevelMap: { max: 'max' } },
     allTools: tools,
-    activeTools: tools.map(tool => tool.name),
+    activeTools,
   })
   const tool = h.tools.find(tool => tool.name === name)
   assert.ok(tool, '扩展应提供 architect 的受限只读脚本入口')
@@ -52,7 +53,7 @@ async function fixture(cwd) {
     })
     return { ...outcome.result, isError: outcome.isError }
   }
-  return { h, calls, run }
+  return { h, calls, run, activeTools }
 }
 
 function scriptTest(title, verify) {
@@ -114,7 +115,7 @@ scriptTest('脚本存储仅本次有效，归档不可用时大输出按原预�
   assert.ok(!h.entries.some(entry => entry.type === 'codemode-store'))
 })
 
-scriptTest('架构脚本默认精简长结果，后续脚本可回查原文，显式 max_output_tokens 不触发归档', async ({ h, run }) => {
+scriptTest('架构脚本的长结果可在脚本内和关闭脚本后回查，显式 max_output_tokens 不触发归档', async ({ h, run, activeTools }) => {
   h.context.sessionManager.getSessionDir = () => h.context.cwd
   const sourceInfo = h.context.tools.find(tool => tool.name === name).sourceInfo
   const queries = h.tools.filter(tool => OBSERVATION_TOOLS.includes(tool.name))
@@ -160,6 +161,18 @@ scriptTest('架构脚本默认精简长结果，后续脚本可回查原文，�
   const projected = Math.ceil(Buffer.byteLength(preview) / 4)
   assert.deepEqual(observationUsage(h.context), { count: 1, nested: 0, original, preview: projected, saved: original - projected })
   assert.doesNotMatch(preview, /预计节省|previewBytes/)
+
+  const direct = h.tools.find(tool => tool.name === DIRECT_OBSERVATION)
+  h.context.tools.push({ ...direct, sourceInfo })
+  activeTools.splice(activeTools.indexOf(name), 1, DIRECT_OBSERVATION)
+  const params = { action: 'recall', id: JSON.parse(lookup)[1], offset: Buffer.byteLength('甲'.repeat(3000) + '\n') }
+  const call = { toolCallId: 'direct' }
+  assert.equal(await callToolCall(h, DIRECT_OBSERVATION, params, call), undefined)
+  const page = await direct.execute(call.toolCallId, params, undefined, undefined, h.context)
+  assert.ok(page.structuredContent.text.startsWith('hidden-marker'))
+  assert.equal((await callToolCall(h, DIRECT_OBSERVATION, params, { ...call, parentToolCallId: 'batch' }))?.block, true)
+  h.context.tools.at(-1).sourceInfo = { path: '/other/index.ts' }
+  assert.equal((await callToolCall(h, DIRECT_OBSERVATION, params, call))?.block, true)
 })
 
 scriptTest('默认 8 KiB 预算合并 text 和返回值，保留完整的 UTF-8 字符和截断提示', async ({ run }) => {
