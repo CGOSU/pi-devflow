@@ -45,6 +45,7 @@ export function roleHistoryWindows(
   const tasks = new Map(workflow.tasks.map(task => [task.id, task]))
   const revisions = new Set(workflow.revisions.filter(item => item.status === 'applied').map(item => item.revisionId))
   const retained = new Set<number>([anchorIndex])
+  const sharedReads = new Set<number>()
   let first = anchorIndex
   let cursor = saved.length
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -60,7 +61,7 @@ export function roleHistoryWindows(
       || typeof identity.handoffId !== 'string' || !identity.handoffId || duplicate.has(identity.handoffId))
       return
     if (identity.workflowId !== workflow.workflowId)
-      return { retained, first, hasEarlierHandoff: true }
+      return { retained, sharedReads, first, hasEarlierHandoff: true, previous: { index, workflowId: identity.workflowId } }
     if (index === anchorIndex)
       continue
     first = index
@@ -73,17 +74,20 @@ export function roleHistoryWindows(
       const task = tasks.get(parsed.value.taskId)
       // Only the last attempt of a completed task can supply role history.
       tasks.delete(parsed.value.taskId)
-      if (task?.status === 'completed' && task.role === role)
-        retained.add(index)
+      if (task?.status === 'completed') {
+        const window = task.role === role ? retained : sharedReads
+        window.add(index)
+      }
     }
     else if (typeof identity.revisionId !== 'string' || !identity.revisionId) {
       return
     }
-    else if (role === 'architect' && revisions.delete(identity.revisionId)) {
-      retained.add(index)
+    else if (revisions.delete(identity.revisionId)) {
+      const window = role === 'architect' ? retained : sharedReads
+      window.add(index)
     }
   }
-  return { retained, first, hasEarlierHandoff: cursor > 0 }
+  return { retained, sharedReads, first, hasEarlierHandoff: cursor > 0 }
 }
 
 export function sharedHistoryGroup(group: ContextGroup, messages: readonly Message[]) {

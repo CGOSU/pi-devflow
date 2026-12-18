@@ -3,6 +3,7 @@ import type { ContextEvent, ContextEventResult, ExtensionContext, SessionEntry }
 import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } from '../../src/workflow.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { ordinaryToolGroup, planningToolContext, roleHistoryWindows, sharedHistoryGroup } from './role-context-reuse.ts'
+import { shareableObservation, sharedPlanningRange } from './role-context-shared.ts'
 import { waitingContextView } from './role-context-waiting.ts'
 import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
@@ -146,15 +147,20 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_ROLE_MISMATCH', '当前 active role 与 handoff 目标不一致')
 
   // Reconstruct the same planning prefix on every return to the first role.
-  const { first, retained, hasEarlierHandoff } = windows
+  const { first, retained, sharedReads, hasEarlierHandoff, previous } = windows
   const includePlanning = !hasEarlierHandoff && (retained.has(first) || anchor.role === 'architect')
-  const fullPlanning = includePlanning && canRetainInitialPlanningPrefix(event.messages, first, ctx)
+  const sameModel = canRetainInitialPlanningPrefix(event.messages, first, ctx)
+  const fullPlanning = includePlanning && sameModel
+  const sharedPlanning = !fullPlanning && sameModel && (!hasEarlierHandoff || previous)
+    ? sharedPlanningRange(groups, event.messages, first, previous)
+    : undefined
   const planning = includePlanning && !fullPlanning ? groups.filter(group => group.indices[0] < first) : []
   const reused = planningToolContext(event.messages, planning)
   if (!reused)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '规划工具观察无法核对，未尝试复用裁剪')
 
   let keepWindow = fullPlanning
+  let shareReads = false
   const kept = reused.indices
   let lastResult = -1
   let roleToolGroups = 0
@@ -164,11 +170,14 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
       if (lastResult >= index)
         return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '工具调用与结果跨越交接边界')
       keepWindow = retained.has(index)
+      shareReads = sharedReads.has(index)
     }
     lastResult = Math.max(lastResult, group.lastIndex)
-    if (keepWindow && ordinaryToolGroup(group))
+    const inPlanning = !!sharedPlanning && index >= sharedPlanning.start && group.lastIndex < sharedPlanning.end
+    const keep = keepWindow || ((shareReads || inPlanning) && shareableObservation(group, event.messages, ctx.model, inPlanning))
+    if (keep && ordinaryToolGroup(group))
       roleToolGroups++
-    if (keepWindow || sharedHistoryGroup(group, event.messages)) {
+    if (keep || sharedHistoryGroup(group, event.messages)) {
       for (const position of group.indices) kept.add(position)
     }
   }

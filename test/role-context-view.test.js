@@ -291,6 +291,78 @@ function roleSequence(roles) {
   return { state, harness, history, project, dispatch, finish, read }
 }
 
+function successfulBatch({ harness, history }, id, ...names) {
+  const current = harness.context.model
+  const content = names.map((name, index) => ({ type: 'toolCall', name, id: id + index, arguments: {} }))
+  const messages = [
+    { role: 'assistant', provider: current.provider, model: current.id, stopReason: 'toolUse', content, timestamp: history.length },
+    ...content.map(call => ({ role: 'toolResult', toolName: call.name, toolCallId: call.id, content: [{ type: 'text', text: id }], isError: false, timestamp: history.length + 1 })),
+  ]
+  history.push(...messages)
+  harness.branch.push(...messages.map(message => ({ type: 'message', message })))
+  return messages
+}
+
+function controlReceipt(sequence, action) {
+  const [owner, receipt] = successfulBatch(sequence, action, 'task_workflow')
+  owner.content[0].arguments = { action }
+  receipt.details = structuredClone(sequence.state.workflowState)
+  sequence.harness.branch.splice(-1, 0, { type: 'custom', customType: 'pi-init-workflow', data: structuredClone(receipt.details) })
+  return receipt
+}
+
+test('a new workflow shares verified planning reads across user turns after the previous completion', () => {
+  const old = roleSequence(['developer-test'])
+  old.dispatch(0)
+  successfulBatch(old, 'previous', 'read')
+  old.finish()
+  const completed = controlReceipt(old, 'complete')
+  const next = roleSequence(['developer-test'])
+  const goal = next.history[0]
+  next.history.unshift(...old.history)
+  next.harness.branch.push(...old.harness.branch, { type: 'message', message: goal })
+  const query = successfulBatch(next, 'architecture', 'architect_codemode')
+  query[1].nestedCalls = { complete: true, calls: ['read', 'devflow_obs_recall'].map(name => ({ name, status: 'ok' })) }
+  const { provider, id: model } = next.harness.context.model
+  const answer = { role: 'assistant', provider, model, stopReason: 'stop', content: [{ type: 'text', text: 'Use the existing API' }], timestamp: 10 }
+  const request = { role: 'user', content: 'Plan that change', timestamp: 11 }
+  next.history.push(answer, request)
+  next.harness.branch.push({ type: 'message', message: answer }, { type: 'message', message: request })
+  successfulBatch(next, 'switch', 'switch_role')
+  const search = successfulBatch(next, 'lookup', 'ffgrep')
+  const plan = controlReceipt(next, 'plan')
+  const dispatch = next.dispatch(0)
+  const visible = next.project()
+  assert.deepEqual(visible, [old.history[0], goal, ...query, answer, request, ...search, dispatch])
+  const followUp = successfulBatch(next, 'current', 'read')
+  assert.deepEqual(next.project(), [...visible, ...followUp])
+  for (const receipt of [completed, plan]) {
+    const { workflowId } = receipt.details
+    receipt.details.workflowId = 'wrong-workflow'
+    assert.deepEqual(next.project(), [old.history[0], goal, request, dispatch, ...followUp])
+    receipt.details.workflowId = workflowId
+  }
+})
+
+test('a role change shares only whole read-only groups from the final completed attempt on the same model', () => {
+  const f = roleSequence(['developer-test', 'docs-commit'])
+  f.dispatch(0)
+  successfulBatch(f, 'obsolete', 'read')
+  f.state.workflowState = blockWorkflowTask(f.state.workflowState, { taskId: 'task-0', reason: 'Retry' }, 8)
+  f.state.workflowState = retryWorkflowTask(f.state.workflowState, 'task-0', 9)
+  f.dispatch(0)
+  const reads = successfulBatch(f, 'safe', 'read', 'grep')
+  successfulBatch(f, 'mixed', 'read', 'write')
+  successfulBatch(f, 'other-model', 'read')[0].model = 'other-model'
+  successfulBatch(f, 'other-provider', 'read')[0].provider = 'other-provider'
+  successfulBatch(f, 'mismatch', 'read')[1].toolName = 'write'
+  successfulBatch(f, 'incomplete', 'architect_codemode')[1].nestedCalls = { complete: false, calls: [{ name: 'read', status: 'ok' }] }
+  successfulBatch(f, 'script', 'architect_codemode')[1].nestedCalls = { complete: true, calls: [{ name: 'write', status: 'ok' }] }
+  const docs = f.dispatch(1)
+  assert.deepEqual(f.project(), [f.history[0], ...reads, docs])
+  assert.ok(hasCompleteToolPairs(f.project()))
+})
+
 test('same-role tasks append to the complete prior view including old and large file reads', () => {
   const { history, project, dispatch, read } = roleSequence(['developer-test', 'developer-test', 'developer-test'])
   dispatch(0)
@@ -364,6 +436,7 @@ test('replanning and execution each recover their own earlier observations acros
   assert.ok(architect.some(message => message.toolCallId === 'planning'))
   assert.ok(!architect.some(message => message.toolCallId === 'dev'))
   const investigation = read('architect', 'Architect file')
+  const confirmed = successfulBatch({ harness, history }, 'confirmed', 'read')
   state.workflowState = applyWorkflowReplan(state.workflowState, {
     revisionId: review.details.revisionId,
     summary: 'Revised',
@@ -371,10 +444,10 @@ test('replanning and execution each recover their own earlier observations acros
     retainTaskIds: ['task-1', 'task-2'],
   })
   const next = dispatch(1)
-  assert.deepEqual(project(), [...dev, next])
+  assert.deepEqual(project(), [...dev, ...confirmed, next])
   read('dev-2', 'Another developer file')
   const secondReview = replan()
-  assert.deepEqual(project(), [...architect, ...investigation, secondReview])
+  assert.deepEqual(project(), [...architect, ...investigation, ...confirmed, secondReview])
 })
 
 test('identical role and task names cannot import a previous workflow or restore compacted history', () => {
