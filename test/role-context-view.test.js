@@ -253,7 +253,7 @@ function callContextHandler(state, harness, messages) {
 }
 
 function roleSequence(roles) {
-  const harness = createExtensionHarness([], { sessionId })
+  const harness = createExtensionHarness([], { sessionId, model: { provider, id: model } })
   const state = createExtensionRuntimeState()
   state.workflowState = createWorkflowState({
     summary: 'Reuse earlier investigations',
@@ -304,43 +304,112 @@ function successfulBatch({ harness, history }, id, ...names) {
 }
 
 function controlReceipt(sequence, action) {
-  const [owner, receipt] = successfulBatch(sequence, action, 'task_workflow')
+  const [owner, receipt] = successfulBatch(sequence, action + sequence.history.length, 'task_workflow')
   owner.content[0].arguments = { action }
   receipt.details = structuredClone(sequence.state.workflowState)
   sequence.harness.branch.splice(-1, 0, { type: 'custom', customType: 'pi-init-workflow', data: structuredClone(receipt.details) })
   return receipt
 }
 
-test('a new workflow shares verified planning reads across user turns after the previous completion', () => {
+test('same-model planning keeps the complete visible prefix after compaction and a verified previous completion', () => {
   const old = roleSequence(['developer-test'])
-  old.dispatch(0)
+  successfulBatch(old, 'compacted-away', 'read')
+  const previous = old.dispatch(0)
   successfulBatch(old, 'previous', 'read')
   old.finish()
   const completed = controlReceipt(old, 'complete')
+  const summary = { role: 'compactionSummary', summary: 'Earlier planning', tokensBefore: 1000, timestamp: 8 }
+  old.history.splice(0, old.history.indexOf(previous), summary)
   const next = roleSequence(['developer-test'])
   const goal = next.history[0]
   next.history.unshift(...old.history)
   next.harness.branch.push(...old.harness.branch, { type: 'message', message: goal })
   const query = successfulBatch(next, 'architecture', 'architect_codemode')
+  query[0].providerThinkingLevel = 'max'
   query[1].nestedCalls = { complete: true, calls: ['read', 'devflow_obs_recall'].map(name => ({ name, status: 'ok' })) }
-  const { provider, id: model } = next.harness.context.model
   const answer = { role: 'assistant', provider, model, stopReason: 'stop', content: [{ type: 'text', text: 'Use the existing API' }], timestamp: 10 }
   const request = { role: 'user', content: 'Plan that change', timestamp: 11 }
   next.history.push(answer, request)
   next.harness.branch.push({ type: 'message', message: answer }, { type: 'message', message: request })
   successfulBatch(next, 'switch', 'switch_role')
-  const search = successfulBatch(next, 'lookup', 'ffgrep')
+  successfulBatch(next, 'lookup', 'ffgrep')
   const plan = controlReceipt(next, 'plan')
+  const prefix = structuredClone(next.history)
   const dispatch = next.dispatch(0)
-  const visible = next.project()
-  assert.deepEqual(visible, [old.history[0], goal, ...query, answer, request, ...search, dispatch])
+  next.state.activeRole.thinkingLevel = 'high'
+  assert.deepEqual(next.project(), [...prefix, dispatch])
   const followUp = successfulBatch(next, 'current', 'read')
-  assert.deepEqual(next.project(), [...visible, ...followUp])
+  assert.deepEqual(next.project(), [...prefix, dispatch, ...followUp])
   for (const receipt of [completed, plan]) {
     const { workflowId } = receipt.details
     receipt.details.workflowId = 'wrong-workflow'
-    assert.deepEqual(next.project(), [old.history[0], goal, request, dispatch, ...followUp])
+    assert.deepEqual(next.project(), [summary, goal, request, dispatch, ...followUp])
     receipt.details.workflowId = workflowId
+  }
+})
+
+test('same-model role changes append to the prior request across thinking levels and keep the current task identity', () => {
+  const f = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
+  f.dispatch(0)
+  f.state.activeRole.thinkingLevel = 'high'
+  successfulBatch(f, 'implementation', 'edit', 'bash')[0].providerThinkingLevel = 'high'
+  for (const [index, level, tool] of [[1, 'low', 'write'], [2, 'high', 'read']]) {
+    const prefix = structuredClone(f.project())
+    f.finish()
+    controlReceipt(f, 'complete')
+    f.dispatch(index)
+    f.state.activeRole.thinkingLevel = level
+    const workflow = structuredClone(f.state.workflowState)
+    const visible = f.project()
+    assert.equal(visible, f.history)
+    assert.deepEqual(visible.slice(0, prefix.length), prefix)
+    assert.deepEqual(visible.at(-1).details, workflowHandoffIdentity(workflow))
+    assert.deepEqual(f.state.workflowState, workflow)
+    successfulBatch(f, 'current-' + index, tool)[0].providerThinkingLevel = level
+    assert.equal(f.project(), f.history)
+  }
+})
+
+test('same-model continuity after compaction retains the visible task without reinstating earlier work', () => {
+  const f = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
+  f.dispatch(0)
+  successfulBatch(f, 'compacted', 'edit')
+  const docs = f.dispatch(1)
+  const changes = successfulBatch(f, 'visible', 'write')
+  const summary = { role: 'compactionSummary', summary: 'Implemented', tokensBefore: 1000, timestamp: 14 }
+  f.history.splice(0, f.history.indexOf(docs), summary)
+  const last = f.dispatch(2)
+  assert.deepEqual(f.project(), [summary, docs, ...changes, last])
+})
+
+test('compacting away a failed attempt does not turn a retry into an uninterrupted role change', () => {
+  const f = roleSequence(['developer-test', 'docs-commit'])
+  f.dispatch(0)
+  f.state.workflowState = blockWorkflowTask(f.state.workflowState, { taskId: 'task-0', reason: 'Review changes' }, 8)
+  f.state.workflowState = retryWorkflowTask(f.state.workflowState, 'task-0', 9)
+  const retry = f.dispatch(0)
+  const summary = { role: 'compactionSummary', summary: 'Review changes', tokensBefore: 1000, timestamp: 10 }
+  f.history.splice(0, f.history.indexOf(retry), summary)
+  successfulBatch(f, 'edit-after-retry', 'edit')
+  const reads = successfulBatch(f, 'verified', 'read')
+  const docs = f.dispatch(1)
+  assert.deepEqual(f.project(), [summary, ...reads, docs])
+})
+
+test('same-model continuity requires a verified prior task and a matching active role even when the final receipt matches', () => {
+  const f = roleSequence(['developer-test', 'docs-commit'])
+  f.dispatch(0)
+  const [owner] = successfulBatch(f, 'implementation', 'edit')
+  f.finish()
+  controlReceipt(f, 'complete')
+  const docs = f.dispatch(1)
+  for (const subject of [owner, f.state.activeRole]) {
+    for (const [field, value] of [['provider', 'other'], ['provider', undefined], ['model', 'other'], ['model', undefined]]) {
+      const original = subject[field]
+      subject[field] = value
+      assert.deepEqual(f.project(), [f.history[0], docs], `${subject.role} ${field}=${value}`)
+      subject[field] = original
+    }
   }
 })
 

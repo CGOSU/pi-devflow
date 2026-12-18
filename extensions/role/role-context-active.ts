@@ -3,7 +3,7 @@ import type { ContextEvent, ContextEventResult, ExtensionContext, SessionEntry }
 import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } from '../../src/workflow.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { ordinaryToolGroup, planningToolContext, roleHistoryWindows, sharedHistoryGroup } from './role-context-reuse.ts'
-import { shareableObservation, sharedPlanningRange } from './role-context-shared.ts'
+import { canContinueModelHistory, shareableObservation, sharedPlanningRange } from './role-context-shared.ts'
 import { waitingContextView } from './role-context-waiting.ts'
 import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
@@ -154,7 +154,11 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
   const sharedPlanning = !fullPlanning && sameModel && (!hasEarlierHandoff || previous)
     ? sharedPlanningRange(groups, event.messages, first, previous)
     : undefined
-  const planning = includePlanning && !fullPlanning ? groups.filter(group => group.indices[0] < first) : []
+  // An older dispatch can still be visible after compaction. Only carry that
+  // prefix through a verified completion and the next workflow's plan.
+  const knownBoundary = !hasEarlierHandoff || (previous ? !!sharedPlanning : event.messages[0]?.role === 'compactionSummary')
+  const continuous = knownBoundary && canContinueModelHistory(state, ctx, event.messages, groups, windows)
+  const planning = !continuous && includePlanning && !fullPlanning ? groups.filter(group => group.indices[0] < first) : []
   const reused = planningToolContext(event.messages, planning)
   if (!reused)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '规划工具观察无法核对，未尝试复用裁剪')
@@ -174,7 +178,7 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     }
     lastResult = Math.max(lastResult, group.lastIndex)
     const inPlanning = !!sharedPlanning && index >= sharedPlanning.start && group.lastIndex < sharedPlanning.end
-    const keep = keepWindow || ((shareReads || inPlanning) && shareableObservation(group, event.messages, ctx.model, inPlanning))
+    const keep = continuous || keepWindow || ((shareReads || inPlanning) && shareableObservation(group, event.messages, ctx.model, inPlanning))
     if (keep && ordinaryToolGroup(group))
       roleToolGroups++
     if (keep || sharedHistoryGroup(group, event.messages)) {
