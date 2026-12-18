@@ -43,7 +43,7 @@ function taskGuidance(role: string, pi: ExtensionAPI, state: RuntimeStateView) {
     role === 'docs-commit' ? '交接取证事实与风险，不改代码，不代替 architect 决策。仅在明确要求 Git 验收或统一收尾时执行 Git 收尾。' : '',
     '子任务默认不做整项 Git 收尾。仅为归属、冲突、验收或提交按需刷新 Git 状态，勿沿用过期 diff 或为报告重复全仓检查。',
     '按最新运行状态处理改计划与疑问。缺权限、凭据或授权时直接 block。不中断写操作，不重放未知副作用。准备交接时 block 并保留未知结果，回合结束后由用户运行 /devflow fresh 核验。',
-    '按需 checkpoint。复用有效来源，缺少时一次 status(detail=sources) 取 observations[].id、outcome 和 revision，勿重跑凑数。验收通过后 complete 说明变化、取舍和 verification。receipts 引用可分享的本任务成功来源，followUps 只列非验证待办。',
+    '验收通过后直接 complete，说明变化、取舍和 verification，无需查身份或版本。receipts.evidenceId 直接取本任务可分享的成功回执末尾“来源ID=”后的值，已有有效 ID 就不再为此查状态、回查归档或重跑工具。followUps 只列非验证待办。按需 checkpoint。仅缺所需来源或 checkpoint 缺 revision 时查一次 status(detail=sources)，核对 observations[].id 和 outcome。',
   ]
 }
 
