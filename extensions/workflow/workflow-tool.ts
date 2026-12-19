@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Text } from '@earendil-works/pi-tui'
 import { WORKFLOW_RECOMMENDED_TASKS } from '../../src/workflow.ts'
+import { isRecord } from '../../src/value-guards.ts'
 import { ARCHITECT_ALLOWED_ACTIONS_TEXT } from '../role/architect-boundary.ts'
 import { taskWorkflowParameters } from './workflow-tool-parameters.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
@@ -15,6 +16,8 @@ import { renderWorkflowOperationFailure, renderWorkflowPresentation } from './wo
 import { workflowPresentationFromDetails } from './workflow-presentation.ts'
 import { createWorkflowStatusView } from './workflow-status-view.ts'
 import { renderWorkflowStatusResult } from './workflow-status-renderer.ts'
+import { parseTaskMemory } from '../../src/task-memory.ts'
+import { taskMemoryText, type TaskMemoryView } from './task-memory-runtime.ts'
 
 export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRuntimeState, dependencies: {
   prepareLoadout: ToolDefinition['prepareLoadout']
@@ -37,7 +40,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
     promptSnippet: 'Plan, inspect or advance a sequential workflow',
     promptGuidelines: [
       `architect 在本工具只可用 ${ARCHITECT_ALLOWED_ACTIONS_TEXT}。仅 architect 可 plan/replan，执行任务交非 architect。按可验收交付物拆分，写明 task、acceptanceCriteria 和依赖。auto 下两项以内确需持久调度时在 plan 设 orchestration=required，off 仍拒绝。只要方案时不派发实现。仅用户明确要求先审后做时设 reviewRequired；后置人工验收不触发待审。不要把「批准前不实施」写成长期约束；同一计划正式批准后，原范围内不逐项重批，独立的只读或禁写限制仍有效。`,
-      '共同约束写入顶层 constraints，单项约束写入 task。files 默认供定位，明确的隔离和权限边界仍有效。身份由运行时绑定，不得套用旧回合结果。优先复用当前状态，缺 checkpoint 来源时按需一次 status(detail=full) 取任务记忆 observations[].id 与 revision。',
+      '共同约束写入顶层 constraints，单项约束写入 task。files 默认供定位，明确的隔离和权限边界仍有效。身份由运行时绑定，不填写旧身份。缺来源时用 status(detail=sources) 查 observations[].id 与 revision，不为取 ID 读完整历史。',
       'checkpoint 仅保存进展。当前执行角色满足验收后 complete，verification 如实记录检查，后置验收列为待办。受阻或用户明确要求暂停、准备交接时，对未完成任务 block。已执行操作结果未知时保留 outcomeUnknown，核对副作用并由用户通过确认入口授权重试。',
       '修订队列用 request-replan，插入目标由 architect 用 request-goal。规划新目标时用 retainTaskIds 保留全部原有待办任务。依赖优先，新目标不抢占在途工具。',
     ],
@@ -55,8 +58,16 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
       const presentation = workflowPresentationFromDetails(result.details)
       if (presentation.ok)
         return renderWorkflowPresentation(presentation.value, expanded, theme, dependencies.isReportDisplayed)
-      if (!expanded && (result.details as { checkpointSaved?: boolean } | undefined)?.checkpointSaved === true) {
-        return new Text('任务记忆已保存；任务未暂停', 0, 0)
+      const checkpoint = result.details as { checkpointSaved?: boolean, taskMemory?: TaskMemoryView } | undefined
+      if (checkpoint?.checkpointSaved === true) {
+        if (!expanded)
+          return new Text('任务记忆已保存；任务未暂停', 0, 0)
+        // Older receipts already include the memory in the model-visible text.
+        const parsed = parseTaskMemory(checkpoint.taskMemory?.memory)
+        if (parsed.ok && !contentText.includes('[任务工作记忆')) {
+          const history = taskMemoryText({ status: 'available', memory: parsed.value, applicability: checkpoint.taskMemory?.applicability })
+          return new Text(contentText + '\n' + history, 0, 0)
+        }
       }
 
       const details = result.details as import('../runtime-state.ts').WorkflowState | undefined
@@ -84,10 +95,15 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
         }
         if (params.action !== 'status' || signal?.aborted)
           return result
-        const polling = observeStatusPolling(_toolCallId, ctx, params)
-        if (!polling.stop)
+        const polling = observeStatusPolling(_toolCallId, ctx, params, isRecord(result.details) ? result.details.taskMemory : undefined)
+        if (!polling.stop) {
+          if ('hint' in polling && polling.hint)
+            return { ...result, content: [...result.content, { type: 'text' as const, text: '重复查询没有获得新信息。请使用已有结果继续任务，缺少证据时定向核对来源，确有阻塞时说明原因。' }] }
           return result
-        const text = '等待状态未发生变化，已结束本回合的重复状态轮询。工作流状态保持不变，未恢复、完成或重试任务；请按已有状态说明处理阻塞或恢复问题。'
+        }
+        const text = 'executing' in polling
+          ? '反复查询未获得新信息，已结束本轮轮询。当前任务未完成，请依据已有结果继续推进。'
+          : '等待状态未发生变化，已结束本回合的重复状态轮询。工作流状态保持不变，未恢复、完成或重试任务；请按已有状态说明处理阻塞或恢复问题。'
         if (polling.firstStop) {
           runtimeState.traceHandoff?.(ctx, 'workflow.status_polling_stopped', { toolCallId: _toolCallId, code: polling.code })
           try {
@@ -124,7 +140,7 @@ export function registerWorkflowTool(pi: ExtensionAPI, runtimeState: ExtensionRu
         const value = error as { code?: unknown, message?: unknown }
         const code = typeof value?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value.code) ? value.code : 'WORKFLOW_ACTION_REJECTED'
         runtimeState.traceHandoff?.(ctx, 'workflow.action_rejected', { toolCallId: _toolCallId, action: params.action, code, errorHash: fingerprint(value?.message) })
-        const rejection = observeRejection({ toolName: 'task_workflow', toolCallId: _toolCallId, action: params.action, code }, ctx)
+        const rejection = observeRejection({ toolName: 'task_workflow', toolCallId: _toolCallId, action: params.action, code, error }, ctx)
         if (rejection.stop) {
           if (!rejection.reviewOnly)
             userControl.suspend(ctx, 'repeated-rejection')

@@ -1,5 +1,4 @@
 import { textOf } from './error-utils.ts'
-import { parseAutoModel } from './auto-model.ts'
 import { hasOwn, isRecord, isStringMember as isOneOf } from './value-guards.ts'
 import type {
   DefaultRoleName,
@@ -7,7 +6,6 @@ import type {
   RoleConfigResult,
   RoleModelConfig,
   RoleModelOption,
-  ResolvedModelStrategy,
   ResolvedRoleConfig,
   ThinkingLevel,
   WorkflowExecutor,
@@ -110,7 +108,7 @@ export function findMatchingRole(
   if (!model)
     return undefined
 
-  const roleModels = normalizeRoleModels(config)
+  const roleModels = normalizeRoleModels(configObject(config))
   const matches = Object.keys(roleModels).filter((role) => {
     const value = roleModels[role]
     return (
@@ -181,7 +179,14 @@ function configObject(config: unknown): Record<string, unknown> {
     return {}
   if (!isRecord(config))
     throw configError('ROLE_CONFIG_INVALID_TYPE', '角色模型配置必须是对象')
-  return config
+  if (!hasOwn(config, 'modelStrategy') && !hasOwn(config, 'autoModel'))
+    return config
+  const { modelStrategy, autoModel, ...source } = config
+  if (modelStrategy === undefined || modelStrategy === 'roles')
+    return source
+  if (modelStrategy !== 'auto')
+    throw configError('MODEL_STRATEGY_INVALID', '无法识别旧模型策略，请改用 roleModels 配置')
+  return migrateFixedModel(source, autoModel)
 }
 
 function validateConfigVersion(config: Record<string, unknown>): void {
@@ -195,8 +200,7 @@ function roleModelLike(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && (hasOwn(value, 'provider') || hasOwn(value, 'model') || hasOwn(value, 'thinkingLevel'))
 }
 
-function rawRoleModelEntries(config: unknown): [string, unknown][] {
-  const source = configObject(config)
+function rawRoleModelEntries(source: Record<string, unknown>): [string, unknown][] {
   validateConfigVersion(source)
   if (hasOwn(source, 'roleModels')) {
     if (!isRecord(source.roleModels)) {
@@ -237,7 +241,7 @@ function normalizeRoleModel(value: unknown, role: string): RoleModelConfig {
   return { provider: provider.trim(), model: model.trim(), thinkingLevel }
 }
 
-function normalizeRoleModels(config: unknown): Record<string, RoleModelConfig> {
+function normalizeRoleModels(config: Record<string, unknown>): Record<string, RoleModelConfig> {
   const roleModels: Record<string, RoleModelConfig> = {}
   for (const [rawRole, value] of rawRoleModelEntries(config)) {
     const normalizedRole = normalizeRoleId(rawRole, '角色')
@@ -252,11 +256,46 @@ function normalizeRoleModels(config: unknown): Record<string, RoleModelConfig> {
   return roleModels
 }
 
+function enabledRoleNames(roleModels: ResolvedRoleConfig['roleModels']) {
+  return [...new Set([...DEFAULT_ROLE_NAMES, ...Object.keys(roleModels)])]
+}
+
+// Convert the active model before applying session edits. The previous per-role
+// mappings were dormant, but their project-specific fields still belong on disk.
+function migrateFixedModel(source: Record<string, unknown>, value: unknown) {
+  if (value === undefined)
+    throw configError('AUTO_MODEL_MISSING', '旧固定模型配置缺少 autoModel')
+  if (!isRecord(value))
+    throw configError('AUTO_MODEL_TYPE_INVALID', '旧固定模型配置必须是对象')
+  const { provider, model, initialThinkingLevel, minThinkingLevel, maxThinkingLevel } = value
+  if (typeof provider !== 'string' || !provider.trim())
+    throw configError('AUTO_PROVIDER_MISSING', '旧固定模型的 provider 无效')
+  if (typeof model !== 'string' || !model.trim())
+    throw configError('AUTO_MODEL_MISSING', '旧固定模型的 model 无效')
+  if (!isThinkingLevel(initialThinkingLevel) || !isThinkingLevel(minThinkingLevel) || !isThinkingLevel(maxThinkingLevel))
+    throw configError('AUTO_THINKING_LEVEL_INVALID', '旧固定模型的推理强度无效')
+  const initial = THINKING_LEVELS.indexOf(initialThinkingLevel)
+  if (THINKING_LEVELS.indexOf(minThinkingLevel) > initial || initial > THINKING_LEVELS.indexOf(maxThinkingLevel))
+    throw configError('AUTO_THINKING_RANGE_INVALID', '旧固定模型的起始强度超出配置范围')
+
+  const fixed = { provider: provider.trim(), model: model.trim() }
+  const roleModels = normalizeRoleModels(source)
+  for (const role of enabledRoleNames(roleModels)) {
+    let thinkingLevel = initialThinkingLevel
+    if (role === 'architect')
+      thinkingLevel = maxThinkingLevel
+    if (role === 'docs-commit')
+      thinkingLevel = minThinkingLevel
+    roleModels[role] = { ...fixed, thinkingLevel }
+  }
+  return mergeRoleConfigObjects(source, { roleModels })
+}
+
 export function getRoleNames(config: unknown): RoleConfigResult<string[]> {
   const resolved = resolveRoleConfig(config)
   if (!resolved.ok)
     return resolved
-  return { ok: true, value: [...new Set([...DEFAULT_ROLE_NAMES, ...Object.keys(resolved.value.roleModels)])] }
+  return { ok: true, value: enabledRoleNames(resolved.value.roleModels) }
 }
 
 export function validateAutomaticSwitching(config: ResolvedRoleConfig): RoleConfigResult<ResolvedRoleConfig> {
@@ -338,10 +377,6 @@ export function resolveRoleModel(
   if (!configured && !DEFAULT_ROLE_NAME_SET.has(roleName)) {
     return failure('ROLE_NOT_ENABLED', `角色 ${roleName} 未启用；请先配置该角色及职责说明`)
   }
-  if (resolved.value.modelStrategy === 'auto' && resolved.value.autoModel) {
-    const fixed = resolved.value.autoModel
-    return { ok: true, value: { provider: fixed.provider, model: fixed.model, thinkingLevel: fixed.initialThinkingLevel } }
-  }
   if (configured)
     return { ok: true, value: configured }
   if (!sessionDefault) {
@@ -392,12 +427,11 @@ function stagedRoleModels(changes: Record<string, unknown>): Record<string, unkn
 }
 
 export function mergeRoleConfigData(base: unknown, changes: unknown): Record<string, unknown> {
-  const baseConfig = configObject(base)
-  const changeConfig = configObject(changes)
+  return mergeRoleConfigObjects(configObject(base), configObject(changes))
+}
+
+function mergeRoleConfigObjects(baseConfig: Record<string, unknown>, changeConfig: Record<string, unknown>) {
   const merged = { ...baseConfig, ...changeConfig }
-  if (isRecord(baseConfig.autoModel) && isRecord(changeConfig.autoModel)) {
-    merged.autoModel = { ...baseConfig.autoModel, ...changeConfig.autoModel }
-  }
   // Schema 3 is staged only by an explicit activation or canonical save.
   if (changeConfig.schemaVersion === ROLE_CONFIG_SCHEMA_VERSION) {
     delete merged.mode
@@ -435,24 +469,7 @@ function parseRoleConfig(source: Record<string, unknown>): ResolvedRoleConfig {
   const workflowExecutor = resolveWorkflowExecutor(source)
   if (!workflowExecutor.ok)
     throw configError(workflowExecutor.code, workflowExecutor.message)
-  if (source.modelStrategy !== undefined && source.modelStrategy !== 'roles' && source.modelStrategy !== 'auto') {
-    throw configError('MODEL_STRATEGY_INVALID', '模型策略必须是 roles 或 auto')
-  }
-  const autoModel = source.autoModel === undefined ? undefined : unwrapRoleResult(parseAutoModel(source.autoModel))
-  let strategy: ResolvedModelStrategy
-  if (source.modelStrategy === 'auto') {
-    if (!autoModel)
-      throw configError('AUTO_MODEL_MISSING', 'Auto 策略需要配置固定模型')
-    strategy = { modelStrategy: 'auto', autoModel }
-  }
-  else {
-    strategy = {
-      ...(source.modelStrategy === 'roles' ? { modelStrategy: 'roles' } : {}),
-      ...(autoModel ? { autoModel } : {}),
-    }
-  }
   const resolved: ResolvedRoleConfig = {
-    ...strategy,
     schemaVersion: ROLE_CONFIG_SCHEMA_VERSION,
     ...(requiresAutomaticMigration ? { requiresAutomaticMigration: true as const } : {}),
     workflowMode: unwrapRoleResult(resolveWorkflowMode(source)),

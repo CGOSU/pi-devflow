@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ExtensionContext, SessionEntry, ToolResultEvent } from '@earendil-works/pi-coding-agent'
 import { isRecord } from '../../src/value-guards.ts'
 import { toolResultFacts } from '../../src/tool-result.ts'
-import { ARCHIVE_LIMIT, PREVIEW_THRESHOLD, previewText } from '../../src/observation-text.ts'
+import { ARCHIVE_LIMIT, PREVIEW_THRESHOLD, PREVIEW_VERSION, previewText } from '../../src/observation-text.ts'
 import { nestedToolSettlement } from './general-tool-settlement.ts'
 import { readObservation } from './observation-files.ts'
 
@@ -16,6 +16,7 @@ type Observation = Source & {
   storage: 'session' | 'file'
   // Keep the first preview's instructions even after switching modes or reloading.
   direct?: true
+  previewVersion?: 2 | typeof PREVIEW_VERSION
   // Local display metadata. Older entries and unabridged child calls have neither.
   previewBytes?: number
   nestedCount?: number
@@ -48,6 +49,7 @@ export function isObservation(data: unknown): data is Observation {
   return isRecord(data) && typeof data.scope === 'string' && typeof data.root === 'string'
     && typeof data.call === 'string' && typeof data.tool === 'string'
     && typeof data.id === 'string' && /^df_[a-f0-9]{24}$/.test(data.id)
+    && (data.previewVersion === undefined || data.previewVersion === 2 || data.previewVersion === PREVIEW_VERSION)
     && typeof data.bytes === 'number' && Number.isSafeInteger(data.bytes) && data.bytes > PREVIEW_THRESHOLD && data.bytes <= ARCHIVE_LIMIT
     && ((data.storage === 'session' && data.call === data.root) || data.storage === 'file')
 }
@@ -132,7 +134,7 @@ export async function originalText(ctx: ExtensionContext, { record, result }: Ar
     : await readObservation(ctx, record.id, record.bytes)
   if (!text || Buffer.byteLength(text) !== record.bytes || observationId(record, text) !== record.id)
     throw new Error('归档内容校验失败。')
-  if (record.storage === 'file' && record.call === record.root && observationText(result) !== previewText(text, record.id, record.tool))
+  if (record.storage === 'file' && record.call === record.root && observationText(result) !== previewText(text, record.id, record.tool, false, record.previewVersion ?? 1))
     throw new Error('归档预览已变更。')
   return text
 }

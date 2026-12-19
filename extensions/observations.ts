@@ -2,12 +2,13 @@ import { hash } from 'node:crypto'
 import type { ExtensionAPI, ExtensionContext, ToolDefinition, ToolExecutionEndEvent } from '@earendil-works/pi-coding-agent'
 import { isRecord } from '../src/value-guards.ts'
 import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.ts'
-import { ARCHIVE_LIMIT, PREVIEW_LIMIT, PREVIEW_THRESHOLD, previewText } from '../src/observation-text.ts'
+import { ARCHIVE_LIMIT, PREVIEW_LIMIT, PREVIEW_THRESHOLD, PREVIEW_VERSION, previewText } from '../src/observation-text.ts'
 import { isArchitectReadOnlyTool } from '../src/tool-classification.ts'
 import { workflowActionIdentity, workflowHandoffIdentity, workflowReplanIdentity } from '../src/workflow-handoff.ts'
 import { activeRoleMatches, isExecutionBlockedState, onLifecycleReset, type RuntimeStateView } from './runtime-state.ts'
 import { ARCHITECT_CODEMODE, architectToolSnapshot, canUseArchitectQueries, observationRoute } from './role/architect-permissions.ts'
 import { workflowRunBinding } from './workflow/workflow-tool-binding.ts'
+import { sourceReceiptsOnBranch } from './workflow/source-receipts.ts'
 import { OBSERVATION_ENTRY, observationId, observationRecord, observationText, sessionPreviews } from './session/observation-archive.ts'
 import { writeObservation } from './session/observation-files.ts'
 import { registerObservationTools } from './observation-tools.ts'
@@ -176,9 +177,9 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
         if (current(ctx, rootId) !== root)
           return
       }
-      // Reuse the archive entry for TUI rendering. No extra history entries or
-      // changes to the tool's content, details, schema or provider-facing preview.
+      // Persist the preview format separately from the display-only size counters.
       if (!parent) {
+        record.previewVersion = PREVIEW_VERSION
         if (root.route === DIRECT_OBSERVATION)
           record.direct = true
         const preview = root.pending?.preview ?? previewText(text, record.id, name, record.direct)
@@ -206,25 +207,26 @@ export function registerObservations(pi: ExtensionAPI, state: RuntimeStateView, 
   pi.on('context_with_system', (event, ctx) => {
     if (!ctx.isProjectTrusted?.())
       return
-    const previews = sessionPreviews(ctx.sessionManager.getBranch())
-    if (!previews.size)
+    const branch = ctx.sessionManager.getBranch()
+    const previews = sessionPreviews(branch)
+    const attach = sourceReceiptsOnBranch(branch)
+    if (!previews.size && !attach)
       return
     const messages = event.messages.map((message) => {
       if (message.role !== 'toolResult')
         return message
       const candidates = previews.get(message.toolCallId)
-      if (!candidates)
-        return message
-      const text = observationText(message)
-      const record = text && candidates.find(row => row.tool === message.toolName && observationId(row, text) === row.id)
+      const text = candidates && observationText(message)
+      const record = text && candidates?.find(row => row.tool === message.toolName && observationId(row, text) === row.id)
       if (!record)
-        return message
+        return attach?.(message, message) ?? message
       let preview = cache.get(record)
       if (preview?.id !== record.id) {
-        preview = { id: record.id, text: previewText(text, record.id, record.tool, record.direct) }
+        preview = { id: record.id, text: previewText(text, record.id, record.tool, record.direct, record.previewVersion ?? 1) }
         cache.set(record, preview)
       }
-      return { ...message, content: [{ type: 'text' as const, text: preview.text }] }
+      const visible = { ...message, content: [{ type: 'text' as const, text: preview.text }] }
+      return attach?.(message, visible) ?? visible
     })
     return { messages }
   })

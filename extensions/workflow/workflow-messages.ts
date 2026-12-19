@@ -24,6 +24,7 @@ import type {
 import { textOf } from '../runtime-state.ts'
 import { transitionWorkflowDispatch } from '../../src/workflow-orchestrator.ts'
 import { handoffSnapshotPrompt } from '../handoff-snapshot.ts'
+import { nextWorkflowAction } from './workflow-action-policy.ts'
 
 function architectRuntimeGuidance(pi: ExtensionAPI, state: RuntimeStateView, ctx?: ExtensionContext) {
   const queries = architectReadGuidance(pi, state, ctx, 'handoff')
@@ -40,10 +41,9 @@ function taskGuidance(role: string, pi: ExtensionAPI, state: RuntimeStateView) {
   }
   return [
     role === 'docs-commit' ? '交接取证事实与风险，不改代码，不代替 architect 决策。仅在明确要求 Git 验收或统一收尾时执行 Git 收尾。' : '',
-    '子任务不默认承担整项 Git 收尾。仅为核对改动归属、冲突、验收或提交检查 Git 状态，不为 complete 或报告重复跑全仓 git status/git diff。编辑、共享工作区变化或提交前按需刷新，勿沿用过期 diff。',
-    '可逆细节自主处理并记录必要假设。关键疑问按运行时指引交 architect 判断。缺少必要权限、凭据或授权时直接 block 并说明。完成或 block 后才重新调度，不中断写操作，不重放未知副作用。',
-    'checkpoint 只保存进展。复用有效来源和当前 revision，缺来源时用一次 status(detail=full) 取 observations[].id 和 revision。验收通过后用 complete 记录实际变化、关键取舍和 verification。关键回执（如提交号）用 receipts 摘要并引用可分享的本任务成功来源。未处理的非验证事项写 followUps，不重复验证项。不为凑来源重跑工具。',
-    '受阻或用户要求暂停、准备交接时用 block，保留未知结果。工具与回合结束后由用户运行 /devflow fresh 核验交接条件。',
+    '范围已知的独立只读查询尽量同轮合并，逐项保留来源和失败。有依赖或写入时分步。子任务默认不做整项 Git 收尾。仅为归属、冲突、验收或提交按需刷新 Git 状态，勿沿用过期 diff 或为报告重复全仓检查。',
+    '按最新运行状态处理改计划与疑问。缺权限、凭据或授权时直接 block。不中断写操作，不重放未知副作用。准备交接时 block 并保留未知结果，回合结束后由用户运行 /devflow fresh 核验。',
+    '验收通过后直接 complete，无需查身份或版本。摘要只写交付和位置，理由只写关键取舍，各用短句。验证在 verification 逐项写一次，验收要求不得省略。check 用短名和范围，除非要求，不抄长命令或测试清单。status 如实填，details 必须保留已知的真实退出码、验收关键结果和数值、验证限制及失败或未跑原因。receipts 用短标签定位关键证据，不复述验证。receipts.evidenceId 直接取本任务可分享的成功回执末尾“来源ID=”后的值，已有有效 ID 就不再为此查状态、回查归档或重跑工具。followUps 只列非验证待办。按需 checkpoint。仅缺所需来源或 checkpoint 缺 revision 时查一次 status(detail=sources)，核对 observations[].id 和 outcome。',
   ]
 }
 
@@ -89,13 +89,13 @@ export function createWorkflowMessages(
       task.goalId ? `目标归属与约束（同一执行队列）：${JSON.stringify(workflowState.goals?.find(goal => goal.id === task.goalId))}` : '',
       `队列优先级：${task.priority ?? 0}；先满足依赖，再比较优先级。`,
       `当前任务（${task.id}，角色 ${task.role}）：${task.task}`,
-      '以本次派发为准，身份由运行时绑定，不手填。优先复用同角色已有的文件内容和调查结论，来源变化或有缺口时定向补查。旧任务记录不授予执行权限，也不能直接作为本次验收结果。',
+      '以本次派发和最新运行状态为准，身份由运行时绑定，不手填。复用有效调查，仅补查变化或缺口。历史记录不授予权限或证明本次验收。',
       `定位与预估涉及的文件或目录：${task.files.join(', ')}`,
       `验收标准：\n${task.acceptanceCriteria.map(item => `- ${item}`).join('\n')}`,
-      '仅改当前任务范围。files 供定位，可补齐直接关联的文件。遵守明确的范围、隔离和权限限制。需改变目标、验收、公共契约或硬边界时先重规划并确认。',
-      '按上述验收条件和风险验证，涉及视觉判断时查看实际渲染。保留被验证命令的真实退出码，明确后置的人工或系统验收列入待办。',
+      '限本任务，files 供定位，可补直接关联文件。遵守隔离和权限限制，改变目标、验收、公共契约或硬边界前先重规划并确认。',
+      '按风险验证，涉及视觉判断时看实际渲染。保留真实退出码，明确后置验收列入待办。',
       note ? `调度提示：${note}` : '',
-      '讨论不修改计划。新目标按同一队列的依赖和优先级调度，父子关系只表示归属，不另建运行栈或自动恢复旧位置。',
+      '讨论不改计划，父子目标只表归属，沿用同一队列。',
       ...taskGuidance(task.role, deps.pi, state),
     ].filter(Boolean).join('\n\n')
   }
@@ -124,7 +124,13 @@ export function createWorkflowMessages(
     const firstDispatch = transition.state !== current
     let dispatchAttempted = false
     try {
-      const content = [handoffSnapshotPrompt(state, task.role), workflowTaskPrompt(taskId, note, ctx)].join('\n\n')
+      // The runtime section already carries the current action. A normal dispatch
+      // supplies the task, dependencies and binding without a second snapshot.
+      const step = nextWorkflowAction(state)
+      const prompt = workflowTaskPrompt(taskId, note, ctx)
+      const content = firstDispatch && step.action === 'finish-current-task' && step.taskId === taskId && !current.pendingRevision
+        ? prompt
+        : [handoffSnapshotPrompt(state, task.role), prompt].join('\n\n')
       if (firstDispatch) {
         deps.persistWorkflowState(transition.state, ctx)
       }

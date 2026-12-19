@@ -3,6 +3,8 @@ import type { ContextEvent, ContextEventResult, ExtensionContext, SessionEntry }
 import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } from '../../src/workflow.ts'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { ordinaryToolGroup, planningToolContext, roleHistoryWindows, sharedHistoryGroup } from './role-context-reuse.ts'
+import { canContinueModelHistory, shareableObservation, sharedPlanningRange } from './role-context-shared.ts'
+import { preferFullHistory } from './role-history-cost.ts'
 import { waitingContextView } from './role-context-waiting.ts'
 import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
@@ -60,7 +62,7 @@ function canRetainInitialPlanningPrefix(
   )
 }
 
-export function activeContextView(state: ExtensionRuntimeState, event: ContextEvent, ctx: ExtensionContext): ContextEventResult | undefined {
+export function activeContextView(state: ExtensionRuntimeState, event: ContextEvent, ctx: ExtensionContext, onContinuous?: () => void): ContextEventResult | undefined {
   let managedWork: boolean
   try {
     managedWork = hasManagedWork(state)
@@ -146,15 +148,20 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_ROLE_MISMATCH', '当前 active role 与 handoff 目标不一致')
 
   // Reconstruct the same planning prefix on every return to the first role.
-  const { first, retained, hasEarlierHandoff } = windows
+  const { first, retained, sharedReads, hasEarlierHandoff, previous } = windows
   const includePlanning = !hasEarlierHandoff && (retained.has(first) || anchor.role === 'architect')
-  const fullPlanning = includePlanning && canRetainInitialPlanningPrefix(event.messages, first, ctx)
+  const sameModel = canRetainInitialPlanningPrefix(event.messages, first, ctx)
+  const fullPlanning = includePlanning && sameModel
+  const sharedPlanning = !fullPlanning && sameModel && (!hasEarlierHandoff || previous)
+    ? sharedPlanningRange(groups, event.messages, first, previous)
+    : undefined
   const planning = includePlanning && !fullPlanning ? groups.filter(group => group.indices[0] < first) : []
   const reused = planningToolContext(event.messages, planning)
   if (!reused)
     return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '规划工具观察无法核对，未尝试复用裁剪')
 
   let keepWindow = fullPlanning
+  let shareReads = false
   const kept = reused.indices
   let lastResult = -1
   let roleToolGroups = 0
@@ -164,11 +171,14 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
       if (lastResult >= index)
         return failOpen(event.messages, 'ROLE_CONTEXT_VIEW_REUSE_PAIR_UNSAFE', '工具调用与结果跨越交接边界')
       keepWindow = retained.has(index)
+      shareReads = sharedReads.has(index)
     }
     lastResult = Math.max(lastResult, group.lastIndex)
-    if (keepWindow && ordinaryToolGroup(group))
+    const inPlanning = !!sharedPlanning && index >= sharedPlanning.start && group.lastIndex < sharedPlanning.end
+    const keep = keepWindow || ((shareReads || inPlanning) && shareableObservation(group, event.messages, ctx.model, inPlanning))
+    if (keep && ordinaryToolGroup(group))
       roleToolGroups++
-    if (keepWindow || sharedHistoryGroup(group, event.messages)) {
+    if (keep || sharedHistoryGroup(group, event.messages)) {
       for (const position of group.indices) kept.add(position)
     }
   }
@@ -196,8 +206,18 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     ...(roleToolGroups === 0 ? { retainedChars: reused.retainedChars } : {}),
     omittedGroups: reused.omittedGroups,
   })
-  // A no-op must not ask the host to remap its system-message history.
-  if (messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index]))
+  const unchanged = messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index])
+  const knownBoundary = !hasEarlierHandoff || (previous ? !!sharedPlanning : event.messages[0]?.role === 'compactionSummary')
+  const continuous = knownBoundary && canContinueModelHistory(state, ctx, event.messages, groups, windows)
+  // Compaction can hide a preceding dispatch in the same run. A shorter
+  // visible history alone is not a new role or workflow boundary.
+  const handoff = previous !== undefined || sharedReads.size > 0
+  if (!continuous)
+    return unchanged ? undefined : { messages }
+  if (unchanged || (handoff && ctx.model && hasCompleteToolPairs(event.messages)
+    && preferFullHistory({ workflow: state.workflowState, role: anchor.role, model: ctx.model, branch, messages: event.messages, kept, retained, anchor: anchorIndex }))) {
+    onContinuous?.()
     return undefined
+  }
   return { messages }
 }

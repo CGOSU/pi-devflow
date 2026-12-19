@@ -1,4 +1,5 @@
 import { workflowHandoffMessageOnBranch } from './workflow-session-adapter.ts'
+import { rejectTaskSources } from './workflow-supervisor.ts'
 import { WORKFLOW_REPLAN_MESSAGE_TYPE, WORKFLOW_TASK_MESSAGE_TYPE } from '../../src/workflow-protocol.ts'
 import { nestedToolSettlement } from '../session/general-tool-settlement.ts'
 import { isRecord } from '../../src/value-guards.ts'
@@ -290,16 +291,18 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
     if (ids.length > TASK_MEMORY_LIMITS.pinnedObservations)
       return taskMemoryError('TASK_MEMORY_CHECKPOINT_INVALID', '关键证据引用不能超过32项')
     const branch = ctx.sessionManager.getBranch()
-    const references = ids.map((id) => {
-      const source
-        = memory.observations.find(item => item.id === id) ?? sourceObservation(branch, id, current)
-      if (!source)
-        return taskMemoryError(
-          'TASK_MEMORY_SOURCE_MISSING',
-          '成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action="status", detail="full")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。',
-        )
-      return source
-    })
+    const references = ids.map(id => memory.observations.find(item => item.id === id) ?? sourceObservation(branch, id, current))
+      .filter(source => source !== undefined)
+    if (references.length !== ids.length) {
+      // A failed operation can be saved as history, but cannot earn a retry.
+      const verified = new Set(references.filter(source => isSuccessfulTaskSource(branch, source.id, current)).map(source => source.id))
+      return rejectTaskSources(
+        'TASK_MEMORY_SOURCE_MISSING',
+        '成果缺少当前branch中本任务的真实工具来源，checkpoint未保存；缺少有效ID时按需一次task_workflow(action="status", detail="sources")，从任务记忆observations取id并核对outcome与revision；勿猜造或用toolCallId、messageEntryId、外部观测归档ID替代。已有可核验来源可复用，不为补来源重放工具；checkpoint不是complete、block或交接的新增前置条件。',
+        verified,
+        ids.length - references.length,
+      )
+    }
     const restored = references.some(
       item => !memory.observations.some(previous => previous.id === item.id),
     )
@@ -370,14 +373,21 @@ export function createTaskMemoryRuntime(pi: ExtensionAPI, state: RuntimeStateVie
     if (currentAttemptIds.some(id => !ids.includes(id)))
       return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', '补验来源必须包含在本任务声明的验证来源中')
     const branch = ctx.sessionManager.getBranch()
-    for (const id of ids) {
+    const distinct = [...new Set(ids)]
+    const verified = new Set<string>()
+    let failedScope: 'task' | 'attempt' | undefined
+    for (const id of distinct) {
       const scope = currentAttemptIds.includes(id) ? 'attempt' : 'task'
-      if (!isSuccessfulTaskSource(branch, id, current, scope))
-        return taskMemoryError('TASK_MEMORY_VERIFICATION_INVALID', scope === 'attempt'
-          ? '补验必须引用当前尝试中可核验的成功工具结果'
-          : '验证来源不存在、不属于当前任务或工具报告失败；不能将其记录为本任务成功验证')
+      if (isSuccessfulTaskSource(branch, id, current, scope))
+        verified.add(scope + ':' + id)
+      else
+        failedScope ??= scope
     }
-    return [...new Set(ids)]
+    if (failedScope)
+      return rejectTaskSources('TASK_MEMORY_VERIFICATION_INVALID', failedScope === 'attempt'
+        ? '补验必须引用当前尝试中可核验的成功工具结果'
+        : '验证来源不存在、不属于当前任务或工具报告失败；不能将其记录为本任务成功验证', verified, distinct.length - verified.size)
+    return distinct
   }
   let lastBoundary: string | undefined
   function boundarySummary(ctx: ExtensionContext, compacted = false) {

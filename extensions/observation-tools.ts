@@ -5,7 +5,7 @@ import { DIRECT_OBSERVATION, OBSERVATION_TOOLS } from '../src/observation-tools.
 import { observationPage, searchObservation } from '../src/observation-text.ts'
 import { branchObservations, originalText } from './session/observation-archive.ts'
 
-type Query = { action?: unknown, id?: string, query?: string, offset?: number }
+type Query = { action?: unknown, id?: string, query?: string, offset?: number, end?: number }
 type Access = (ctx: ExtensionToolContext, toolCallId: string, tool: string) => () => string
 
 const [LIST, SEARCH, RECALL] = OBSERVATION_TOOLS
@@ -31,8 +31,8 @@ const queries = [
   },
   {
     name: RECALL,
-    description: 'Read up to 4096 bytes of historical tool output. Use nextOffset in UTF-8 bytes for the next page.',
-    parameters: Type.Object({ id, offset }, parameters),
+    description: 'Read up to 4096 UTF-8 bytes in [offset,end). Keep end and use nextOffset until eof for this range.',
+    parameters: Type.Object({ id, offset, end: Type.Optional(Type.Integer({ minimum: 1 })) }, parameters),
     outputSchema: Type.Object({ ...page, offset: Type.Integer(), text: Type.String() }),
   },
 ] as const
@@ -56,7 +56,7 @@ async function queryArchive(ctx: ExtensionToolContext, access: () => string, too
     throw new Error('归档不可用。')
   const text = await originalText(ctx, records[0])
   access()
-  return action === 'recall' ? observationPage(text, start) : searchObservation(text, params.query ?? '', start)
+  return action === 'recall' ? observationPage(text, start, params.end) : searchObservation(text, params.query ?? '', start)
 }
 
 export function registerObservationTools(pi: ExtensionAPI, authorize: Access, prepareLoadout?: ToolDefinition['prepareLoadout']) {

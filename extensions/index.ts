@@ -18,6 +18,7 @@ import { registerActivityStatusSources } from './activity-status-registration.ts
 import { guardArchitectToolCall } from './role/architect-boundary.ts'
 import { registerArchitectCodemode } from './role/architect-codemode.ts'
 import { registerObservations } from './observations.ts'
+import { registerSourceReceipts } from './workflow/source-receipts.ts'
 import { registerObservationUsage } from './session/observation-usage.ts'
 import { architectReadGuidance, checkArchitectTool } from './role/architect-permissions.ts'
 import { createRoleToolVisibility } from './role/role-tool-visibility.ts'
@@ -33,9 +34,11 @@ import { renderRunTimingReport } from './run-timing-renderer.ts'
 import { registerEditGuard } from './edit-guard.ts'
 import { createRoleRecovery } from './role/role-recovery.ts'
 import { createCodexEffortBaseline } from './role/codex-effort-baseline.ts'
+import { stabilizeCompactionToolPrefix } from './role/compaction-tool-prefix.ts'
+import { stabilizeSystemInstructionPrefix } from './role/system-instruction-prefix.ts'
 import { createRoleContextView } from './role/role-context-view.ts'
 import { createRoleContextPipeline } from './role/role-context-pipeline.ts'
-import { registerContextCapacity } from './role/role-context-capacity.ts'
+import { registerContextCapacity, registerRecoveryEstimate } from './role/role-context-capacity.ts'
 import { createRunTimingDiagnostics } from './diagnostics/run-timing-diagnostics.ts'
 import { createRuntimeRoutingContext } from './role/runtime-routing-context.ts'
 import type { RunTimingEntryData } from './run-timing-view.ts'
@@ -66,6 +69,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const workflowBinding = createWorkflowToolBinding(pi, runtimeState)
   const agentLifecycle = createAgentLifecycle(pi, runtimeState, workflowBinding)
   const taskMemory = createTaskMemoryRuntime(pi, runtimeState, workflowBinding, ctx => userControl.suspend(ctx, 'task-memory-unavailable'), (ctx, id, dependencies) => sessionHandoff.readEvidence(ctx, id, dependencies), (ctx) => {
+    rejectionGuard.checkpointAdvanced()
     const next = runtimeState.workflowState ? resetWorkflowNudges(runtimeState.workflowState) : undefined
     if (!next || next === runtimeState.workflowState)
       return
@@ -97,7 +101,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const { activityStatus, observeHistory } = registerActivityStatusSources(pi, runtimeState)
   const roleContextView = createRoleContextView(runtimeState)
   registerContextCapacity(pi, runtimeState)
-  registerSourceCompaction(pi, runtimeState)
   const roleRecovery = createRoleRecovery(pi, runtimeState, (event, ctx, code) => {
     if (runtimeState.userStopRequested) {
       ctx.abort()
@@ -118,6 +121,8 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     }
   })
   const codexEffortBaseline = createCodexEffortBaseline(pi)
+  pi.on('context_with_system', stabilizeCompactionToolPrefix)
+  pi.on('context_with_system', stabilizeSystemInstructionPrefix)
   pi.on('context_with_system', codexEffortBaseline.captureUnisolated)
   createRoleContextPipeline(pi, runtimeState, { contextView: roleContextView.context, taskMemory, observeHistory })
   const runTimingDiagnostics = createRunTimingDiagnostics(
@@ -196,7 +201,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     return guardArchitectToolCall(event, ctx, runtimeState, architect)
   })
 
-  const prepareLoadout = createRoleToolVisibility(pi, runtimeState, ctx => roleRuntime.activeRoleFor(ctx)?.role)
+  const prepareLoadout = createRoleToolVisibility(pi, runtimeState, roleRuntime)
   const runtimeRoutingContext = createRuntimeRoutingContext(runtimeState, {
     getActiveRole: roleRuntime.activeRoleFor,
     architectReadGuidance: ctx => architectReadGuidance(pi, runtimeState, ctx),
@@ -326,6 +331,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   })
 
   registerProjectTool(pi, loadScaffoldRuntime)
+  registerSourceReceipts(pi, runtimeState, workflowBinding)
   const { archiveScript, willPreviewRead } = registerObservations(pi, runtimeState, prepareLoadout)
   registerObservationUsage(pi)
   registerNoEditReadGuard(pi, willPreviewRead)
@@ -337,7 +343,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     roleRecovery,
     workflowBinding,
     userControl,
-    observeStatusPolling: (id, ctx, request) => statusPollingGuard.observe(id, ctx, request),
+    observeStatusPolling: (id, ctx, request, memory) => statusPollingGuard.observe(id, ctx, request, memory),
     observeRejection: (event, ctx) => rejectionGuard.observe(event, ctx),
     prepareDelivery: (id, finalTaskId) => workflowDelivery.prepare(id, finalTaskId),
     isReportDisplayed: id => workflowDelivery.isReportDisplayed(id),
@@ -353,7 +359,10 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const statusPollingGuard = createWorkflowStatusPollingGuard(pi, runtimeState)
   const rejectionGuard = createRepeatedRejectionGuard(pi, runtimeState, ctx => userControl.suspend(ctx, 'repeated-guard-rejection'))
   const workflowDelivery = createWorkflowDelivery(pi, runtimeState)
+  // Inspect the final visible history after role selection, archives and delivery.
+  registerSourceCompaction(pi, runtimeState)
   pi.on('context_with_system', codexEffortBaseline.observeProjected)
+  registerRecoveryEstimate(pi, runtimeState)
   pi.on('before_provider_request', codexEffortBaseline.beforeProviderRequest)
   const diagnostics = createHandoffDiagnostics(pi, runtimeState)
   const diagnosticControls = createDiagnosticControls(diagnostics)

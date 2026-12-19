@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { calculateContextTokens, estimateTokens, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { physicalContextWindow } from './role-context-history.ts'
 
@@ -29,6 +29,45 @@ export function evaluateContextCapacity(usage: CapacityUsage, model: CapacityMod
         ? 'model-window-unknown'
         : usage && usage.contextWindow !== window ? 'usage-window-mismatch' : percent === null ? 'host-usage-unavailable' : 'host-context-usage',
   }
+}
+
+// A short delivery view can understate the history restored on the next run.
+// Past usage is a pressure signal, never a reason to compact or skip a gate.
+export function registerRecoveryEstimate(pi: ExtensionAPI, state: ExtensionRuntimeState) {
+  pi.on('context_with_system', ({ messages }, ctx) => {
+    if (state.runtimeDisposed || !state.roleRecoveryPending)
+      return
+    try {
+      const window = physicalContextWindow(ctx.model)
+      if (!window)
+        return
+      const reset = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'compaction' || entry.type === 'context_edit')
+      const since = reset ? Date.parse(reset.timestamp) : -Infinity
+      let projectedTokens = 0
+      for (const message of messages) {
+        projectedTokens += estimateTokens(message)
+        if (message.role === 'assistant' && message.usage && message.model === ctx.model?.id
+          && message.provider === ctx.model.provider && (!reset || message.timestamp > since)
+          && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
+          const measured = calculateContextTokens(message.usage)
+          if (Number.isFinite(measured))
+            projectedTokens = Math.max(projectedTokens, measured)
+        }
+      }
+      if (!Number.isFinite(projectedTokens))
+        return
+      let usage: CapacityUsage
+      try {
+        usage = ctx.getContextUsage()
+      }
+      catch { /* Recovery can precede the first usable host measurement. */ }
+      const hostTokens = usage?.contextWindow === window && Number.isFinite(usage.tokens) ? usage.tokens : null
+      if (projectedTokens >= window * 0.7 && (hostTokens === null || projectedTokens > hostTokens))
+        ctx.ui.setStatus('pi-init-capacity', `恢复容量估算 ${projectedTokens} / ${window} · Pi ${hostTokens ?? '未知'}`)
+      state.traceHandoff?.(ctx, 'context.recovery-estimate', { hostTokens, projectedTokens, contextWindow: window })
+    }
+    catch { /* An optional local estimate must never interrupt recovery. */ }
+  })
 }
 
 // Only the current hook observation is retained; never retain the transcript.

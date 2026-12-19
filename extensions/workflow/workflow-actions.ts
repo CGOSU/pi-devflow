@@ -12,7 +12,7 @@ import { assertSupportedWorkflowFeatures } from '../../src/workflow-validation.t
 import { normalizeReplanPlan } from '../../src/workflow-replan.ts'
 import type { WorkflowLifecycleTransition } from '../../src/workflow-orchestrator.ts'
 import { transitionWorkflowLifecycle } from '../../src/workflow-orchestrator.ts'
-import type { WorkflowHandoffIdentity, WorkflowResult, WorkflowTask } from '../../src/workflow-types.ts'
+import type { WorkflowHandoffIdentity, WorkflowResult, WorkflowState, WorkflowTask } from '../../src/workflow-types.ts'
 import {
   applyWorkflowReplan,
   createWorkflowGoalState,
@@ -43,7 +43,7 @@ import { attachWorkflowPresentation } from './workflow-presentation.ts'
 import { createWorkflowRecoveryActions } from './workflow-recovery-actions.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import { formatWorkflowStatusText } from './workflow-status-renderer.ts'
-import { workflowStatusToolSummary } from './workflow-status-tool-text.ts'
+import { withStatusSources, workflowPlanToolSummary, workflowSourceIndex, workflowStatusToolSummary } from './workflow-status-tool-text.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { outgoingTransfer } from '../session/session-handoff-runtime.ts'
 import { workflowRunBinding } from './workflow-tool-binding.ts'
@@ -70,6 +70,16 @@ export function createWorkflowActions(
       kind: 'workflow-status',
       view,
     })
+  }
+
+  function planResult(next: WorkflowState, heading: string, nextStep: string): WorkflowActionResult {
+    const view = createCurrentWorkflowStatusView(state, next)
+    const status = workflowPlanToolSummary(view) ?? deps.report.formatWorkflowState(next)
+    return {
+      content: [{ type: 'text', text: `${heading}\n${status}\n\n${nextStep}` }],
+      details: statusDetails(next, view),
+      terminate: true,
+    }
   }
 
   function commitLifecycleTransition(transition: WorkflowLifecycleTransition, ctx: ExtensionContext) {
@@ -223,7 +233,8 @@ export function createWorkflowActions(
         if (!deps.taskMemory)
           throw Object.assign(new Error('任务记忆运行时不可用'), { code: 'TASK_MEMORY_UNAVAILABLE' })
         const memory = deps.taskMemory.checkpoint(ctx, identity, params.checkpoint, params.expectedMemoryRevision, params.memoryFiles)
-        return { content: [{ type: 'text', text: '任务记忆已保存；任务仍在执行，未暂停、完成或重新派发。checkpoint不建立可换会话边界；若用户明确要求交接，由当前执行角色对未完成任务如实block并保留未知结果。工具与回合结束后再由用户执行 /devflow fresh 核验其余安全条件。\n' + taskMemoryText(memory) }], details: { taskMemory: memory, checkpointSaved: true } }
+        const text = `任务记忆已保存，expectedMemoryRevision=${memory.memory.revision}。任务仍在执行，未暂停、完成或重新派发。checkpoint 不建立可换会话边界。若用户明确要求交接，执行者须如实 block 未完成任务并保留未知结果。工具与回合结束后由用户执行 /devflow fresh 核验。`
+        return { content: [{ type: 'text', text }], details: { taskMemory: memory, checkpointSaved: true } }
       }
       case 'request-replan':
       case 'request-goal': {
@@ -293,11 +304,7 @@ export function createWorkflowActions(
         if (next.status === 'paused') {
           notifyWorkflow(ctx, '架构规划已保存，等待用户审阅。审阅后执行 /devflow workflow resume。', 'info')
         }
-        return {
-          content: [{ type: 'text', text: `已保存架构规划。\n${deps.report.formatWorkflowState(next)}${next.status === 'paused' ? '\n\n当前按用户要求暂停，审阅后再执行。' : '\n\n将自动切换到第一个任务。'}` }],
-          details: statusDetails(next),
-          terminate: true,
-        }
+        return planResult(next, '已保存架构规划。', next.status === 'paused' ? '当前按用户要求暂停，审阅后再执行。' : '将自动切换到第一个任务。')
       }
       case 'status': {
         const restoreDiagnostic = recoveryActions.diagnostic()
@@ -307,9 +314,12 @@ export function createWorkflowActions(
         const full = params.detail === 'full'
         const memoryText = memory && (full || params.evidenceIds?.length) ? taskMemoryText(memory, !full) : ''
         const view = createCurrentWorkflowStatusView(state)
-        const statusText = full ? formatWorkflowStatusText(view) : workflowStatusToolSummary(state, memory, view)
+        const index = params.detail === 'sources' && !params.evidenceIds?.length ? workflowSourceIndex(view, memory) : undefined
+        const statusText = full ? formatWorkflowStatusText(view) : index ?? workflowStatusToolSummary(state, memory, view)
+        const body = `${statusText}${restoreDiagnostic}${memoryText ? '\n\n' + memoryText : ''}`
+        const text = full && !restoreDiagnostic && !params.evidenceIds?.length ? withStatusSources(body, view, memory) : body
         return {
-          content: [{ type: 'text', text: `${statusText}${restoreDiagnostic}${memoryText ? '\n\n' + memoryText : ''}` }],
+          content: [{ type: 'text', text }],
           details: {
             ...(state.workflowRestoreError
               ? { ...state.workflowState, error: state.workflowRestoreError, recovery: recoveryActions.status() }
@@ -357,11 +367,7 @@ export function createWorkflowActions(
         const nextStep = next.pauseReason === 'architecture-review'
           ? nextWorkflowAction({ ...state, workflowState: next }).nextAction
           : '新计划将自动开始。'
-        return {
-          content: [{ type: 'text', text: `${grouped ? '目标已加入共享队列；原目标、已完成成果与待执行任务保留，无父子运行栈。' : '已应用工作流重规划。'}\n${deps.report.formatWorkflowState(next)}\n\n${nextStep}` }],
-          details: statusDetails(next),
-          terminate: true,
-        }
+        return planResult(next, grouped ? '目标已加入共享队列；原目标、已完成成果与待执行任务保留，无父子运行栈。' : '已应用工作流重规划。', nextStep)
       }
       case 'complete': {
         const { workflow, identity, task } = requireExecutingTask('complete', params, ctx)

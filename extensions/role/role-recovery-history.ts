@@ -1,19 +1,31 @@
 import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { onLifecycleReset, type RuntimeStateView } from '../runtime-state.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { isExecutionBlockedState, onLifecycleReset, type RuntimeStateView } from '../runtime-state.ts'
 import { prefixBoundarySignature } from './context-system-messages.ts'
+import { executingFinalTask, workflowHistoryScope } from './role-context-history.ts'
 import { ROLE_RECOVERY_MESSAGE_TYPE } from './role-recovery.ts'
 
 type Messages = ContextWithSystemEvent['messages']
 type Notice = { index: number, message: Extract<Messages[number], { role: 'custom' }> }
+type RecoveryHistory = {
+  scope: string
+  origin: string
+  boundary: string
+  gate: Notice
+  confirmation?: Notice
+  completion?: string
+}
+
+export const RECOVERY_CONFIRMATION_TYPE = 'pi-init-role-recovery-confirmed'
 
 /** Keep request-local notices at their original positions without retaining the conversation itself. */
 export function createRoleRecoveryHistory(pi: Pick<ExtensionAPI, 'on'>, state: RuntimeStateView) {
-  let history: { scope: string, boundary: string, gate: Notice, confirmation?: Notice } | undefined
+  let history: RecoveryHistory | undefined
   onLifecycleReset(pi, () => {
     history = undefined
-  }, { compact: true, branchMove: 'changed-or-undefined' })
+  }, { compact: true, modelSelect: true, branchMove: 'changed-or-undefined' })
 
-  return (messages: Messages, ctx: ExtensionContext): Messages => {
+  return (messages: Messages, ctx: ExtensionContext, continuous: boolean): Messages => {
     if (!history && !state.roleRecoveryPending)
       return messages
     let sessionId
@@ -26,20 +38,32 @@ export function createRoleRecoveryHistory(pi: Pick<ExtensionAPI, 'on'>, state: R
       return messages
     }
     const workflow = state.workflowState
-    const scope = JSON.stringify([sessionId, state.roleContextGeneration, workflow?.workflowId, workflow?.currentTaskId, workflow?.handoff?.handoffId])
+    const scope = JSON.stringify([sessionId, state.roleContextGeneration, ctx.model?.provider, ctx.model?.id])
+    const origin = JSON.stringify([workflow?.workflowId, workflow?.currentTaskId, workflow?.handoff?.handoffId, workflow?.planVersion, workflow?.recoveryGeneration])
     if (state.roleRecoveryPending) {
       const gate = messages.at(-1)
       const index = messages.length - 1
       history = index > 0 && gate?.role === 'custom' && gate.customType === ROLE_RECOVERY_MESSAGE_TYPE
-        ? { scope, boundary: prefixBoundarySignature(messages, index), gate: { index, message: gate } }
+        ? { scope, origin, boundary: prefixBoundarySignature(messages, index), gate: { index, message: gate } }
         : undefined
       return messages
     }
 
-    const last = history?.confirmation ?? history?.gate
-    if (!history || history.scope !== scope || !last || last.index > messages.length
-      || state.roleRecoveryPersistenceFailed || (!history.confirmation && state.activeRole?.role !== 'architect')
-      || prefixBoundarySignature(messages, last.index) !== history.boundary) {
+    // A different task can only inherit a pair already confirmed at its
+    // original boundary. Recheck that continuity on every new projection.
+    const completed = workflow?.status === 'completed' && history?.completion === workflowHistoryScope(state, workflow)
+    if (!history || history.scope !== scope || isExecutionBlockedState(state)
+      || (history.origin !== origin && (!history.confirmation || (!continuous && !completed)))
+      || (!history.confirmation && state.activeRole?.role !== 'architect')) {
+      history = undefined
+      return messages
+    }
+    // A second pass over an already projected request must not consume the pair.
+    if (history.confirmation && isDeepStrictEqual(messages[history.gate.index], history.gate.message)
+      && isDeepStrictEqual(messages[history.confirmation.index + 1], history.confirmation.message))
+      return messages
+    const last = history.confirmation ?? history.gate
+    if (last.index > messages.length || prefixBoundarySignature(messages, last.index) !== history.boundary) {
       history = undefined
       return messages
     }
@@ -49,13 +73,19 @@ export function createRoleRecoveryHistory(pi: Pick<ExtensionAPI, 'on'>, state: R
         index: messages.length,
         message: {
           role: 'custom',
-          customType: 'pi-init-role-recovery-confirmed',
+          customType: RECOVERY_CONFIRMATION_TYPE,
           display: false,
           content: '职责已确认：architect。此前的职责恢复提示已处理；继续遵循当前工作流状态和工具权限。',
           timestamp: messages.at(-1)?.timestamp ?? 0,
         },
       }
       history.boundary = prefixBoundarySignature(messages, messages.length)
+    }
+    // Follow-ups can retain this verified final task only through its normal
+    // completion, which advances the recovery generation exactly once.
+    if (continuous) {
+      const final = executingFinalTask(state, sessionId)
+      history.completion = final && workflowHistoryScope(state, final.workflow, final.workflow.recoveryGeneration + 1)
     }
     const { gate, confirmation } = history
     return [

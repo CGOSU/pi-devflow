@@ -36,17 +36,14 @@ function run(source, expected) {
       symlinkSync(realpathSync(join(from, dep)), join(directory, 'node_modules', dep), 'junction')
     }
     verify(directory, modules, expected)
-    const files = ['auto-model-runtime', 'context-system-preservation', 'compaction-sdk', 'provider-request-recovery', 'workflow-user-control', 'session-handoff']
-    const options = []
+    const files = ['automatic-strategies', 'role-runtime-performance', 'role-context-view', 'context-system-preservation', 'compaction-sdk', 'provider-request-recovery', 'workflow-user-control', 'session-handoff']
     if (expected === '1.6.1') {
       files.push('isolated-thinking-cache', 'workflow-runtime-exports')
     }
     else {
-      // This fake host borrows private AgentSession methods, not the public SDK contract.
-      console.log('Baseline only: AgentSession.prompt partial host, pi-ai dist projection, Jiti loader probe')
-      options.push('--test-skip-pattern=^Auto pre-applies fixed model before AgentSession\\.prompt validates missing or unauthenticated host model$')
+      console.log('Baseline only: pi-ai dist projection, Jiti loader probe')
     }
-    execFileSync(process.execPath, ['scripts/test.js', ...options, ...files.map(name => `test/${name}.test.js`)], { cwd: directory, stdio: 'inherit' })
+    execFileSync(process.execPath, ['scripts/test.js', ...files.map(name => `test/${name}.test.js`)], { cwd: directory, stdio: 'inherit' })
   }
   finally {
     rmSync(directory, { recursive: true, force: true })

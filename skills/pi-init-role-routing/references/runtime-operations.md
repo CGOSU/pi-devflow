@@ -5,7 +5,8 @@
 ## 检查点与历史来源
 
 - 普通交接在 `sources` 中填写文件路径或当前分支的真实条目 ID，可在 `description` 中注明符号或行号。工作流在成果说明中写明代码位置，按原规则引用 `evidenceIds`。文件可能已变更，编辑成功的回执也未必含有原始补丁。若关键差异只见于补丁或聊天，先说明改动前后的行为与原因，不能仅凭路径或 ID 认定接手方能恢复旧版本。省略源码只针对新写的摘要，不改用户约束、历史证据或完整快照。
-- checkpoint按需保存进展，不是complete、block或交接的新增前置条件；携带expectedMemoryRevision及step/accomplished/remaining/blockers/nextStep。有已知有效来源和当前revision时直接复用，缺少来源时按需一次`task_workflow(action="status", detail="full")`，从任务记忆正文JSON取`observations[].id`及`revision`（结构化路径为`details.taskMemory.memory`）。
+- 按需使用 `checkpoint` 保存进展，填写 `expectedMemoryRevision` 和 step、accomplished、remaining、blockers、nextStep。complete、block 或交接均不强制要求 checkpoint。已有有效来源与当前版本时直接复用。
+- 执行中缺来源时用一次 `task_workflow(action="status", detail="sources")`，从正文 JSON 取 `observations[].id`、`outcome` 和 `revision`。索引优先保留完整编号和状态，最多为最近 8 条附上首尾摘录，`omittedObservations` 计入省略项。完整记忆见 `detail="full"` 或 `details.taskMemory.memory`。重试前的记录只能按已有任务范围核对，关闭遗留项仍须本次尝试的成功来源。
 - 来源 ID 取工具结果的 session entry ID，不使用 toolCallId、messageEntryId 或外部归档 ID。observations 数量有限，仍能核验的本任务历史来源可复用。按 outcome 如实记录失败观察。accomplished 没有成果时可传 []，每项实际成果的 evidenceIds 须非空，不为凑来源执行额外工具。
 - `complete` 用 `completionSummary` 说明实际变化，用 `implementationRationale` 保留决定和原因。关键回执可在 `receipts` 中写入最多 4 项 `{summary, evidenceId}`，例如已创建的提交号及其真实来源。只选择可向直接依赖分享原文的成功结果，摘要需脱敏，不能含密钥、签名链接或日志正文。与 `evidenceIds` 合计最多 8 个不同来源。无可分享来源时保留必要的脱敏事实，不编造 ID。
 - 用 `followUps` 逐项记录仍需处理的非验证事项，最多 8 项。每条回执摘要和待办限单行 256 字符。未执行和失败检查放在 `verification`，当前必要验收受阻时仍用 `block`。编辑索引仅供追溯，不提供原文读取授权。

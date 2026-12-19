@@ -7,7 +7,8 @@ import { boundContextWindow, contextByteBudget } from './role-context-budget.ts'
 import { historyBudget } from './role-context-history.ts'
 import { isWaitingWorkflowBoundary } from './role-context-waiting.ts'
 import { ROLE_RECOVERY_MESSAGE_TYPE } from './role-recovery.ts'
-import { createRoleRecoveryHistory } from './role-recovery-history.ts'
+import { createRoleRecoveryHistory, RECOVERY_CONFIRMATION_TYPE } from './role-recovery-history.ts'
+import type { RoleContextView } from './role-context-view.ts'
 import { ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE } from './role-context-protocol.ts'
 import { executingWorkflowTask, hasRecoveryGate, isWorkflowUnfinished, type RuntimeStateView } from '../runtime-state.ts'
 import type { TaskMemoryRuntime } from '../workflow/task-memory-runtime.ts'
@@ -15,7 +16,7 @@ import { nextWorkflowAction } from '../workflow/workflow-action-policy.ts'
 import { readWorkflowIdentityContext } from '../workflow/workflow-session-adapter.ts'
 
 type RoleContextPipelineDependencies = {
-  contextView?: (event: ContextEvent, ctx: ExtensionContext) => ContextEventResult | undefined
+  contextView?: RoleContextView['context']
   taskMemory?: Pick<TaskMemoryRuntime, 'suspend'>
   observeHistory?: (original: ContextEvent['messages'], projected: ContextEvent['messages'], handoffId?: string) => void
 }
@@ -74,15 +75,15 @@ export function createRoleContextPipeline(
     return { ...result, messages: projected }
   }
 
-  function context(event: ContextEvent, ctx: ExtensionContext) {
+  function context(event: ContextEvent, ctx: ExtensionContext, onContinuous?: () => void) {
     const status = state.workflowState?.status
-    const view = state.roleRecoveryPending && status !== 'paused' && status !== 'completed' ? undefined : deps.contextView?.(event, ctx)
+    const view = state.roleRecoveryPending && status !== 'paused' && status !== 'completed' ? undefined : deps.contextView?.(event, ctx, onContinuous)
     const managedView = status !== 'completed' && Boolean(view?.messages)
     if (!state.roleRecoveryPending)
       return finalizeContext(view, event, ctx, managedView)
     const messages = (view?.messages ?? event.messages).filter((message) => {
       const candidate = message as { customType?: unknown }
-      return candidate.customType !== ROLE_RECOVERY_MESSAGE_TYPE
+      return candidate.customType !== ROLE_RECOVERY_MESSAGE_TYPE && candidate.customType !== RECOVERY_CONFIRMATION_TYPE
     })
     const activeRole = state.activeRole?.role ? roleLabel(state.activeRole.role) : '未知'
     const activeWorkflow = isWorkflowUnfinished(state.workflowState)
@@ -114,12 +115,16 @@ export function createRoleContextPipeline(
 
   pi.on('context_with_system', (event, ctx) => {
     const conversation = event.messages.filter(message => message.role !== 'system')
-    const result = context({ type: 'context', messages: conversation }, ctx)
+    // An unchanged view alone need not be a verified same-model handoff.
+    let continuous = false
+    const result = context({ type: 'context', messages: conversation }, ctx, () => {
+      continuous = true
+    })
     deps.observeHistory?.(conversation, result?.messages ?? conversation, executingWorkflowTask(state)?.handoff.handoffId)
     // Ordinary context handlers make Pi collapse all system deltas into the request header.
     const projected = result?.messages
     const changed = projected && (projected.length !== conversation.length || projected.some((message, index) => message !== conversation[index]))
-    const messages = preserveRecoveryHistory(changed ? restoreSystemMessagePositions(event.messages, projected) : event.messages, ctx)
+    const messages = preserveRecoveryHistory(changed ? restoreSystemMessagePositions(event.messages, projected) : event.messages, ctx, continuous && !changed)
     if (messages !== event.messages)
       return { messages }
   })

@@ -34,7 +34,7 @@ function extendRoleView(view: RoleView, messages: ContextMessage[]) {
 export function createRoleContextView(state: ExtensionRuntimeState) {
   let lastView: RoleView | undefined
 
-  function project(event: ContextEvent, ctx: ExtensionContext) {
+  function project(event: ContextEvent, ctx: ExtensionContext, onContinuous?: () => void) {
     if (state.workflowState?.status === 'completed') {
       if (lastView && lastView.scope === workflowHistoryScope(state, state.workflowState)
         && ctx.sessionManager.getSessionId() === state.workflowState.sessionId) {
@@ -50,7 +50,7 @@ export function createRoleContextView(state: ExtensionRuntimeState) {
       return pausedContextView(state, event.messages, ctx)
     if (state.roleRecoveryPending || state.roleRecoveryPersistenceFailed)
       return
-    const result = activeContextView(state, event, ctx)
+    const result = activeContextView(state, event, ctx, onContinuous)
     if (!result?.messages)
       return result
     const task = executingFinalTask(state)
@@ -61,14 +61,14 @@ export function createRoleContextView(state: ExtensionRuntimeState) {
     return result
   }
 
-  function context(event: ContextEvent, ctx: ExtensionContext): ContextEventResult | undefined {
+  function context(event: ContextEvent, ctx: ExtensionContext, onContinuous?: () => void): ContextEventResult | undefined {
     if (!Array.isArray(event.messages)) {
       ctx.ui.notify('请求局部上下文视图无法识别 Pi 消息数组；未修改输入，保留宿主完整上下文。', 'warning')
       return undefined
     }
     if (state.runtimeDisposed)
       return undefined
-    const result = project(event, ctx)
+    const result = project(event, ctx, onContinuous)
     try {
       state.traceHandoff?.(ctx, 'context.view.observed', { inputMessages: event.messages.length, outputMessages: result?.messages?.length ?? event.messages.length, changed: result?.messages !== undefined && result.messages !== event.messages })
     }

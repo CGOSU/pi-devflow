@@ -1,6 +1,6 @@
 import { StringEnum } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
-import { ROLE_ID_PATTERN, THINKING_LEVELS, WORKFLOW_MODES } from '../../src/roles.ts'
+import { ROLE_CONFIG_SCHEMA_VERSION, ROLE_ID_PATTERN, THINKING_LEVELS, WORKFLOW_MODES } from '../../src/roles.ts'
 
 const roleModelSchema = Type.Object({
   provider: Type.String({ description: '模型提供商 ID' }),
@@ -22,18 +22,8 @@ const roleModelsMapSchema = Type.Record(
 export const roleModelsSchema = Type.Object({
   schemaVersion: Type.Optional(Type.Integer({
     minimum: 1,
-    maximum: 3,
-    description: '角色模型配置版本；当前保存版本为 3（统一全自动）',
-  })),
-  modelStrategy: Type.Optional(StringEnum(['roles', 'auto'] as const, {
-    description: '模型策略：roles 自动使用角色映射；auto 固定模型并自动调整推理强度。两套配置互相保留',
-  })),
-  autoModel: Type.Optional(Type.Object({
-    provider: Type.String({ description: '固定模型提供商 ID' }),
-    model: Type.String({ description: '固定模型 ID' }),
-    initialThinkingLevel: StringEnum(THINKING_LEVELS),
-    minThinkingLevel: StringEnum(THINKING_LEVELS),
-    maxThinkingLevel: StringEnum(THINKING_LEVELS),
+    maximum: ROLE_CONFIG_SCHEMA_VERSION,
+    description: '角色模型配置版本',
   })),
   workflowMode: Type.Optional(StringEnum(WORKFLOW_MODES, {
     description: '任务工作流策略：off、on 或 auto（auto 在不超过 2 个任务时跳过编排）',
@@ -51,7 +41,4 @@ const roleNameSchema = Type.String({
 
 export const switchRoleParameters = Type.Object({
   role: roleNameSchema,
-  thinkingLevel: Type.Optional(StringEnum(THINKING_LEVELS, { description: 'Auto 策略下评估或指定的推理强度；可与 role 同传在切角/确认时一步定档，也可在当前职责下单独评估。未传时 architect 默认最高、docs-commit 默认最低、其余默认起始强度；仅影响后续请求' })),
-  reason: Type.Optional(Type.String({ description: 'Auto 评估的复杂度或风险依据，保持也需理由；最多 1000 字符，不含敏感信息，作为数据记录而非系统指令' })),
-  taskBoundary: Type.Optional(Type.Boolean({ description: '仅普通会话的新用户输入确实引入独立任务时设为 true；继续或补充说明不是新任务，工作流边界由运行时决定' })),
-})
+}, { additionalProperties: false })

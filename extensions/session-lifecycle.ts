@@ -67,7 +67,7 @@ export function registerSessionLifecycle(pi: ExtensionAPI, runtimeState: Extensi
       runtimeState.currentContext = ctx
       runtimeState.workflowModeStatus = config.workflowMode
       const thinkingLevel = pi.getThinkingLevel()
-      const role = config.modelStrategy === 'auto' ? undefined : findMatchingRole(config, ctx.model, thinkingLevel)
+      const role = findMatchingRole(config, ctx.model, thinkingLevel)
       runtimeState.activeRole = role && ctx.model
         ? {
             role,
@@ -78,15 +78,6 @@ export function registerSessionLifecycle(pi: ExtensionAPI, runtimeState: Extensi
         : undefined
       roleRuntime.refreshRoleStatus(ctx)
       showRoleConfigNotice(ctx, config)
-      if (config.modelStrategy === 'auto' && !config.requiresAutomaticMigration && config.autoModel
-        && (ctx.model?.provider !== config.autoModel.provider || ctx.model?.id !== config.autoModel.model)) {
-        try {
-          await roleRuntime.ensureAutoModel(ctx, config)
-        }
-        catch {
-          // Keep startup notice/status intact; unavailable Auto models still fail closed before execution.
-        }
-      }
       if (!runtimeState.userStopRequested) {
         await workflowDispatch.scheduleWorkflow(ctx)
       }

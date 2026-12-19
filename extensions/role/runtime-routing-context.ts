@@ -2,12 +2,14 @@ import type { BeforeAgentStartEvent, ContextWithSystemEvent, ExtensionContext } 
 import { getWorkflowTask } from '../../src/workflow.ts'
 import { roleLabel, isValidRoleId } from '../../src/roles.ts'
 import { prefixBoundarySignature } from './context-system-messages.ts'
+import { RECOVERY_CONFIRMATION_TYPE } from './role-recovery-history.ts'
 import type { ActiveRole, RuntimeStateView } from '../runtime-state.ts'
 
 import { nextWorkflowAction, type WorkflowNextAction } from '../workflow/workflow-action-policy.ts'
 import { displayTaskPauseReason } from '../workflow/workflow-pause-labels.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 const SECTION_KEY = 'pi_init_runtime'
 const SECTION_OPEN = `<${SECTION_KEY}>\n`
@@ -19,6 +21,7 @@ type RuntimeDeltaAnchor = {
   index: number
   boundary: string
   message: SystemDeltaMessage
+  confirmation?: ContextMessage
 }
 
 function formatRuntimeSection(existing: string, section: string) {
@@ -105,10 +108,8 @@ export function createRuntimeRoutingContext(
     return state.workflowState?.status === 'completed' && !state.roleRecoveryPending && !state.roleRecoveryPersistenceFailed
   }
   function beforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
-    if (!continuingHistory()) {
-      anchorScope = undefined
-      anchors = []
-    }
+    if (!continuingHistory())
+      anchors = anchors.filter(anchor => anchor.confirmation)
     if (!event.systemPromptOptions?.sections)
       return
     const sections = event.systemPromptOptions.sections
@@ -157,9 +158,21 @@ export function createRuntimeRoutingContext(
       anchors = []
     }
 
+    const section = buildRuntimeSection(state, ctx, deps)
+    const formatted = formatRuntimeSection(latestRuntime, section)
+    // Rechecking an already projected request must not consume its anchors.
+    // Each preceding insertion shifts the next delta one place to the right.
+    if (latestRuntime === formatted && anchors.length > 0
+      && anchors.every((anchor, offset) => isDeepStrictEqual(messages[anchor.index + offset], anchor.message)))
+      return
+
     const validAnchors: RuntimeDeltaAnchor[] = []
     for (const anchor of anchors) {
-      if (anchor.index > messages.length || (anchor.index <= latestSystemIndex && !continuingHistory()))
+      // Only the recovery pipeline can reinsert the same confirmation object.
+      // Its historical delta stays before any newer host runtime section.
+      if (anchor.confirmation && messages[anchor.index - 1] !== anchor.confirmation)
+        break
+      if (anchor.index > messages.length || (anchor.index <= latestSystemIndex && !anchor.confirmation && !continuingHistory()))
         break
       if (prefixBoundarySignature(messages, anchor.index) !== anchor.boundary)
         break
@@ -169,8 +182,6 @@ export function createRuntimeRoutingContext(
       validAnchors.push(anchor)
     }
 
-    const section = buildRuntimeSection(state, ctx, deps)
-    const formatted = formatRuntimeSection(latestRuntime, section)
     // A later Pi system update supersedes an earlier delta without removing
     // it from the history seen by the previous request.
     function runtimeAt(anchor?: RuntimeDeltaAnchor) {
@@ -179,7 +190,7 @@ export function createRuntimeRoutingContext(
     const effectiveRuntime = runtimeAt(validAnchors.at(-1))
 
     if (effectiveRuntime !== formatted) {
-      const last = messages.at(-1) as { timestamp?: number } | undefined
+      const last = messages.at(-1)
       const delta: SystemDeltaMessage = {
         role: 'system',
         content: '',
@@ -190,6 +201,7 @@ export function createRuntimeRoutingContext(
         index: messages.length,
         boundary: prefixBoundarySignature(messages, messages.length),
         message: delta,
+        confirmation: last?.role === 'custom' && last.customType === RECOVERY_CONFIRMATION_TYPE ? last : undefined,
       }
       if (validAnchors.at(-1)?.index === messages.length) {
         const priorRuntime = runtimeAt(validAnchors.at(-2))
