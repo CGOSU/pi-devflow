@@ -7,6 +7,46 @@ import { registerSourceCompaction } from '../extensions/session/source-compactio
 import { withTempDirectory } from './support/temp-directory.js'
 
 const source = Array.from({ length: 30 }, (_, i) => `export const item${i} = ${i}`).join('\n')
+
+function splitSummary({ reason, window = 44000, historyOnly = false, customInstructions, signal, mismatch, broken, hugeTail } = {}) {
+  let handler
+  registerSourceCompaction({ on: (_, cb) => {
+    handler = cb
+  } })
+  const task = workflowId => ({ role: 'custom', customType: 'pi-init-workflow-task', details: { workflowId }, content: 'dispatch', timestamp: 0 })
+  const user = content => ({ role: 'user', content, timestamp: 0 })
+  const earlier = [user('earlier'.repeat(9500)), fauxAssistantMessage('Done')]
+  const call = fauxToolCall('codemode', { code: 'inspect'.repeat(8000) })
+  const current = [
+    user('preserve constraints'),
+    task('flow'),
+    fauxAssistantMessage(call, { stopReason: 'toolUse' }),
+    { role: 'toolResult', toolName: 'codemode', toolCallId: broken ? 'other' : call.id, isError: true, content: [fauxText('failed')], timestamp: 0 },
+  ]
+  const prefix = historyOnly ? [] : [task(mismatch ? 'other' : 'flow'), fauxAssistantMessage('work'.repeat(hugeTail ? 22000 : 1))]
+  const history = [...earlier, ...current]
+  const preparation = { messagesToSummarize: history, turnPrefixMessages: prefix, previousSummary: 'previous', isSplitTurn: !historyOnly, firstKeptEntryId: 'tail', settings: { reserveTokens: 4096 } }
+  const event = { reason, willRetry: reason === 'overflow', preparation, branchEntries: [], customInstructions, signal }
+  const snapshot = structuredClone(preparation)
+  assert.equal(handler(event, { model: { contextWindow: window }, sessionManager: {} }), undefined)
+  return { preparation, snapshot, earlier, current, prefix }
+}
+
+test('oversized native history moves the whole current request to the existing second summary without losing evidence', () => {
+  for (const reason of ['threshold', 'overflow']) {
+    const { preparation, snapshot, earlier, current, prefix } = splitSummary({ reason })
+    assert.deepEqual(preparation, { ...snapshot, messagesToSummarize: earlier, turnPrefixMessages: [...current, ...prefix] })
+    assert.deepEqual([...preparation.messagesToSummarize, ...preparation.turnPrefixMessages], [...snapshot.messagesToSummarize, ...snapshot.turnPrefixMessages])
+  }
+})
+
+test('preserve native split when a safe fit is unavailable or the user controls compaction', () => {
+  for (const options of [{ window: 100000 }, { historyOnly: true }, { reason: 'manual' }, { mismatch: true }, { broken: true }, { hugeTail: true }, { customInstructions: 'keep' }, { signal: AbortSignal.abort() }]) {
+    const { preparation, snapshot } = splitSummary({ reason: 'threshold', ...options })
+    assert.deepEqual(preparation, snapshot)
+  }
+})
+
 function fixture(cwd) {
   const sessionManager = SessionManager.create(cwd, cwd)
   let handler

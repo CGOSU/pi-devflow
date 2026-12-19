@@ -1,9 +1,9 @@
 import { realpathSync, statSync } from 'node:fs'
-import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from '@earendil-works/pi-coding-agent'
+import { convertToLlm, DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI, type ExtensionContext, serializeConversation, type SessionBeforeCompactEvent, type SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { RuntimeStateView } from '../runtime-state.ts'
 import { completedWorkflowBoundary } from '../role/role-context-completed.ts'
-import { historyBudget } from '../role/role-context-history.ts'
-import { groupToolMessages, type ContextMessage, isRecord } from '../role/role-context-protocol.ts'
+import { historyBudget, physicalContextWindow } from '../role/role-context-history.ts'
+import { groupToolMessages, hasCompleteToolPairs, isManagedHandoffMessage, type ContextMessage, isRecord } from '../role/role-context-protocol.ts'
 import { splitNativeReadOutput } from '../../src/native-read-output.ts'
 import { compactSearch } from './compaction-search.ts'
 import { readHandoffArchive } from './session-replacement.ts'
@@ -135,6 +135,48 @@ function beforeCompact(event: SessionBeforeCompactEvent, ctx: ExtensionContext) 
   }
 }
 
+// Pi already sends two independent summaries when it cuts inside a turn.
+// A DevFlow dispatch can put most of the same user request in the first one.
+// Keep both native requests, all messages in order, and the retained tail.
+function rebalanceWorkflowSummary(event: SessionBeforeCompactEvent, ctx: ExtensionContext) {
+  if ((event.reason !== 'threshold' && event.reason !== 'overflow') || event.signal?.aborted || event.customInstructions)
+    return
+  const preparation = event.preparation
+  if (!preparation?.isSplitTurn)
+    return
+  try {
+    const window = physicalContextWindow(ctx.model)
+    const { messagesToSummarize: history, turnPrefixMessages: prefix, previousSummary = '' } = preparation
+    const dispatch = prefix[0]
+    if (!window || !isManagedHandoffMessage(dispatch) || dispatch.role !== 'custom' || !isRecord(dispatch.details))
+      return
+    const workflowId = dispatch.details.workflowId
+    const start = history.findLastIndex(message => message.role === 'user')
+    if (start <= 0 || typeof workflowId !== 'string' || !workflowId)
+      return
+    const current = history.slice(start)
+    const tasks = current.filter(isManagedHandoffMessage)
+    if (!tasks.length || tasks.some(m => m.role !== 'custom' || !isRecord(m.details) || m.details.workflowId !== workflowId))
+      return
+    // Pi AI estimates fresh text at 3.5 characters/token. Measure the actual
+    // serializer, not the previous role's usage or the size of the JSONL.
+    const reserve = Math.max(preparation.settings?.reserveTokens ?? 0, DEFAULT_COMPACTION_SETTINGS.reserveTokens)
+    const budget = (window - reserve) * 3.5
+    const size = (messages: ContextMessage[]) => serializeConversation(convertToLlm(messages)).length
+    if (size(history) + previousSummary.length <= budget)
+      return
+    const earlier = history.slice(0, start)
+    const turn = [...current, ...prefix]
+    if (!hasCompleteToolPairs(earlier) || !hasCompleteToolPairs(turn)
+      || size(earlier) + previousSummary.length > budget || size(turn) > budget)
+      return
+    Object.assign(preparation, { messagesToSummarize: earlier, turnPrefixMessages: turn })
+  }
+  catch {
+    // An unknown model or message format must not block native compaction.
+  }
+}
+
 function editsSource(call: unknown) {
   return isRecord(call) && (call.name === 'edit' || call.name === 'write')
 }
@@ -194,6 +236,8 @@ export function registerSourceCompaction(pi: Pick<ExtensionAPI, 'on' | 'appendEn
       return { cancel: true }
     if (state)
       reduceOversizedHistory(event, ctx, state)
-    beforeCompact(preflight ? { ...event, reason: 'threshold' } : event, ctx)
+    const native = preflight ? { ...event, reason: 'threshold' as const } : event
+    rebalanceWorkflowSummary(native, ctx)
+    beforeCompact(native, ctx)
   })
 }
