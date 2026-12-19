@@ -216,7 +216,9 @@ Pi 终端会在精简结果旁显示原文和预览的估算 token 数、节省�
 
 关闭脚本后，模型可直接调用 `devflow_obs`。用 `action: "list"` 列出归档，`action: "search"` 配合 `id` 和 `query` 定位关键词，`action: "recall"` 配合 `id` 和 `offset` 读取原文。两种模式共用归档编号。若连直接回查也被禁用，新结果保留全文。
 
-在 `codemode` 或 `architect_codemode` 中可按编号检索，或先用 `await tools.devflow_obs_list({})` 找到最近的结果。例如，查看最近一份归档中首个包含 `TypeError` 的片段。
+在 `codemode` 或 `architect_codemode` 中，可将范围已知、互不依赖的只读调查放在同一脚本中，保留各自来源与失败信息。依赖前一项判断的读取、授权与写入仍分步进行。
+
+脚本内的 `devflow_obs_recall` 可指定 UTF-8 字节范围 `[offset, end)`。每页至多 4096 字节，保持同一个 `end`，按 `nextOffset` 续读，`eof` 表示已到范围末尾。起点必须对齐字符，终点向前对齐且不超过原文，不能指定空范围。省略 `end` 时仍按原文分页。下面的脚本查找最近一份归档中首个包含 `TypeError` 的片段。
 
 ```js
 const { items } = await tools.devflow_obs_list({})
@@ -224,7 +226,7 @@ if (items.length) {
   const { id } = items[0]
   const { matches } = await tools.devflow_obs_search({ id, query: 'TypeError' })
   if (matches.length)
-    text((await tools.devflow_obs_recall({ id, offset: matches[0].offset })).text)
+    text((await tools.devflow_obs_recall({ id, offset: matches[0].offset, end: matches[0].offset + 512 })).text)
 }
 ```
 
@@ -316,7 +318,9 @@ DevFlow 不因追问主动压缩。Pi 根据自身设置和上下文用量决定
 
 准备交接时，模型按[交接规则](skills/pi-init-role-routing/references/runtime-operations.md#检查点与历史来源)优先写清改动、理由和回查位置。交接正文不做强制删改，完整快照和证据照常保留。以上优化都不保证源码脱敏。
 
-pi-devflow 直接使用宿主 `ctx.getContextUsage()` 的百分比，与状态栏同源；不再按消息字符数估算，也不额外添加输出或安全余量。低于 70% 时完全隐藏容量状态项（包括“容量”字样）；达到 70% 时显示百分比及“压力偏高”，超过 100% 时显示“超出窗口”，仍只提供软提醒。宿主用量不可用、窗口不匹配或虚拟模型下一物理路由未知时内部记为未知，状态栏不显示该项，不用字符数兜底。宿主指标也不代表请求一定超限，Pi 原生容量保护仍负责真实请求边界。
+日常容量提醒直接使用 Pi 的 `ctx.getContextUsage()` 百分比，与状态栏同源。低于 70% 时隐藏，达到 70% 时显示百分比及“压力偏高”，超过 100% 时显示“超出窗口”。宿主用量不可用、窗口不匹配或虚拟模型下一物理路由未知时隐藏常规提醒。
+
+仅在等待职责恢复确认时，发送请求前会额外核算即将恢复的消息。较短的交付视图可能低估恢复开销，因此还会参考最近一次压缩或上下文编辑之后同模型的历史用量和后续消息。已知物理窗口且估算达到 70%，同时高于 Pi 用量或 Pi 用量未知时，状态栏会标明恢复估算。估算可能偏高或偏低，只在本地提示，不写入模型消息，不触发压缩、重试或暂停，不改变 Pi 的原生阈值和恢复确认要求。
 
 提醒不阻断请求或工作流、不主动压缩，也不额外请求模型摘要。同一 session/模型/窗口的容量提醒会去重；模型或窗口变化、压缩和新 session 后重新评估，启动、模型切换及压缩回调先清除观察结果；在下一次请求上下文事件或 Agent 收尾时重新读取宿主用量。
 

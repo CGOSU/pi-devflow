@@ -116,6 +116,7 @@ test('status 的模型可见内容包含可直接提交的当前身份且保持�
     assert.match(taskPrompt, /身份由运行时绑定/)
     assert.doesNotMatch(taskPrompt, /"nextAction"|"sessionId"|轻量交接快照/)
     assert.match(taskPrompt, /执行第一项/)
+    assert.match(taskPrompt, /独立只读.*同轮.*依赖.*分步/)
     assert.match(taskPrompt, /验收通过.*直接 complete/)
     assert.match(taskPrompt, /verification.*逐项.*check.*短名.*范围/)
     assert.match(taskPrompt, /details.*真实退出码.*验收关键结果.*数值.*验证限制.*失败.*未跑原因/)

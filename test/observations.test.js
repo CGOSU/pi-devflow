@@ -102,6 +102,13 @@ test('新预览只写一次归档 ID，重开时按各自版本保留新旧提�
     assert.equal(record.previewBytes, Buffer.byteLength(preview))
     assert.match(preview, direct ? /直接调用 devflow_obs.*id.*recall.*offset.*search.*query/ : /tools\.devflow_obs_recall.*id.*offset.*tools\.devflow_obs_search.*id.*query/)
     assert.equal(restored.project([message])[0].content[0].text, preview)
+    if (!direct) {
+      assert.match(preview, /offset:1536,end:\d+/)
+      record.previewVersion = 2
+      const previous = fixture()
+      previous.branch.push(...structuredClone(restored.branch))
+      assert.equal(previous.project([message])[0].content[0].text, preview.replace(/offset:1536,end:\d+/, 'offset:0'))
+    }
 
     const legacy = fixture()
     delete record.previewVersion

@@ -38,7 +38,7 @@ import { stabilizeCompactionToolPrefix } from './role/compaction-tool-prefix.ts'
 import { stabilizeSystemInstructionPrefix } from './role/system-instruction-prefix.ts'
 import { createRoleContextView } from './role/role-context-view.ts'
 import { createRoleContextPipeline } from './role/role-context-pipeline.ts'
-import { registerContextCapacity } from './role/role-context-capacity.ts'
+import { registerContextCapacity, registerRecoveryEstimate } from './role/role-context-capacity.ts'
 import { createRunTimingDiagnostics } from './diagnostics/run-timing-diagnostics.ts'
 import { createRuntimeRoutingContext } from './role/runtime-routing-context.ts'
 import type { RunTimingEntryData } from './run-timing-view.ts'
@@ -361,6 +361,7 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const rejectionGuard = createRepeatedRejectionGuard(pi, runtimeState, ctx => userControl.suspend(ctx, 'repeated-guard-rejection'))
   const workflowDelivery = createWorkflowDelivery(pi, runtimeState)
   pi.on('context_with_system', codexEffortBaseline.observeProjected)
+  registerRecoveryEstimate(pi, runtimeState)
   pi.on('before_provider_request', codexEffortBaseline.beforeProviderRequest)
   const diagnostics = createHandoffDiagnostics(pi, runtimeState)
   const diagnosticControls = createDiagnosticControls(diagnostics)

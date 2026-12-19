@@ -16,7 +16,7 @@ type Observation = Source & {
   storage: 'session' | 'file'
   // Keep the first preview's instructions even after switching modes or reloading.
   direct?: true
-  previewVersion?: typeof PREVIEW_VERSION
+  previewVersion?: 2 | typeof PREVIEW_VERSION
   // Local display metadata. Older entries and unabridged child calls have neither.
   previewBytes?: number
   nestedCount?: number
@@ -49,7 +49,7 @@ export function isObservation(data: unknown): data is Observation {
   return isRecord(data) && typeof data.scope === 'string' && typeof data.root === 'string'
     && typeof data.call === 'string' && typeof data.tool === 'string'
     && typeof data.id === 'string' && /^df_[a-f0-9]{24}$/.test(data.id)
-    && (data.previewVersion === undefined || data.previewVersion === PREVIEW_VERSION)
+    && (data.previewVersion === undefined || data.previewVersion === 2 || data.previewVersion === PREVIEW_VERSION)
     && typeof data.bytes === 'number' && Number.isSafeInteger(data.bytes) && data.bytes > PREVIEW_THRESHOLD && data.bytes <= ARCHIVE_LIMIT
     && ((data.storage === 'session' && data.call === data.root) || data.storage === 'file')
 }

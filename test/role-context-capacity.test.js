@@ -1,10 +1,59 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { evaluateContextCapacity, registerContextCapacity } from '../extensions/role/role-context-capacity.ts'
+import { evaluateContextCapacity, registerContextCapacity, registerRecoveryEstimate } from '../extensions/role/role-context-capacity.ts'
 import { createSessionHandoff } from '../extensions/session/session-handoff-runtime.ts'
 import { createWorkflowState } from '../src/workflow.ts'
 
 const model = (contextWindow, api = 'openai-responses') => ({ provider: 'test', id: String(contextWindow), contextWindow, api })
+
+test('恢复时本地核算保留大请求锚点，不改变上下文、确认门和宿主用量', () => {
+  const h = reminderHarness()
+  h.ctx.usage = { tokens: 460, contextWindow: 1000, percent: 46 }
+  const statuses = []
+  h.ctx.ui.setStatus = (_, value) => statuses.push(value)
+  h.ctx.sessionManager.getBranch = () => []
+  const messages = [900, 450].map(totalTokens => ({
+    role: 'assistant',
+    model: '1000',
+    provider: 'test',
+    stopReason: 'stop',
+    content: [],
+    usage: { totalTokens, input: totalTokens, cacheRead: 0, output: 0, cacheWrite: 0 },
+  }))
+  messages.push({ role: 'user', content: 'a'.repeat(40) })
+  const event = { messages }
+  const original = structuredClone(event)
+  let estimate
+  registerRecoveryEstimate({ on: (_, fn) => {
+    estimate = () => fn(event, h.ctx)
+  } }, h.state)
+  assert.equal(estimate(), undefined)
+  assert.equal(h.traces.length, 0)
+  assert.deepEqual(statuses, [])
+  h.state.roleRecoveryPending = true
+  assert.equal(estimate(), undefined)
+  assert.equal(h.traces.at(-1).projectedTokens, 910)
+  assert.equal(h.traces.at(-1).hostTokens, 460)
+  assert.equal(h.ctx.usage.tokens, 460)
+  assert.deepEqual(statuses, ['恢复容量估算 910 / 1000 · Pi 460'])
+  h.ctx.getContextUsage = () => {
+    throw new Error('unavailable')
+  }
+  estimate()
+  assert.equal(statuses.at(-1), '恢复容量估算 910 / 1000 · Pi 未知')
+  assert.equal(h.state.roleRecoveryPending, true)
+  assert.deepEqual(event, original)
+  for (const type of ['context_edit', 'compaction']) {
+    h.ctx.sessionManager.getBranch = () => [{ type, timestamp: new Date().toISOString() }]
+    estimate()
+    assert.equal(h.traces.at(-1).projectedTokens, 10)
+  }
+  assert.equal(statuses.length, 2)
+  h.ctx.sessionManager.getBranch = () => {
+    throw new Error('unavailable')
+  }
+  assert.doesNotThrow(estimate)
+})
 
 function reminderHarness(workflow = false) {
   const handlers = new Map()

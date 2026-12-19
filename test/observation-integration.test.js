@@ -88,7 +88,8 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
           const { matches } = await tools.devflow_obs_search({ id, query: 'middle-marker' })
           const { offset, line } = matches[0]
           const page = await tools.devflow_obs_recall({ id, offset })
-          pages.push({ offset, line, found: page.text.startsWith('middle-marker'), next: page.nextOffset })
+          const part = await tools.devflow_obs_recall({ id, offset, end: offset + 13 })
+          pages.push({ offset, line, found: page.text.startsWith('middle-marker'), next: page.nextOffset, part })
         }
         text(pages)
       `),
@@ -129,6 +130,7 @@ test('Pi 原生 Code Mode 保留嵌套读取全文，模型从首次请求起复
       assert.equal(page.offset, Buffer.byteLength(head))
       assert.equal(page.line, 3)
       assert.equal(page.found, true)
+      assert.deepEqual(page.part, { offset: page.offset, nextOffset: page.offset + 13, text: 'middle-marker', eof: true })
       assert.ok(page.next > page.offset)
     }
   }

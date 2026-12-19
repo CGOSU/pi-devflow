@@ -4,6 +4,21 @@ import { observationPage, previewText, searchObservation } from '../src/observat
 
 const id = 'df_0123456789abcdef01234567'
 
+test('范围回查只返回指定的 UTF-8 半开区间，分页可终止且不会拆字', () => {
+  const source = 'A中' + '🚀'.repeat(1100) + 'tail'
+  const page = observationPage(source, 1, 4404)
+  assert.equal(page.eof, false)
+  assert.equal(page.nextOffset, 4096)
+  const last = observationPage(source, page.nextOffset, 4404)
+  assert.equal(last.eof, true)
+  assert.equal(last.nextOffset, 4404)
+  assert.equal(page.text + last.text, source.slice(1, -4))
+  assert.equal(observationPage(source, 1, 6).text, '中')
+  assert.equal(observationPage(source, 4404, 9999).text, 'tail')
+  for (const end of [0, 1, 2, 1.5, Number.NaN, Infinity])
+    assert.throws(() => observationPage(source, 1, end), RangeError)
+})
+
 test('精简预览保留首尾、错误和退出码，注明原文字节数和查询方法', () => {
   const head = '起点' + '中'.repeat(1800)
   const tail = '🚀'.repeat(1400) + '终点'
@@ -13,6 +28,11 @@ test('精简预览保留首尾、错误和退出码，注明原文字节数和�
   const evidence = ['起点', 'FAIL test.ts:20', 'TypeError: failure', '测试失败', 'exit_code: 2', '终点']
   for (const piece of [...references, ...evidence])
     assert.ok(preview.includes(piece), piece)
+  const [, start, end] = preview.match(/offset:(\d+),end:(\d+)/)
+  const data = Buffer.from(text)
+  assert.ok(preview.includes(data.toString('utf8', 0, Number(start)) + '\n…'))
+  assert.ok(preview.endsWith('…\n' + data.toString('utf8', Number(end))))
+  assert.ok(Number(start) <= 1536 && data.length - Number(end) >= 1536)
   assert.doesNotMatch(preview, /�/u)
   assert.ok(Buffer.byteLength(preview) <= 8192)
   const exact = '🚀'.repeat(1536)
