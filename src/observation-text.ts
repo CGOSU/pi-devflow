@@ -5,7 +5,7 @@ export const PREVIEW_LIMIT = 8 * 1024
 export const PREVIEW_VERSION = 3
 type PreviewVersion = 1 | 2 | typeof PREVIEW_VERSION
 const PAGE_BYTES = 4096
-const EDGE_BYTES = 1536
+export const EDGE_BYTES = 1536
 const FAILURE = /(?:\b(?:fail(?:ed|ures?)?|fatal|panic)\b|(?:errors?|exception)\b|失败|出错|错误|异常)/i
 const EXIT = /(?:\bexit(?:ed)?(?:[ _-]| with )?(?:code|status)\b|退出(?:码|状态))/i
 

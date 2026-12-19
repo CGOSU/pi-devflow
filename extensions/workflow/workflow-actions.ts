@@ -43,7 +43,7 @@ import { attachWorkflowPresentation } from './workflow-presentation.ts'
 import { createWorkflowRecoveryActions } from './workflow-recovery-actions.ts'
 import { createCurrentWorkflowStatusView } from './workflow-status-view.ts'
 import { formatWorkflowStatusText } from './workflow-status-renderer.ts'
-import { workflowPlanToolSummary, workflowSourceIndex, workflowStatusToolSummary } from './workflow-status-tool-text.ts'
+import { withStatusSources, workflowPlanToolSummary, workflowSourceIndex, workflowStatusToolSummary } from './workflow-status-tool-text.ts'
 import { transferFrozen } from '../../src/session-handoff.ts'
 import { outgoingTransfer } from '../session/session-handoff-runtime.ts'
 import { workflowRunBinding } from './workflow-tool-binding.ts'
@@ -316,8 +316,10 @@ export function createWorkflowActions(
         const view = createCurrentWorkflowStatusView(state)
         const index = params.detail === 'sources' && !params.evidenceIds?.length ? workflowSourceIndex(view, memory) : undefined
         const statusText = full ? formatWorkflowStatusText(view) : index ?? workflowStatusToolSummary(state, memory, view)
+        const body = `${statusText}${restoreDiagnostic}${memoryText ? '\n\n' + memoryText : ''}`
+        const text = full && !restoreDiagnostic && !params.evidenceIds?.length ? withStatusSources(body, view, memory) : body
         return {
-          content: [{ type: 'text', text: `${statusText}${restoreDiagnostic}${memoryText ? '\n\n' + memoryText : ''}` }],
+          content: [{ type: 'text', text }],
           details: {
             ...(state.workflowRestoreError
               ? { ...state.workflowState, error: state.workflowRestoreError, recovery: recoveryActions.status() }

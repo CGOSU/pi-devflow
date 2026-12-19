@@ -6,7 +6,7 @@ import { formatWorkflowStatusText, workflowIdentityLines, workflowStatusActivity
 import { nextWorkflowAction } from './workflow-action-policy.ts'
 import { taskMemoryScope, type TaskObservation } from '../../src/task-memory.ts'
 import { TASK_MEMORY_LIMITS } from '../../src/task-memory-protocol.ts'
-import { PREVIEW_THRESHOLD } from '../../src/observation-text.ts'
+import { ARCHIVE_LIMIT, EDGE_BYTES, PREVIEW_THRESHOLD } from '../../src/observation-text.ts'
 
 function excerpt(text: string | undefined, limit = 400) {
   if (text === undefined)
@@ -34,42 +34,65 @@ export function workflowPlanToolSummary(view: WorkflowStatusView) {
 
 type SourceRow = Pick<TaskObservation, 'id' | 'toolName' | 'outcome'> & { summary?: string }
 
-function sourceExcerpt(source: TaskObservation) {
+function sourceExcerpt(source: TaskObservation, edge: number) {
   const output = source.toolName === 'codemode'
     ? source.summary.replace(/^Script completed\nWall time [\d.]+ seconds\nOutput:\s*/, '')
     : source.summary
   const text = Array.from(output.replace(/\s+/g, ' ').trim())
-  return text.length > 96 ? text.slice(0, 48).join('') + '…' + text.slice(-48).join('') : text.join('')
+  return text.length > edge * 2 ? text.slice(0, edge).join('') + '…' + text.slice(-edge).join('') : text.join('')
 }
 
 /** A lookup during execution must not replace recovery advice or a targeted evidence read. */
-export function workflowSourceIndex(view: WorkflowStatusView, taskMemory?: TaskMemoryView) {
+export function workflowSourceIndex(view: WorkflowStatusView, taskMemory?: TaskMemoryView, previewHead?: Buffer) {
   const memory = taskMemory?.memory
   if (view.kind !== 'workflow' || view.activity !== 'executing' || !view.identity.handoff
     || !memory || taskMemory.status !== 'available' || taskMemory.evidence?.length
     || taskMemoryScope(view.identity.handoff) !== taskMemoryScope(memory.identity))
     return
 
+  const tail = previewHead !== undefined
+  if (tail && (view.pendingRevision || view.recovery || view.pause.attention?.length || view.progressDiagnosis?.status === 'suspected-loop'))
+    return
+  const budget = tail ? EDGE_BYTES : PREVIEW_THRESHOLD
   const { revision, identity: { taskId } } = memory
-  const observations: SourceRow[] = memory.observations.map(({ id, toolName, outcome }) => ({ id, toolName, outcome }))
+  const sources = tail ? memory.observations.slice(-TASK_MEMORY_LIMITS.evidencePerRequest) : memory.observations
+  const observations: SourceRow[] = sources.map(({ id, toolName, outcome }) => ({ id, toolName, outcome }))
+  const identity = tail ? `当前任务结果身份 JSON（complete/block）：${JSON.stringify(view.identity.handoff)}` : ''
+  const guidance = tail
+    ? `历史来源可含旧尝试，成功不代表验收或授权。已有有效 ID 可直接提交，核对用 status(evidenceIds)。仅按需 checkpoint，expectedMemoryRevision=${revision}。`
+    : '本任务历史来源可含旧尝试，仅供定位。工具成功不代表验收或授权。原文用 status(evidenceIds) 核对，完整状态见 detail=full。'
   const render = () => [
     ...(view.pendingRevision ? ['已有待重规划方向，须先按当前验收完成或如实 block，再由调度器处理。'] : []),
-    '本任务历史来源可含旧尝试，仅供定位。工具成功不代表验收或授权。原文用 status(evidenceIds) 核对，完整状态见 detail=full。',
+    ...(previewHead && !previewHead.includes(identity) ? [identity] : []),
+    guidance,
     JSON.stringify({ revision, taskId, observations, omittedObservations: memory.omittedObservations + memory.observations.length - observations.length }),
   ].join('\n')
   // Drop whole rows only if the IDs themselves would force an archive lookup.
-  while (observations.length && Buffer.byteLength(render()) > PREVIEW_THRESHOLD)
+  while (observations.length && Buffer.byteLength(render()) > budget)
     observations.shift()
+  if (tail && !observations.length)
+    return
   // Include excerpts for up to one batch of recent results.
   for (let offset = 1; offset <= Math.min(observations.length, TASK_MEMORY_LIMITS.evidencePerRequest); offset++) {
     const row = observations[observations.length - offset]
-    row.summary = sourceExcerpt(memory.observations[memory.observations.length - offset])
-    if (Buffer.byteLength(render()) > PREVIEW_THRESHOLD) {
+    row.summary = sourceExcerpt(memory.observations[memory.observations.length - offset], tail ? 20 : 48)
+    if (Buffer.byteLength(render()) > budget) {
       delete row.summary
       break
     }
   }
   return render()
+}
+
+// Put the index inside the existing preview window at creation time. Replaying
+// an archived status must never consult live memory or change its prefix.
+export function withStatusSources(text: string, view: WorkflowStatusView, memory?: TaskMemoryView) {
+  const bytes = Buffer.byteLength(text)
+  if (bytes <= PREVIEW_THRESHOLD || bytes >= ARCHIVE_LIMIT)
+    return text
+  const head = Buffer.from(text.slice(0, EDGE_BYTES)).subarray(0, EDGE_BYTES)
+  const index = workflowSourceIndex(view, memory, head)
+  return index && bytes + 1 + Buffer.byteLength(index) <= ARCHIVE_LIMIT ? text + '\n' + index : text
 }
 
 /** Model-facing observation: full histories stay in the explicit detail response and UI. */

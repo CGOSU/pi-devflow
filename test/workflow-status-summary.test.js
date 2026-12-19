@@ -4,10 +4,45 @@ import { createWorkflowActions } from '../extensions/workflow/workflow-actions.t
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createWorkflowState, startWorkflowTask } from '../src/workflow.ts'
 import { markWorkflowTaskStarted } from './support/workflow-fixtures.js'
-import { PREVIEW_THRESHOLD } from '../src/observation-text.ts'
+import { ARCHIVE_LIMIT, PREVIEW_THRESHOLD, previewText } from '../src/observation-text.ts'
 import { TASK_MEMORY_LIMITS } from '../src/task-memory-protocol.ts'
 import { formatWorkflowStatusText } from '../extensions/workflow/workflow-status-renderer.ts'
 import { createCurrentWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
+
+test('执行中的大状态预览同轮提供当前身份和最近来源，保留原文并避开定向回查', async () => {
+  const state = createExtensionRuntimeState()
+  const planned = createWorkflowState({ sessionId: 'session', summary: '长计划'.repeat(180), tasks: [{ id: 'task', task: 'Task', files: ['src'], acceptanceCriteria: ['done'] }] }, 1)
+  state.workflowState = markWorkflowTaskStarted(startWorkflowTask(planned, 'task', 2), 'task', 3)
+  const observations = Array.from({ length: 16 }, (_, i) => ({
+    id: 'source-' + String(i).padStart(2, '0'),
+    toolName: 'bash',
+    outcome: i === 14 ? 'tool-error' : 'tool-ok',
+    summary: '观察'.repeat(110),
+  }))
+  const memory = { revision: 17, identity: { ...state.workflowState.handoff }, observations, omittedObservations: 3 }
+  const actions = createWorkflowActions(state, { roleRuntime: {}, taskMemory: { read: () => ({ status: 'available', memory }) } })
+  const query = async evidenceIds => (await actions.runTaskWorkflowAction({ action: 'status', detail: 'full', evidenceIds }, undefined, {})).content[0].text
+  const full = await query()
+  assert.ok(full.includes(JSON.stringify(observations)))
+  for (const direct of [true, false]) {
+    const preview = previewText(full, 'df_test', 'task_workflow', direct)
+    assert.ok(preview.includes(JSON.stringify(createCurrentWorkflowStatusView(state).identity.handoff)))
+    const index = JSON.parse(preview.split('\n').at(-1))
+    assert.equal(index.revision, 17)
+    assert.equal(index.omittedObservations, 11)
+    assert.deepEqual(index.observations.map(({ id, outcome }) => [id, outcome]), observations.slice(-8).map(o => [o.id, o.outcome]))
+    assert.ok(index.observations.at(-1).summary)
+    assert.match(preview, /不代表验收或授权/)
+  }
+  assert.doesNotMatch(await query(['source-10']), /不代表验收或授权/)
+  memory.identity.taskId = 'other'
+  assert.doesNotMatch(await query(), /不代表验收或授权/)
+  memory.identity.taskId = 'task'
+  memory.observations = observations.slice(-1)
+  assert.doesNotMatch(await query(), /不代表验收或授权/)
+  memory.observations[0].summary = 'x'.repeat(ARCHIVE_LIMIT)
+  assert.doesNotMatch(await query(), /不代表验收或授权/)
+})
 
 test('长来源编号保持完整，来源索引优先保留最新结果并报告省略数，跨任务不列出', async () => {
   const state = createExtensionRuntimeState()
