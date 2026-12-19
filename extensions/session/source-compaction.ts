@@ -7,6 +7,7 @@ import { groupToolMessages, type ContextMessage, isRecord } from '../role/role-c
 import { splitNativeReadOutput } from '../../src/native-read-output.ts'
 import { compactSearch } from './compaction-search.ts'
 import { readHandoffArchive } from './session-replacement.ts'
+import { createRecoveryCompaction } from './recovery-compaction.ts'
 
 // Pi 1.6 serializes only the first 2,000 characters of each tool result for summarization.
 const TOOL_RESULT_LIMIT = 2000
@@ -183,9 +184,13 @@ function reduceOversizedHistory(event: SessionBeforeCompactEvent, ctx: Extension
 }
 
 export function registerSourceCompaction(pi: Pick<ExtensionAPI, 'on'>, state?: RuntimeStateView) {
+  const recovery = state && createRecoveryCompaction(pi, state)
   pi.on('session_before_compact', (event, ctx) => {
+    const preflight = recovery?.(event, ctx)
+    if (preflight === false)
+      return { cancel: true }
     if (state)
       reduceOversizedHistory(event, ctx, state)
-    beforeCompact(event, ctx)
+    beforeCompact(preflight ? { ...event, reason: 'threshold' } : event, ctx)
   })
 }

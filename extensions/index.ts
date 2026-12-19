@@ -101,7 +101,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const { activityStatus, observeHistory } = registerActivityStatusSources(pi, runtimeState)
   const roleContextView = createRoleContextView(runtimeState)
   registerContextCapacity(pi, runtimeState)
-  registerSourceCompaction(pi, runtimeState)
   const roleRecovery = createRoleRecovery(pi, runtimeState, (event, ctx, code) => {
     if (runtimeState.userStopRequested) {
       ctx.abort()
@@ -304,6 +303,8 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     return direction ?? { action: 'continue' }
   })
 
+  // Stop and revision handlers must consume their input before recovery preflight.
+  registerSourceCompaction(pi, runtimeState)
   agentLifecycle.register({ userControl, roleRuntime, roleHandoff, workflowDispatch, runTimingDiagnostics })
   registerSessionLifecycle(pi, runtimeState, {
     directionInput,

@@ -377,6 +377,120 @@ test('Pi settles an oversized report once and the next user turn remains executa
   }
 }))
 
+function resumedDelivery(model, input, explanation = true) {
+  const f = fixture()
+  f.append(user('Keep the original constraint'))
+  f.finish('task')
+  const owner = f.session.getBranch().findLast(entry => entry.message?.role === 'assistant').message
+  Object.assign(owner, { provider: model.provider, model: model.id, usage: { ...owner.usage, input, totalTokens: input } })
+  const receipt = f.session.getBranch().at(-1).message
+  receipt.content = text('验证通过'.repeat(100))
+  if (explanation)
+    f.append({ ...fauxAssistantMessage('Delivered'), provider: model.provider, model: model.id })
+  f.session.appendCustomMessageEntry('pi-init-workflow-delivery-report', 'Report', true, {})
+  f.session.appendCustomEntry('pi-init-role-recovery', { status: 'pending', reason: 'resume' })
+  f.state.roleRecoveryPending = true
+  return f
+}
+
+test('恢复压缩只在空闲、同模型、可核验的交付边界尝试，遵守实时阈值与停止状态', async () => {
+  const model = { provider: 'test', id: 'same', contextWindow: 272000 }
+  const event = { source: 'interactive', text: '下一步' }
+  for (const reason of ['local', 'below', 'busy', 'paused', 'queued', 'stopped', 'untrusted', 'edited', 'reload', 'foreign', 'stale', 'disabled', 'override', 'cancel', 'failure']) {
+    const f = resumedDelivery(model, reason === 'below' ? 250000 : 255500, false)
+    const handlers = new Map()
+    registerSourceCompaction({ on: (type, fn) => handlers.set(type, fn) }, f.state)
+    const input = handlers.get('input')
+    let attempts = 0
+    let allowed = 0
+    const ctx = {
+      sessionManager: f.session,
+      model: reason === 'foreign' ? { ...model, provider: 'other' } : model,
+      isIdle: () => reason !== 'busy',
+      isProjectTrusted: () => reason !== 'untrusted',
+      hasPendingMessages: () => reason === 'queued',
+      compact({ onError, onComplete }) {
+        attempts++
+        const settings = { enabled: reason !== 'disabled', reserveTokens: reason === 'override' ? 1000 : 16384 }
+        const controller = new AbortController()
+        const before = handlers.get('session_before_compact')({
+          reason: 'manual',
+          signal: controller.signal,
+          branchEntries: f.session.getBranch(),
+          preparation: { settings },
+        }, ctx)
+        if (before?.cancel)
+          return onError(new Error('cancelled'))
+        allowed++
+        if (reason === 'cancel')
+          controller.abort()
+        if (reason === 'failure' || reason === 'cancel')
+          return onError(new Error('failed'))
+        onComplete()
+      },
+    }
+    if (reason === 'paused')
+      f.state.workflowState.status = 'paused'
+    if (reason === 'stopped')
+      f.state.userStopRequested = true
+    if (reason === 'edited')
+      f.append(user('Additional constraints'))
+    if (reason === 'reload')
+      f.session.appendCustomEntry('pi-init-role-recovery', { status: 'pending', reason: 'reload' })
+    if (reason === 'stale')
+      f.state.workflowState = { ...f.state.workflowState, updatedAt: 999 }
+    const original = structuredClone(f.session.getBranch())
+    for (const ignore of [{ source: 'extension' }, { streamingBehavior: 'steer' }, { text: '/compact' }])
+      await input({ ...event, ...ignore }, ctx)
+    assert.equal(attempts, 0)
+    const result = await input(event, ctx)
+    assert.equal(result?.action, reason === 'cancel' ? 'handled' : undefined, reason)
+    assert.deepEqual(f.session.getBranch(), original)
+    assert.equal(f.state.roleRecoveryPending, true)
+    f.session.appendCustomEntry('unrelated', {})
+    await input(event, ctx)
+    assert.equal(attempts, Number(['local', 'disabled', 'override', 'failure', 'cancel'].includes(reason)), reason)
+    assert.equal(allowed, Number(['local', 'failure', 'cancel'].includes(reason)), reason)
+    assert.equal(handlers.get('session_before_compact')({ reason: 'manual' }, ctx), undefined)
+  }
+})
+
+test('恢复已完成长工作流时先用 Pi 摘要，首次追问只发送一次并保留确认门', () => withTempDirectory(async (cwd) => {
+  const provider = fauxProvider()
+  const model = provider.getModel()
+  const f = resumedDelivery(model, model.contextWindow - 16384 - 200)
+  const settingsManager = SettingsManager.inMemory({ compaction: { keepRecentTokens: 40 } }, { projectTrusted: true })
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir: cwd,
+    settingsManager,
+    noExtensions: true,
+    noContextFiles: true,
+    extensionFactories: [pi => pi.registerProvider(provider.provider), pi => registerSourceCompaction(pi, f.state)],
+  })
+  await resourceLoader.reload()
+  const { session } = await createAgentSession({ cwd, agentDir: cwd, model, sessionManager: f.session, settingsManager, resourceLoader, noTools: 'all' })
+  try {
+    const requests = []
+    const reply = (context) => {
+      requests.push(JSON.stringify(context.messages))
+      return fauxAssistantMessage('Summary ready')
+    }
+    provider.setResponses([reply, reply, reply])
+    await session.prompt('What failed?')
+    assert.equal(f.session.getBranch().filter(entry => entry.type === 'compaction').length, 1)
+    assert.ok(requests.length >= 2)
+    assert.match(requests[0], /Keep the original constraint/)
+    assert.equal(requests.filter(request => request.includes('What failed?')).length, 1)
+    assert.doesNotMatch(requests.at(-1), /large source/)
+    assert.match(requests.at(-1), /Summary ready/)
+    assert.equal(f.state.roleRecoveryPending, true)
+  }
+  finally {
+    session.dispose()
+  }
+}))
+
 test('Pi overflow recovery excludes finished tool traffic from the summary before sending the follow-up', () => withTempDirectory(async (cwd) => {
   const f = fixture()
   f.append(user('Keep the original constraint'))
