@@ -303,8 +303,6 @@ export default function initProjectExtension(pi: ExtensionAPI) {
     return direction ?? { action: 'continue' }
   })
 
-  // Stop and revision handlers must consume their input before recovery preflight.
-  registerSourceCompaction(pi, runtimeState)
   agentLifecycle.register({ userControl, roleRuntime, roleHandoff, workflowDispatch, runTimingDiagnostics })
   registerSessionLifecycle(pi, runtimeState, {
     directionInput,
@@ -361,6 +359,8 @@ export default function initProjectExtension(pi: ExtensionAPI) {
   const statusPollingGuard = createWorkflowStatusPollingGuard(pi, runtimeState)
   const rejectionGuard = createRepeatedRejectionGuard(pi, runtimeState, ctx => userControl.suspend(ctx, 'repeated-guard-rejection'))
   const workflowDelivery = createWorkflowDelivery(pi, runtimeState)
+  // Inspect the final visible history after role selection, archives and delivery.
+  registerSourceCompaction(pi, runtimeState)
   pi.on('context_with_system', codexEffortBaseline.observeProjected)
   registerRecoveryEstimate(pi, runtimeState)
   pi.on('before_provider_request', codexEffortBaseline.beforeProviderRequest)

@@ -393,6 +393,112 @@ function resumedDelivery(model, input, explanation = true) {
   return f
 }
 
+function historyHooks(f) {
+  const hooks = new Map()
+  registerSourceCompaction({
+    on: (name, handler) => hooks.set(name, handler),
+    appendEntry: (type, data) => f.session.appendCustomEntry(type, data),
+  }, f.state)
+  const ctx = { ...f.state.currentContext, isProjectTrusted: () => true }
+  const project = (messages = f.messages()) => hooks.get('context_with_system')?.({ messages }, ctx)?.messages ?? messages
+  function compact(reason = 'threshold') {
+    const branch = f.session.getBranch()
+    const firstKeptEntryId = branch[0].id
+    hooks.get('session_before_compact')({ reason, preparation: { firstKeptEntryId, tokensBefore: 250000 }, branchEntries: branch }, ctx)
+    const id = f.session.appendCompaction('Summary', firstKeptEntryId, 250000)
+    hooks.get('session_compact')?.({ reason, compactionEntry: f.session.getEntry(id) }, ctx)
+  }
+  return { project, compact }
+}
+
+test('新压缩只缩短已完成任务的成功读取，历史预览固定且保留来源和完整调用组', () => {
+  const f = fixture()
+  const script = (id, name, status = 'ok') => [
+    assistant(call(id, 'codemode')),
+    result(id, '源码内容'.repeat(600), {
+      toolName: 'codemode',
+      nestedCalls: { complete: true, calls: [{ name, status, id: id + '/1', arguments: {}, durationMs: 1 }] },
+    }),
+  ]
+  f.finish('work', [...script('source', 'read'), ...script('bad', 'read', 'error'), ...script('write', 'edit'), ...script('shell', 'bash'), ...script('lookup', 'devflow_obs_recall')])
+  const { project, compact } = historyHooks(f)
+  const old = f.messages()
+  assert.deepEqual(project(old), old)
+  compact()
+  const original = structuredClone(f.messages())
+  const projected = project()
+  assert.equal(projected.length, original.length)
+  assert.ok(hasCompleteToolPairs(projected))
+  for (const [i, message] of original.entries()) {
+    if (message.role === 'toolResult' && ['work', 'source'].includes(message.toolCallId)) {
+      assert.match(projected[i].content[0].text, /entry=/)
+      assert.ok(projected[i].content[0].text.length < 1000)
+    }
+    else assert.deepEqual(projected[i], message)
+  }
+  assert.deepEqual(f.messages(), original)
+  f.state.workflowState = undefined
+  f.append(user('Follow up'))
+  const reopened = historyHooks(f)
+  assert.deepEqual(reopened.project().slice(0, projected.length), projected)
+  const labeled = structuredClone(original)
+  const id = f.session.getBranch().find(e => e.message?.toolCallId === 'source').id
+  labeled.find(m => m.toolCallId === 'source').content.push(...text('来源ID=' + id))
+  const shown = project(labeled).find(m => m.toolCallId === 'source')
+  assert.ok(shown.content[0].text.includes('entry=' + id))
+  assert.equal(shown.content.at(-1).text, '来源ID=' + id)
+  const visible = structuredClone(original)
+  const edited = visible.find(m => m.toolCallId === 'source')
+  edited.content = text('Redacted')
+  assert.deepEqual(project(visible).find(m => m.toolCallId === 'source'), edited)
+  const missing = visible.filter(m => m.toolCallId !== 'work-complete')
+  assert.deepEqual(project(missing), missing)
+  f.session.appendCompaction('Next summary', f.session.getBranch()[0].id, 250000)
+  assert.deepEqual(project(), f.messages())
+})
+
+test('压缩后仅引用最终工作流报告里逐字可见的历史字段，验收和验证始终保留', () => {
+  const f = fixture()
+  f.finish('last', [], ['first'])
+  const duplicate = '只读核对约束和来源，保留原始验收证据。'.repeat(8)
+  const branch = f.session.getBranch()
+  const dispatch = branch.findLast(e => e.customType === 'pi-init-workflow-task')
+  dispatch.content = '架构约束：\n- ' + duplicate + '\n- 未在报告中出现\n\n验收标准：\n- ' + duplicate
+  const task = branch.find(e => e.message?.toolCallId === 'first-complete').message
+  task.content = text('任务完成报告\n   - 摘要：' + duplicate + '\n   - 验证记录：' + duplicate)
+  const report = branch.at(-1).message
+  report.content = text('工作流完成报告\n   - 摘要：' + duplicate)
+  const { compact, project } = historyHooks(f)
+  compact()
+  const visible = project()
+  const earlier = visible.find(m => m.toolCallId === 'first-complete')
+  assert.match(earlier.content[0].text, /摘要：\[同工作流完成报告\]/)
+  assert.ok(earlier.content[0].text.includes('验证记录：' + duplicate))
+  const prompt = visible.findLast(m => m.customType === 'pi-init-workflow-task').content
+  assert.match(prompt, /架构约束：\n- \[同工作流完成报告的约束\]\n- 未在报告中出现/)
+  assert.ok(prompt.endsWith('验收标准：\n- ' + duplicate))
+  assert.deepEqual(visible.find(m => m.toolCallId === 'last-complete'), report)
+  const modified = structuredClone(f.messages())
+  modified.find(m => m.toolCallId === 'last-complete').content = text('已编辑')
+  assert.deepEqual(project(modified), modified)
+})
+
+test('手动压缩、旧压缩和无法核对的工作流保留全文', () => {
+  for (const reason of ['manual', 'old', 'stale']) {
+    const f = fixture()
+    f.finish('work')
+    const { compact, project } = historyHooks(f)
+    if (reason === 'old')
+      f.session.appendCompaction('Old', f.session.getBranch()[0].id, 250000)
+    else {
+      if (reason === 'stale')
+        f.state.workflowRestoreError = { code: 'unknown' }
+      compact(reason === 'manual' ? 'manual' : 'threshold')
+    }
+    assert.deepEqual(project(), f.messages())
+  }
+})
+
 test('恢复压缩只在空闲、同模型、可核验的交付边界尝试，遵守实时阈值与停止状态', async () => {
   const model = { provider: 'test', id: 'same', contextWindow: 272000 }
   const event = { source: 'interactive', text: '下一步' }
