@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createRoleContextView, ROLE_CONTEXT_VIEW_DIAGNOSTIC_TYPE } from '../extensions/role/role-context-view.ts'
 import { createRoleRecovery } from '../extensions/role/role-recovery.ts'
 import { createRoleContextPipeline } from '../extensions/role/role-context-pipeline.ts'
+import { isolationPays } from '../extensions/role/role-history-cost.ts'
 import { createExtensionRuntimeState } from '../extensions/runtime-state.ts'
 import { createWorkflowMessages } from '../extensions/workflow/workflow-messages.ts'
 import { createWorkflowStatusView } from '../extensions/workflow/workflow-status-view.ts'
@@ -348,7 +349,85 @@ test('after compaction share verified architecture reads and answers without the
   }
 })
 
-test('same-model role changes isolate writes, restore returning role history and append within each task', () => {
+test('isolation requires a 20 percent margin over the cache rebuild premium', () => {
+  const rates = { input: 11, cacheRead: 1 }
+  assert.equal(isolationPays(23, 3000, 1000, rates), false)
+  assert.equal(isolationPays(24, 3000, 1000, rates), true)
+  assert.equal(isolationPays(15, 3000, 2800, rates), false)
+  assert.equal(isolationPays(100, 3000, 1000, { input: 11, cacheRead: 0 }), false)
+})
+
+test('a short same-model handoff preserves the prefix while retries and capacity pressure still isolate', () => {
+  const f = roleSequence(['developer-test', 'docs-commit'])
+  Object.assign(f.harness.context.model, { cost: { input: 8, cacheRead: 0.4 }, contextWindow: 272000 })
+  f.dispatch(0)
+  const [owner] = successfulBatch(f, 'private', 'edit')
+  owner.usage = { input: 2000, cacheRead: 41000, cacheWrite: 0, output: 100 }
+  const reads = successfulBatch(f, 'shared', 'read')
+  reads[0].usage = { ...owner.usage }
+  const docs = f.dispatch(1)
+  const snapshot = structuredClone(f.history)
+  assert.equal(f.project(), f.history)
+  const current = successfulBatch(f, 'docs', 'write')
+  current[0].usage = { ...owner.usage, cacheRead: 260000 }
+  assert.deepEqual(f.project(), [...snapshot, ...current])
+  const isolated = [f.history[0], ...reads, docs, ...current]
+  owner.model = 'different'
+  assert.deepEqual(f.project(), isolated)
+  owner.model = model
+  f.harness.branch.push({ type: 'compaction', id: 'reset' })
+  assert.deepEqual(f.project(), isolated)
+  f.harness.branch.pop()
+  f.state.workflowState.recoveryGeneration++
+  f.state.workflowState.handoff.recoveryGeneration++
+  docs.details.recoveryGeneration++
+  assert.deepEqual(f.project(), isolated)
+  f.state.workflowState.recoveryGeneration--
+  f.state.workflowState.handoff.recoveryGeneration--
+  docs.details.recoveryGeneration--
+  reads[0].usage.cacheRead = 260000
+  assert.equal(f.project(), f.history)
+  f.harness.branch.splice(0, f.harness.branch.length, ...structuredClone(f.harness.branch))
+  assert.deepEqual(f.project(), isolated)
+})
+
+test('same-role run uses the dispatch-time forecast, including on reload, without touching the live plan', () => {
+  const f = roleSequence(['docs-commit', 'developer-test', 'docs-commit', 'docs-commit'])
+  Object.assign(f.harness.context.model, { cost: { input: 8, cacheRead: 0.4 }, contextWindow: 272000 })
+  const usage = { input: 200, cacheRead: 1800, cacheWrite: 0, output: 100, totalTokens: 2100 }
+  f.dispatch(0)
+  for (let i = 0; i < 15; i++)
+    successfulBatch(f, 'doc-' + i, 'read')[0].usage = usage
+  f.finish()
+  controlReceipt(f, 'complete')
+  f.dispatch(1)
+  const write = successfulBatch(f, 'other-role', 'edit')
+  write[0].usage = usage
+  write[1].content[0].text = 'x'.repeat(4400)
+  const read = successfulBatch(f, 'shared', 'read')
+  read[0].usage = usage
+  f.dispatch(2)
+  const original = structuredClone(f.state.workflowState)
+  const first = f.project()
+  assert.ok(!first.includes(write[1]))
+  assert.ok(first.includes(read[1]))
+  assert.deepEqual(f.state.workflowState, original)
+  // The next task cannot be counted across a role boundary.
+  f.state.workflowState.tasks[3].role = 'developer-test'
+  f.harness.branch.splice(0, f.harness.branch.length, ...structuredClone(f.harness.branch))
+  assert.equal(f.project(), f.history)
+  f.state.workflowState.tasks[3].role = 'docs-commit'
+  f.harness.branch.splice(0, f.harness.branch.length, ...structuredClone(f.harness.branch))
+  assert.deepEqual(f.project(), first)
+  const work = successfulBatch(f, 'current', 'write')
+  work[0].usage = usage
+  const next = f.dispatch(3)
+  assert.deepEqual(f.project(), [...first, ...work, next])
+  f.harness.branch.splice(0, f.harness.branch.length, ...structuredClone(f.harness.branch))
+  assert.deepEqual(f.project(), [...first, ...work, next])
+})
+
+test('same-model role changes without reliable pricing isolate writes, restore returning role history and append within each task', () => {
   const f = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
   f.dispatch(0)
   f.state.activeRole.thinkingLevel = 'high'

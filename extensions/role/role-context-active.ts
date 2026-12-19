@@ -4,6 +4,7 @@ import { isWorkflowRunning, workflowHandoffIdentity, workflowReplanIdentity } fr
 import type { ExtensionRuntimeState } from '../runtime-state.ts'
 import { ordinaryToolGroup, planningToolContext, roleHistoryWindows, sharedHistoryGroup } from './role-context-reuse.ts'
 import { canContinueModelHistory, shareableObservation, sharedPlanningRange } from './role-context-shared.ts'
+import { preferFullHistory } from './role-history-cost.ts'
 import { waitingContextView } from './role-context-waiting.ts'
 import { type ContextMessage, isRecord, messageRecord, identityMatches, isManagedHandoffMessage, branchContainsExactlyOneAnchor, hasCompleteToolPairs, failOpen, groupToolMessages } from './role-context-protocol.ts'
 
@@ -205,13 +206,17 @@ export function activeContextView(state: ExtensionRuntimeState, event: ContextEv
     ...(roleToolGroups === 0 ? { retainedChars: reused.retainedChars } : {}),
     omittedGroups: reused.omittedGroups,
   })
-  // A no-op must not ask the host to remap its system-message history.
-  if (messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index])) {
-    // Continuity can preserve recovery notices only after role filtering.
-    // A matching model alone must never expand the selected history.
-    const knownBoundary = !hasEarlierHandoff || (previous ? !!sharedPlanning : event.messages[0]?.role === 'compactionSummary')
-    if (knownBoundary && canContinueModelHistory(state, ctx, event.messages, groups, windows))
-      onContinuous?.()
+  const unchanged = messages.length === event.messages.length && messages.every((message, index) => message === event.messages[index])
+  const knownBoundary = !hasEarlierHandoff || (previous ? !!sharedPlanning : event.messages[0]?.role === 'compactionSummary')
+  const continuous = knownBoundary && canContinueModelHistory(state, ctx, event.messages, groups, windows)
+  // Compaction can hide a preceding dispatch in the same run. A shorter
+  // visible history alone is not a new role or workflow boundary.
+  const handoff = previous !== undefined || sharedReads.size > 0
+  if (!continuous)
+    return unchanged ? undefined : { messages }
+  if (unchanged || (handoff && ctx.model && hasCompleteToolPairs(event.messages)
+    && preferFullHistory({ workflow: state.workflowState, role: anchor.role, model: ctx.model, branch, messages: event.messages, kept, retained, anchor: anchorIndex }))) {
+    onContinuous?.()
     return undefined
   }
   return { messages }
