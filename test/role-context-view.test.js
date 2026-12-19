@@ -311,7 +311,7 @@ function controlReceipt(sequence, action) {
   return receipt
 }
 
-test('same-model planning keeps the complete visible prefix after compaction and a verified previous completion', () => {
+test('after compaction share verified architecture reads and answers without the previous workflow or control calls', () => {
   const old = roleSequence(['developer-test'])
   successfulBatch(old, 'compacted-away', 'read')
   const previous = old.dispatch(0)
@@ -332,9 +332,9 @@ test('same-model planning keeps the complete visible prefix after compaction and
   next.history.push(answer, request)
   next.harness.branch.push({ type: 'message', message: answer }, { type: 'message', message: request })
   successfulBatch(next, 'switch', 'switch_role')
-  successfulBatch(next, 'lookup', 'ffgrep')
+  const lookup = successfulBatch(next, 'lookup', 'ffgrep')
   const plan = controlReceipt(next, 'plan')
-  const prefix = structuredClone(next.history)
+  const prefix = [summary, goal, ...query, answer, request, ...lookup]
   const dispatch = next.dispatch(0)
   next.state.activeRole.thinkingLevel = 'high'
   assert.deepEqual(next.project(), [...prefix, dispatch])
@@ -348,38 +348,48 @@ test('same-model planning keeps the complete visible prefix after compaction and
   }
 })
 
-test('same-model role changes append to the prior request across thinking levels and keep the current task identity', () => {
+test('same-model role changes isolate writes, restore returning role history and append within each task', () => {
   const f = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
   f.dispatch(0)
   f.state.activeRole.thinkingLevel = 'high'
-  successfulBatch(f, 'implementation', 'edit', 'bash')[0].providerThinkingLevel = 'high'
+  const implementation = successfulBatch(f, 'implementation', 'edit', 'bash')
+  implementation[0].providerThinkingLevel = 'high'
+  const reads = successfulBatch(f, 'verified', 'read', 'grep')
+  let developerHistory
   for (const [index, level, tool] of [[1, 'low', 'write'], [2, 'high', 'read']]) {
-    const prefix = structuredClone(f.project())
     f.finish()
-    controlReceipt(f, 'complete')
-    f.dispatch(index)
+    const completed = controlReceipt(f, 'complete')
+    if (index === 1)
+      developerHistory = [...f.history]
+    const dispatch = f.dispatch(index)
     f.state.activeRole.thinkingLevel = level
     const workflow = structuredClone(f.state.workflowState)
     const visible = f.project()
-    assert.equal(visible, f.history)
-    assert.deepEqual(visible.slice(0, prefix.length), prefix)
+    if (index === 1)
+      assert.deepEqual(visible, [f.history[0], ...reads, dispatch])
+    else
+      assert.deepEqual(visible, [...developerHistory, dispatch])
+    assert.ok(!visible.includes(completed))
+    assert.ok(hasCompleteToolPairs(visible))
     assert.deepEqual(visible.at(-1).details, workflowHandoffIdentity(workflow))
     assert.deepEqual(f.state.workflowState, workflow)
-    successfulBatch(f, 'current-' + index, tool)[0].providerThinkingLevel = level
-    assert.equal(f.project(), f.history)
+    const current = successfulBatch(f, 'current-' + index, tool)
+    current[0].providerThinkingLevel = level
+    assert.deepEqual(f.project(), [...visible, ...current])
   }
 })
 
-test('same-model continuity after compaction retains the visible task without reinstating earlier work', () => {
+test('after compaction share only visible reads from a different role without reinstating earlier work', () => {
   const f = roleSequence(['developer-test', 'docs-commit', 'developer-test'])
   f.dispatch(0)
   successfulBatch(f, 'compacted', 'edit')
   const docs = f.dispatch(1)
-  const changes = successfulBatch(f, 'visible', 'write')
+  successfulBatch(f, 'visible', 'write')
+  const reads = successfulBatch(f, 'docs-check', 'read')
   const summary = { role: 'compactionSummary', summary: 'Implemented', tokensBefore: 1000, timestamp: 14 }
   f.history.splice(0, f.history.indexOf(docs), summary)
   const last = f.dispatch(2)
-  assert.deepEqual(f.project(), [summary, docs, ...changes, last])
+  assert.deepEqual(f.project(), [summary, ...reads, last])
 })
 
 test('compacting away a failed attempt does not turn a retry into an uninterrupted role change', () => {
